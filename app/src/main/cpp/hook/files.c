@@ -404,10 +404,10 @@ int openat2(int dirfd, const char *pathname, cortex_open_how_arg_t how, size_t u
 
     // RESOLVE_BENEATH, RESOLVE_NO_SYMLINKS and the other resolve flags restrict every component of
     // the path, which a plain openat() cannot do (a symlink in the middle would still be followed).
-    // Say so: callers such as gnulib's openat2 (GNU tar) then walk the path safely themselves.
+    // GNU tar 1.35 has no fallback of its own ("Cannot open: Function not implemented" for every
+    // file it extracted on kernels before 5.6, #84): the path is walked one component at a time.
     if (how->resolve != 0) {
-        errno = ENOSYS;
-        return -1;
+        return cortex_openat2_walk(dirfd, target, flags, mode, how->resolve);
     }
 
     if (open_needs_mode(flags)) {

@@ -472,6 +472,57 @@ int execve(const char *filename, char *const argv[], char *const envp[]) {
     return cortex_execve(filename, argv, envp, 0);
 }
 
+// fexecve() and execveat(): the kernel would start the file itself, which is not possible for one
+// in the app's storage (no exec from it for apps on Android 10 and newer; a dynamic program would
+// also ask for an ld.so that Android does not have). A file with a name (sudo starts the command
+// through its descriptor) is started by that name, like execve(); a nameless one (memfd) is left
+// to the kernel.
+static int exec_by_fd_path(int fd, char *out, size_t outsz) {
+    char link[64];
+    snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+    ssize_t n = (ssize_t)syscall(SYS_readlinkat, AT_FDCWD, link, out, outsz - 1);
+    if (n <= 0) return 0;
+    out[n] = '\0';
+    if (out[0] != '/' || strstr(out, " (deleted)") != NULL) return 0;
+    init_cortex_hook();
+    return rootfs_prefix_len(out) > 0;
+}
+
+int fexecve(int fd, char *const argv[], char *const envp[]) {
+    char path[PATH_MAX];
+    if (exec_by_fd_path(fd, path, sizeof(path))) return cortex_execve(path, argv, envp, 0);
+    static int (*orig)(int, char *const[], char *const[]) = NULL;
+    if (!orig) orig = (int (*)(int, char *const[], char *const[]))dlsym(RTLD_NEXT, "fexecve");
+    if (!orig) {
+        errno = ENOSYS;
+        return -1;
+    }
+    return orig(fd, argv, envp);
+}
+
+#ifndef AT_EMPTY_PATH
+#define AT_EMPTY_PATH 0x1000
+#endif
+
+int execveat(int dirfd, const char *pathname, char *const argv[], char *const envp[], int flags) {
+    if (pathname && pathname[0] == '/') {
+        if (!(flags & AT_SYMLINK_NOFOLLOW)) return cortex_execve(pathname, argv, envp, 0);
+    } else if (pathname && pathname[0] == '\0' && (flags & AT_EMPTY_PATH)) {
+        char path[PATH_MAX];
+        if (exec_by_fd_path(dirfd, path, sizeof(path))) return cortex_execve(path, argv, envp, 0);
+    } else if (pathname && dirfd == AT_FDCWD && !(flags & AT_SYMLINK_NOFOLLOW)) {
+        return cortex_execve(pathname, argv, envp, 0);
+    } else if (pathname && !(flags & AT_SYMLINK_NOFOLLOW)) {
+        char dir[PATH_MAX];
+        if (exec_by_fd_path(dirfd, dir, sizeof(dir))) {
+            char path[PATH_MAX];
+            int n = snprintf(path, sizeof(path), "%s/%s", dir, pathname);
+            if (n > 0 && (size_t)n < sizeof(path)) return cortex_execve(path, argv, envp, 0);
+        }
+    }
+    return (int)syscall(SYS_execveat, dirfd, pathname, argv, envp, flags);
+}
+
 // ---- fork() ---------------------------------------------------------------------------------
 // A shell (and make, dpkg, perl, ...) starts a program with fork() and then execve() in the child.
 // What the exec code above needs for the first time in a process (glibc's execve, fstat and readlink

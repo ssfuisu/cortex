@@ -1,0 +1,4 @@
+- ./script.sh, gcc, venv and bundled JDKs no longer fail with "Permission denied" (/data/data paths)
+- tar extracts again on kernels before 5.6; nano, stty, tty and mc work (termios2 fallback)
+- Go: no more SIGSYS in go run, and go finds its GOROOT by itself; rsync copies again
+- apt install build-essential keeps GNU coreutils (the Rust ones crashed older phones)

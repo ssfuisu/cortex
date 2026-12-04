@@ -45,6 +45,7 @@
 #include <sys/shm.h>
 #include <sys/sysmacros.h>
 #include <net/if.h>
+#include <termios.h>
 
 #ifndef RENAME_EXCHANGE
 #define RENAME_EXCHANGE (1 << 1)
@@ -86,6 +87,7 @@ static void *cortex_next(void *own, const char *name) {
 #include "hook/ids.c"
 #include "hook/signals.c"
 #include "hook/setup.c"
+#include "hook/openat2_walk.c"
 #include "hook/files.c"
 #include "hook/fileops.c"
 #include "hook/identity.c"
@@ -100,3 +102,4 @@ static void *cortex_next(void *own, const char *name) {
 #include "hook/sockets.c"
 #include "hook/sysv_shm.c"
 #include "hook/memfd_locks.c"
+#include "hook/termios.c"

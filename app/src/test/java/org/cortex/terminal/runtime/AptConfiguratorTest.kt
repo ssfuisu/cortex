@@ -189,6 +189,10 @@ class AptConfiguratorTest {
             block.lines().first { it.startsWith("Package:") }.removePrefix("Package:").trim().split(" ")
         }.toSet()
         assertTrue(pinned.containsAll(listOf("libc6", "libc6-dev", "libc6-dbg", "libc-bin", "libc-dev-bin", "locales")))
+        // build-essential let apt replace GNU coreutils with the Rust uutils, which need ARMv8.1
+        assertTrue(pinned.containsAll(listOf("rust-coreutils", "sudo-rs")))
+        // its stand-in must stay installable: build-essential depends on it
+        assertFalse(pinned.contains("coreutils-from-uutils"))
         // a glob such as libc6* also blocked the 200 libc6-*-cross packages, which do not touch the runtime libc
         assertFalse("no glob over the libc6 family", pinned.any { it.contains("*") })
         assertTrue(pins.lines().filter { it.startsWith("Pin-Priority:") }.all { it == "Pin-Priority: -1" })
@@ -215,5 +219,23 @@ class AptConfiguratorTest {
         // libc6-dev is protected by the pin; a user who wants it gone can still remove it
         assertTrue(text.contains("Package: libc6-dev\nStatus: install ok installed"))
         assertTrue(text.contains("Package: bash\nStatus: install ok installed"))
+    }
+
+    @Test
+    fun uutilsStandIn_isAddedNextToGnuCoreutilsOnly() {
+        val gnu = "Package: coreutils-from-gnu\nStatus: install ok installed\nVersion: 0.0.0~ubuntu25\n\n" +
+            "Package: bash\nStatus: install ok installed\nVersion: 5.3-2ubuntu1\n"
+        val added = AptConfigurator.uutilsStandIn(gnu)
+        assertTrue(added != null)
+        assertTrue(DevPackages.isInstalled(added!!, "coreutils-from-uutils"))
+        assertTrue(DevPackages.isInstalled(added, "coreutils-from-gnu"))
+        assertTrue(DevPackages.isInstalled(added, "bash"))
+        // it must not provide coreutils-from, which coreutils-from-gnu conflicts with
+        assertFalse(AptConfigurator.UUTILS_STAND_IN.contains("Provides:"))
+        // once there, nothing more to add
+        assertEquals(null, AptConfigurator.uutilsStandIn(added))
+        // Ubuntu 24.04 (no coreutils-from-gnu), or the Rust coreutils already installed: left alone
+        assertEquals(null, AptConfigurator.uutilsStandIn("Package: coreutils\nStatus: install ok installed\nVersion: 9.4\n"))
+        assertEquals(null, AptConfigurator.uutilsStandIn(gnu + "\nPackage: rust-coreutils\nStatus: install ok installed\nVersion: 0.10.0\n"))
     }
 }

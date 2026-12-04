@@ -9,7 +9,7 @@
 <li>Tabs and sessions that come back after Android ends the app, renamable with a long press</li>
 <li>Extra keys you can define, pinch to zoom, hardware keyboard shortcuts, 14 color schemes</li>
 <li>cortex-api: notifications, clipboard, opening links and files, sharing, battery, speech</li>
-<li>Optional X11 desktop (Openbox or XFCE, Firefox) shown inside the app, with sound</li>
+<li>Optional X11 desktop (XFCE and Firefox) shown inside the app, with sound</li>
 <li>One-tap SSH server, notifications for local web servers you start</li>
 <li>50 interface languages</li>
 </ul>
