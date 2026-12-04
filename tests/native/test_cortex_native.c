@@ -2697,6 +2697,49 @@ static void test_openat2_walk(void) {
     ASSERT_TRUE(fd >= 0, "a relative link that stays beneath");
     close(fd);
 
+    /* creation: "name/" and O_EXCL on a (dangling) symlink fail as the kernel's do, creating nothing */
+    snprintf(p, sizeof(p), "%s/in/dang", base); symlink("d/nothing", p);
+    errno = 0;
+    ASSERT_EQ(cortex_openat2_walk(dfd, "nf/", O_WRONLY | O_CREAT, 0600, 0x08), -1, "O_CREAT of name/");
+    ASSERT_EQ(errno, EISDIR, "EISDIR for O_CREAT of name/");
+    errno = 0;
+    ASSERT_EQ(cortex_openat2_walk(dfd, "dang", O_WRONLY | O_CREAT | O_EXCL, 0600, 0x08), -1, "O_EXCL on a symlink");
+    ASSERT_EQ(errno, EEXIST, "EEXIST for O_EXCL on a symlink");
+    snprintf(p, sizeof(p), "%s/in/d/nothing", base);
+    ASSERT_TRUE(access(p, F_OK) != 0, "O_EXCL did not create the link's target");
+    if (have_kernel) {
+        errno = 0;
+        ASSERT_EQ(raw_openat2(dfd, "nf/", O_WRONLY | O_CREAT, 0x08), -1, "kernel: O_CREAT of name/");
+        ASSERT_EQ(errno, EISDIR, "kernel: EISDIR");
+        errno = 0;
+        ASSERT_EQ(raw_openat2(dfd, "dang", O_WRONLY | O_CREAT | O_EXCL, 0x08), -1, "kernel: O_EXCL on a symlink");
+        ASSERT_EQ(errno, EEXIST, "kernel: EEXIST");
+    }
+    /* flags the walk cannot check are not accepted */
+    errno = 0;
+    ASSERT_EQ(cortex_openat2_walk(dfd, "d/f", O_RDONLY, 0, 0x08 | 0x01), -1, "RESOLVE_NO_XDEV");
+    ASSERT_EQ(errno, ENOSYS, "ENOSYS for RESOLVE_NO_XDEV");
+    /* deeper than the descriptors kept on the stack */
+    {
+        char deep[PATH_MAX];
+        size_t n = 0;
+        snprintf(p, sizeof(p), "%s/in", base);
+        int cur = open(p, O_PATH | O_DIRECTORY);
+        for (int i = 0; i < 300 && cur >= 0; i++) {
+            mkdirat(cur, "a", 0755);
+            int next = openat(cur, "a", O_PATH | O_DIRECTORY);
+            close(cur);
+            cur = next;
+            deep[n++] = 'a';
+            deep[n++] = '/';
+        }
+        if (cur >= 0) close(cur);
+        deep[n] = '\0';
+        fd = cortex_openat2_walk(dfd, deep, O_PATH | O_DIRECTORY, 0, 0x08);
+        ASSERT_TRUE(fd >= 0, "300 directories deep");
+        if (fd >= 0) close(fd);
+    }
+
     close(dfd);
     rm_rf(base);
 }

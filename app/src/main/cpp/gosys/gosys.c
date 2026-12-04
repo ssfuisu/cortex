@@ -506,7 +506,7 @@ static int is_proc_version(const char *p) {
 // the environment the process started with (the runner drops it from the list, the text stays), or
 // else argv[0] (the hook passes the full path there). `buf` holds the n bytes readlink() gave;
 // returns the new length.
-static i64 exe_behind_runner(const struct gosys_hdr *h, const char *link, char *buf, i64 n, i64 bufsiz, char *slot) {
+static i64 exe_behind_runner(const struct gosys_hdr *h, const char *link, char *buf, i64 n, i64 bufsiz, char *slot, int *shown) {
     u64 rl = h->exec_runner_len;
     if (rl == 0 || (u64)n != rl || !link || !slot) return n;
     if (!(pre(link, "/proc/self/exe", 14) && link[14] == '\0') &&
@@ -562,6 +562,10 @@ static i64 exe_behind_runner(const struct gosys_hdr *h, const char *link, char *
         }
         sc(NR_CLOSE, fd, 0, 0, 0, 0, 0);
         if (found && flen > 0) {
+            // the path as the program sees it, then cut to its buffer (a cut path then fills the
+            // buffer, and the caller asks again with a bigger one, as for any readlink)
+            flen = (u64)unmap_prefix(h, (char *)found, (i64)flen, 0);
+            *shown = 1;
             if (flen > (u64)bufsiz) flen = (u64)bufsiz;
             for (u64 i = 0; i < flen; i++) buf[i] = found[i];
             return (i64)flen;
@@ -602,8 +606,9 @@ static i64 with_paths(const struct gosys_hdr *h, u32 *held, i64 nr, i64 *a, int 
             return 0;
         }
     }
-    if (proc_link && r > 0) r = exe_behind_runner(h, orig_p, (char *)a[2], r, a[3], slot);
-    if (proc_link && r > 0) r = unmap_prefix(h, (char *)a[2], r, 0);
+    int shown = 0;
+    if (proc_link && r > 0) r = exe_behind_runner(h, orig_p, (char *)a[2], r, a[3], slot, &shown);
+    if (proc_link && r > 0 && !shown) r = unmap_prefix(h, (char *)a[2], r, 0);
     return r;
 }
 

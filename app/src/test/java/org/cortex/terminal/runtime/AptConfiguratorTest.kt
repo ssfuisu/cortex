@@ -3,6 +3,7 @@ package org.cortex.terminal.runtime
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -219,6 +220,14 @@ class AptConfiguratorTest {
         // libc6-dev is protected by the pin; a user who wants it gone can still remove it
         assertTrue(text.contains("Package: libc6-dev\nStatus: install ok installed"))
         assertTrue(text.contains("Package: bash\nStatus: install ok installed"))
+    }
+
+    @Test
+    fun holdsStamp_ofAnEarlierVersionDoesNotSkipTheChecks() {
+        // 1.29.1 wrote "length:time": an unchanged status file of such a system is checked again
+        val old = "1234:5678\n"
+        assertNotEquals(old, AptConfigurator.holdsStamp(1234, 5678))
+        assertEquals(AptConfigurator.holdsStamp(1234, 5678), AptConfigurator.holdsStamp(1234, 5678))
     }
 
     @Test

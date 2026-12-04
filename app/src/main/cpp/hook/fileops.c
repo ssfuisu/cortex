@@ -641,20 +641,50 @@ int fchdir(int fd) {
 char *getcwd(char *buf, size_t size) {
     static char *(*orig_getcwd)(char *, size_t) = NULL;
     if (!orig_getcwd) orig_getcwd = (char *(*)(char *, size_t))dlsym(RTLD_NEXT, "getcwd");
-    char *res = orig_getcwd ? orig_getcwd(buf, size) : NULL;
-    if (!res) return res;
-    init_cortex_hook();
-    size_t rlen = rootfs_prefix_len(res);
-    if (rlen == 0) return res;
-    const char *sub = res + rlen;
-    if (sub[0] == '\0') {
-        res[0] = '/';
-        res[1] = '\0';
-        return res;
+    if (!orig_getcwd) {
+        errno = ENOSYS;
+        return NULL;
     }
-    if (is_android_host_path(sub)) return res;
-    memmove(res, sub, strlen(sub) + 1);
-    return res;
+    if (buf && size == 0) {
+        errno = EINVAL;
+        return NULL;
+    }
+    // The real path in a buffer of its own: the caller's size is checked against the path it sees
+    char real[PATH_MAX];
+    if (!orig_getcwd(real, sizeof(real))) {
+        // longer than PATH_MAX (or gone): as glibc answers
+        return orig_getcwd(buf, size);
+    }
+    init_cortex_hook();
+    const char *shown = real;
+    size_t rlen = rootfs_prefix_len(real);
+    if (rlen > 0) {
+        const char *sub = real + rlen;
+        if (sub[0] == '\0') shown = "/";
+        else if (!is_android_host_path(sub)) shown = sub;
+    }
+    size_t len = strlen(shown);
+    if (!buf) {
+        // glibc's extension: a buffer of `size` bytes, or of the path's length when size is 0
+        size_t want = size ? size : len + 1;
+        if (len + 1 > want) {
+            errno = ERANGE;
+            return NULL;
+        }
+        char *out = malloc(want);
+        if (!out) {
+            errno = ENOMEM;
+            return NULL;
+        }
+        memcpy(out, shown, len + 1);
+        return out;
+    }
+    if (len + 1 > size) {
+        errno = ERANGE;
+        return NULL;
+    }
+    memmove(buf, shown, len + 1);
+    return buf;
 }
 
 char *__getcwd_chk(char *buf, size_t size, size_t buflen) {

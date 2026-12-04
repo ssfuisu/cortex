@@ -376,7 +376,10 @@ int openat2(int dirfd, const char *pathname, cortex_open_how_arg_t how, size_t u
         }
     }
     char buf[PATH_MAX];
-    const char *target = (pathname[0] == '/') ? rewrite_path(pathname, buf, sizeof(buf)) : pathname;
+    // With RESOLVE_IN_ROOT an absolute path is resolved beneath dirfd, not from "/": it is not the
+    // rootfs's path and is left as it is.
+    const int in_root = how && usize >= 24 && (how->resolve & 0x10 /* RESOLVE_IN_ROOT */);
+    const char *target = (pathname[0] == '/' && !in_root) ? rewrite_path(pathname, buf, sizeof(buf)) : pathname;
     if (orig_openat2) {
         int ret = orig_openat2(dirfd, target, how, usize);
         if (ret < 0 && how && (how->flags & O_ACCMODE) == O_RDONLY &&
@@ -395,7 +398,9 @@ int openat2(int dirfd, const char *pathname, cortex_open_how_arg_t how, size_t u
         return (int)sret;
     }
 #endif
-    if (!how || usize < 16) {
+    // The checks of the kernel's openat2 (struct open_how is 24 bytes since its first version)
+    if (!how || usize < 24 || (how->flags >> 32) != 0 || (how->mode & ~(uint64_t)07777u) != 0 ||
+        (how->mode != 0 && !open_needs_mode((int)how->flags))) {
         errno = EINVAL;
         return -1;
     }

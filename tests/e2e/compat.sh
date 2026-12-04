@@ -105,7 +105,7 @@ package git "git" "1 file changed" \
     'git init -q g && cd g && echo x > f && git add f && git -c user.name=t -c user.email=t@t commit -q -m x && git show --stat | tail -n 1'
 package curl-https "curl ca-certificates" "HTTP/" 'curl -sSI --retry 3 --max-time 60 https://www.debian.org/ | head -n 1'
 # --tries: ubuntu.com refuses or drops some of the connections of CI's machines ("Connection refused")
-package wget "wget" "saved" 'wget --tries=4 --timeout=30 -O index.html https://www.debian.org/ 2>&1 | tail -n 2'
+package wget "wget" "saved" 'wget --tries=4 --retry-connrefused --timeout=30 -O index.html https://www.debian.org/ 2>&1 | tail -n 2'
 package jq "jq" "3" "echo '{\"a\": [1, 2]}' | jq '.a | add'"
 package sqlite3 "sqlite3" "2" 'sqlite3 :memory: "select 1 + 1;"'
 package zip-unzip "zip unzip" "zipped-ok" 'echo zipped-ok > z.txt && zip -q z.zip z.txt && rm z.txt && unzip -q z.zip && cat z.txt'

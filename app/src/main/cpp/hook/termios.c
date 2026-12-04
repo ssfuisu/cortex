@@ -96,6 +96,12 @@ static void cx_termios_to_ktermios(const struct termios *t, struct cx_ktermios2 
 static int cx_tcgets_old(int fd, struct cx_ktermios2 *k) {
     memset(k, 0, sizeof(*k));
     if (syscall(SYS_ioctl, fd, CX_TCGETS, k) != 0) return -1;
+    // A speed without a CBAUD code (BOTHER) is not in what TCGETS gives: refused, rather than read
+    // as 0 baud and set back so by a read-modify-write
+    if ((k->c_cflag & CX_CBAUD) == CX_BOTHER || ((k->c_cflag >> CX_IBSHIFT) & CX_CBAUD) == CX_BOTHER) {
+        errno = EACCES;
+        return -1;
+    }
     cx_canonicalize_speeds(k);
     return 0;
 }

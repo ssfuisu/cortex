@@ -288,7 +288,7 @@ object AptConfigurator {
         val statusFile = File(root, "var/lib/dpkg/status")
         if (!statusFile.isFile) return
         val checked = File(root, "var/lib/cortex/glibc-holds-checked")
-        fun stamp() = "${statusFile.length()}:${statusFile.lastModified()}\n"
+        fun stamp() = holdsStamp(statusFile.length(), statusFile.lastModified())
         val lastStamp = try { if (checked.isFile) checked.readText() else null } catch (e: Exception) { null }
         if (lastStamp == stamp()) return
         val locks = DpkgStatus.tryLock(root) ?: return
@@ -344,6 +344,14 @@ object AptConfigurator {
             locks.close()
         }
     }
+
+    /**
+     * What [holdGlibcPackages] writes once dpkg's status file is checked. It names the checks' version:
+     * a stamp of an earlier version (1.29.1 wrote "length:time") no longer matches, so a status file
+     * that did not change since is checked again with what was added (the coreutils-from-uutils
+     * stand-in of 1.29.2).
+     */
+    internal fun holdsStamp(length: Long, modified: Long) = "2:$length:$modified\n"
 
     /**
      * Ubuntu 26.04's build-essential depends on coreutils-from-uutils, which replaces GNU coreutils with the
