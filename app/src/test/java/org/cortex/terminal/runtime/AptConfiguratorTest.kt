@@ -243,8 +243,9 @@ class AptConfiguratorTest {
         assertFalse(AptConfigurator.UUTILS_STAND_IN.contains("Provides:"))
         // once there, nothing more to add
         assertEquals(null, AptConfigurator.uutilsStandIn(added))
-        // Ubuntu 24.04 (no coreutils-from-gnu), or the Rust coreutils already installed: left alone
+        // Ubuntu 24.04 (no coreutils-from-gnu): left alone
         assertEquals(null, AptConfigurator.uutilsStandIn("Package: coreutils\nStatus: install ok installed\nVersion: 9.4\n"))
-        assertEquals(null, AptConfigurator.uutilsStandIn(gnu + "\nPackage: rust-coreutils\nStatus: install ok installed\nVersion: 0.10.0\n"))
+        // GNU coreutils active and an unused rust-coreutils still installed: build-essential needs the stand-in too
+        assertTrue(AptConfigurator.uutilsStandIn(gnu + "\nPackage: rust-coreutils\nStatus: install ok installed\nVersion: 0.10.0\n")?.contains("Package: coreutils-from-uutils") == true)
     }
 }

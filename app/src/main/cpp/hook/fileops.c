@@ -725,7 +725,9 @@ char *realpath(const char *path, char *resolved_path) {
             if (rem_len == 0) {
                 res[0] = '/';
                 res[1] = '\0';
-            } else {
+            } else if (!is_android_host_path(res + rlen)) {
+                // (a rootfs directory whose Ubuntu path would be taken for one of Android's, the
+                // rootfs's own /data, /proc, ..., keeps its real path, as in getcwd())
                 memmove(res, res + rlen, rem_len + 1);
             }
         }

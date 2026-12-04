@@ -362,11 +362,12 @@ object AptConfigurator {
      * coreutils-from-gnu), so that build-essential can be installed next to GNU coreutils.
      *
      * Returns [status] with the stand-in added, or null when it is not needed: no GNU coreutils from
-     * coreutils-from-gnu (Ubuntu 24.04), or a coreutils-from-uutils or rust-coreutils already installed.
+     * coreutils-from-gnu (Ubuntu 24.04), or a coreutils-from-uutils already installed (an unused rust-coreutils left
+     * installed does not provide it).
      */
     internal fun uutilsStandIn(status: String): String? {
         if (!DevPackages.isInstalled(status, "coreutils-from-gnu")) return null
-        if (DevPackages.isInstalled(status, "coreutils-from-uutils") || DevPackages.isInstalled(status, "rust-coreutils")) return null
+        if (DevPackages.isInstalled(status, "coreutils-from-uutils")) return null
         return DevPackages.mergeStatus(status, UUTILS_STAND_IN)
     }
 
