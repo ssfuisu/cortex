@@ -631,11 +631,60 @@ int fchdir(int fd) {
     return ret;
 }
 
-// Hook getcwd
+// Hook getcwd: the working directory as Ubuntu programs know it, "/tmp/x" for $CORTEX_ROOT/tmp/x
+// (in either spelling of the rootfs), as readlink("/proc/self/cwd") and realpath(".") already
+// answered. A program that walks the directory from "/" (rsync's receiver opens "/" and then each
+// component) found "data/data/org.cortex.terminal/..." in the rootfs's "/", which does not exist
+// ("change_dir#2 ... failed: No such file or directory"). A directory whose Ubuntu path would be
+// taken for one of Android's (the rootfs's own /data, /proc, ...) keeps its real path, which the
+// hook leaves alone.
 char *getcwd(char *buf, size_t size) {
     static char *(*orig_getcwd)(char *, size_t) = NULL;
     if (!orig_getcwd) orig_getcwd = (char *(*)(char *, size_t))dlsym(RTLD_NEXT, "getcwd");
-    return orig_getcwd ? orig_getcwd(buf, size) : NULL;
+    if (!orig_getcwd) {
+        errno = ENOSYS;
+        return NULL;
+    }
+    if (buf && size == 0) {
+        errno = EINVAL;
+        return NULL;
+    }
+    // The real path in a buffer of its own: the caller's size is checked against the path it sees
+    char real[PATH_MAX];
+    if (!orig_getcwd(real, sizeof(real))) {
+        // longer than PATH_MAX (or gone): as glibc answers
+        return orig_getcwd(buf, size);
+    }
+    init_cortex_hook();
+    const char *shown = real;
+    size_t rlen = rootfs_prefix_len(real);
+    if (rlen > 0) {
+        const char *sub = real + rlen;
+        if (sub[0] == '\0') shown = "/";
+        else if (!is_android_host_path(sub)) shown = sub;
+    }
+    size_t len = strlen(shown);
+    if (!buf) {
+        // glibc's extension: a buffer of `size` bytes, or of the path's length when size is 0
+        size_t want = size ? size : len + 1;
+        if (len + 1 > want) {
+            errno = ERANGE;
+            return NULL;
+        }
+        char *out = malloc(want);
+        if (!out) {
+            errno = ENOMEM;
+            return NULL;
+        }
+        memcpy(out, shown, len + 1);
+        return out;
+    }
+    if (len + 1 > size) {
+        errno = ERANGE;
+        return NULL;
+    }
+    memmove(buf, shown, len + 1);
+    return buf;
 }
 
 char *__getcwd_chk(char *buf, size_t size, size_t buflen) {
@@ -669,13 +718,16 @@ char *realpath(const char *path, char *resolved_path) {
     const char *target = rewrite_path(path, pbuf, sizeof(pbuf));
     char *res = orig_realpath ? orig_realpath(target, resolved_path) : NULL;
     if (res && g_cortex_root[0] != '\0') {
-        size_t rlen = g_cortex_root_len;
-        if (strncmp(res, g_cortex_root, rlen) == 0 && (res[rlen] == '/' || res[rlen] == '\0')) {
+        // either spelling of the rootfs: realpath() follows /data/user/0 -> /data/data where that is a link
+        size_t rlen = rootfs_prefix_len(res);
+        if (rlen > 0) {
             size_t rem_len = strlen(res + rlen);
             if (rem_len == 0) {
                 res[0] = '/';
                 res[1] = '\0';
-            } else {
+            } else if (!is_android_host_path(res + rlen)) {
+                // (a rootfs directory whose Ubuntu path would be taken for one of Android's, the
+                // rootfs's own /data, /proc, ..., keeps its real path, as in getcwd())
                 memmove(res, res + rlen, rem_len + 1);
             }
         }

@@ -557,8 +557,9 @@ static int g_cwd_in_home = -1;
 
 static int is_in_cortex_home(const char *path) {
     if (!path || g_cortex_root_len == 0) return 0;
-    if (strncmp(path, g_cortex_root, g_cortex_root_len) != 0) return 0;
-    const char *sub = path + g_cortex_root_len;
+    size_t rlen = rootfs_prefix_len(path); // /proc/self/cwd may give the other spelling
+    if (rlen == 0) return 0;
+    const char *sub = path + rlen;
     return strncmp(sub, "/home", 5) == 0 && (sub[5] == '/' || sub[5] == '\0');
 }
 

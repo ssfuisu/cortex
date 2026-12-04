@@ -57,7 +57,7 @@ flowchart LR
 3. **Android's restrictions are handled one by one.** Android forbids some system calls for apps (seccomp), hard links, System V shared memory and locks on memory files. Each of these has its own code in the library (see the table below).
 4. **Static programs are patched, not traced.** A program that makes its own system calls never passes through libc. Before such a program starts for the first time, Cortex patches the forbidden calls in its file (static C and C++) or adds a small piece of code that maps its paths (Go 1.19 and newer, 64-bit).
 
-The library is about 10,000 lines of C in [`app/src/main/cpp/hook`](app/src/main/cpp/hook), with tests that run it under qemu on every change.
+The library is about 13,000 lines of C in [`app/src/main/cpp/hook`](app/src/main/cpp/hook), with tests that run it under qemu on every change.
 
 ### Is this PRoot or fakechroot?
 
@@ -147,7 +147,7 @@ cortex-desktop install xfce                           # optional desktop, also f
 <td valign="top">
 
 **Desktop and remote**
-- X11 desktop (Openbox or XFCE, optional Firefox) shown inside the app, with touch and touchpad modes, shared clipboard and sound
+- X11 desktop (XFCE with Firefox) shown inside the app, with touch and touchpad modes, shared clipboard and sound
 - Drawn by the CPU over a private socket, no network port
 - `cortex-sshd`: OpenSSH on port 8022 to use Cortex from a computer
 
@@ -194,7 +194,7 @@ Most command-line software does. Every night a job installs a set of common pack
 No. Containers need Linux namespaces, mounts and cgroups, which Android never gives to an ordinary app.
 
 **Is there a GUI?**
-Yes, as an add-on: *Desktop* in the menu installs Openbox or XFCE (and Firefox if you want) and shows it inside the app. It's drawn by the CPU, no GPU, so it suits editors and browsing more than games.
+Yes, as an add-on: *Desktop* in the menu installs XFCE and Firefox and shows it inside the app. It's drawn by the CPU, no GPU, so it suits editors and browsing more than games.
 
 **Does it work on 32-bit phones?**
 Yes, `Cortex-armeabi-v7a-signed.apk` is Ubuntu's armhf. Every change builds it and installs and sets it up on an emulator, but the emulator can't run 32-bit Ubuntu programs, so the in-terminal tests only run for 64-bit. Reports from 32-bit phones help.

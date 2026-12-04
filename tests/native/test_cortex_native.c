@@ -1612,6 +1612,16 @@ static const char *ref_rewrite_path(const char *root, const char *path, char *bu
     if (strncmp(path, root, root_len) == 0 && (path[root_len] == '/' || path[root_len] == '\0')) {
         return path;
     }
+    /* 1.29.2: the rootfs spelled the other way (/data/data/PKG <-> /data/user/0/PKG) is the rootfs */
+    char alias[PATH_MAX];
+    alias[0] = '\0';
+    if (strncmp(root, "/data/user/0/", 13) == 0) snprintf(alias, sizeof(alias), "/data/data/%s", root + 13);
+    else if (strncmp(root, "/data/data/", 11) == 0) snprintf(alias, sizeof(alias), "/data/user/0/%s", root + 11);
+    size_t alias_len = strlen(alias);
+    if (alias_len > 0 && strncmp(path, alias, alias_len) == 0 && (path[alias_len] == '/' || path[alias_len] == '\0')) {
+        snprintf(buffer, bufsize, "%s%s", root, path + alias_len);
+        return buffer;
+    }
     if (strncmp(path, "/dev/shm", 8) == 0 && (path[8] == '/' || path[8] == '\0')) {
         snprintf(buffer, bufsize, "%s/tmp/shm%s", root, path + 8);
         return buffer;
@@ -2569,7 +2579,174 @@ static void test_spawn_attr_without_resetids(void) {
     posix_spawnattr_destroy(&copy);
 }
 
+/* #84: the rootfs reached as /data/data/PKG while CORTEX_ROOT says /data/user/0/PKG (and the other way) */
+static void test_root_alias(void) {
+    char buf[PATH_MAX];
+    const char *u = "/data/user/0/org.cortex.terminal/files/cortex";
+    cortex_set_root(u, strlen(u));
+    ASSERT_STR_EQ(g_cortex_root_alias, "/data/data/org.cortex.terminal/files/cortex", "alias of /data/user/0");
+    ASSERT_STR_EQ(rewrite_path_in_root("/data/data/org.cortex.terminal/files/cortex/usr/bin/../libexec/cc1", buf, sizeof(buf)),
+                  "/data/user/0/org.cortex.terminal/files/cortex/usr/bin/../libexec/cc1", "alias path mapped to CORTEX_ROOT");
+    ASSERT_STR_EQ(rewrite_path_in_root("/data/data/org.cortex.terminal/files/cortex", buf, sizeof(buf)), u, "alias root itself");
+    ASSERT_STR_EQ(rewrite_path_in_root("/data/data/org.cortex.terminal/files/cortexX/a", buf, sizeof(buf)),
+                  "/data/data/org.cortex.terminal/files/cortexX/a", "no component boundary: Android's path");
+    ASSERT_STR_EQ(rewrite_path_in_root("/data/data/other.app/x", buf, sizeof(buf)), "/data/data/other.app/x", "another app");
+    ASSERT_EQ(rootfs_prefix_len("/data/data/org.cortex.terminal/files/cortex/home"), 43, "prefix length of the alias");
+    ASSERT_EQ(rootfs_prefix_len("/data/user/0/org.cortex.terminal/files/cortex/home"), 45, "prefix length of the root");
+    ASSERT_EQ(rootfs_prefix_len("/data/user/0/org.cortex.terminal/files/cortexX"), 0, "not the rootfs");
+    ASSERT_TRUE(is_in_cortex_home("/data/data/org.cortex.terminal/files/cortex/home/x"), "home through the alias");
+
+    char link[PATH_MAX];
+    strcpy(link, "/data/data/org.cortex.terminal/files/cortex/usr/bin/gcc-15");
+    ssize_t n = postprocess_readlink("/usr/bin/gcc", link, (ssize_t)strlen(link), sizeof(link));
+    link[n] = '\0';
+    ASSERT_STR_EQ(link, "/usr/bin/gcc-15", "readlink strips the alias like the root");
+
+    const char *d = "/data/data/org.cortex.terminal/files/cortex";
+    cortex_set_root(d, strlen(d));
+    ASSERT_STR_EQ(rewrite_path_in_root("/data/user/0/org.cortex.terminal/files/cortex/etc", buf, sizeof(buf)),
+                  "/data/data/org.cortex.terminal/files/cortex/etc", "the other direction");
+    cortex_set_root("/r", 2);
+    ASSERT_EQ(g_cortex_root_alias_len, 0, "no alias for other roots");
+    cortex_set_root("", 0);
+}
+
+/* openat2() with RESOLVE_* flags emulated (kernels before 5.6, #84), against the kernel's own where it has one */
+static long raw_openat2(int dirfd, const char *path, int flags, uint64_t resolve) {
+    struct { uint64_t flags, mode, resolve; } how = { (uint64_t)(unsigned)flags, 0, resolve };
+    return syscall(437, dirfd, path, &how, sizeof(how));
+}
+
+static void test_openat2_walk(void) {
+    char base[PATH_MAX];
+    snprintf(base, sizeof(base), "%s/cortex_openat2_XXXXXX", get_test_tmp_dir());
+    ASSERT_TRUE(mkdtemp(base) != NULL, "temp dir");
+    char p[PATH_MAX + 64];
+    snprintf(p, sizeof(p), "%s/in", base); mkdir(p, 0755);
+    snprintf(p, sizeof(p), "%s/in/d", base); mkdir(p, 0755);
+    snprintf(p, sizeof(p), "%s/in/d/f", base); close(open(p, O_CREAT | O_WRONLY, 0644));
+    snprintf(p, sizeof(p), "%s/out", base); close(open(p, O_CREAT | O_WRONLY, 0644));
+    snprintf(p, sizeof(p), "%s/in/rel", base); symlink("d/f", p);
+    snprintf(p, sizeof(p), "%s/in/up", base); symlink("../out", p);
+    snprintf(p, sizeof(p), "%s/in/abs", base); symlink("/etc", p);
+    snprintf(p, sizeof(p), "%s/in/dl", base); symlink("d", p);
+    snprintf(p, sizeof(p), "%s/in/loop", base); symlink("loop", p);
+    snprintf(p, sizeof(p), "%s/in", base);
+    int dfd = open(p, O_PATH | O_DIRECTORY);
+    ASSERT_TRUE(dfd >= 0, "open the scope");
+
+    static const char *const paths[] = {
+        "d", "d/", "d/f", "d/f/", "./d/./f", "d/../d/f", "..", "../out", "d/../../out", "rel", "up", "abs",
+        "abs/hostname", "dl/f", "dl/", "loop", "missing", "missing/x", "/etc", "d//f", ".", "rel/", NULL,
+    };
+    static const uint64_t resolves[] = { 0x08, 0x10, 0x04, 0x0c, 0x14 };
+    static const int flagsets[] = {
+        O_RDONLY | O_CLOEXEC, O_PATH | O_CLOEXEC, O_PATH | O_NOFOLLOW | O_CLOEXEC,
+        O_RDONLY | O_DIRECTORY | O_CLOEXEC, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC,
+    };
+    errno = 0;
+    long probe = raw_openat2(dfd, "d", O_PATH, 0x08);
+    int have_kernel = probe >= 0;
+    if (probe >= 0) close((int)probe);
+    if (!have_kernel) fprintf(stderr, "SKIP the comparison with the kernel's openat2: not available here\n");
+
+    int mismatches = 0;
+    for (size_t r = 0; r < sizeof(resolves) / sizeof(resolves[0]); r++) {
+        for (size_t f = 0; f < sizeof(flagsets) / sizeof(flagsets[0]); f++) {
+            for (int i = 0; paths[i]; i++) {
+                errno = 0;
+                int got = cortex_openat2_walk(dfd, paths[i], flagsets[f], 0, resolves[r]);
+                int got_err = got < 0 ? errno : 0;
+                struct stat gs, ks;
+                if (got >= 0) fstat(got, &gs);
+                if (have_kernel) {
+                    errno = 0;
+                    long want = raw_openat2(dfd, paths[i], flagsets[f], resolves[r]);
+                    int want_err = want < 0 ? errno : 0;
+                    if (want >= 0) fstat((int)want, &ks);
+                    int same = (got >= 0) == (want >= 0) &&
+                               (got < 0 ? got_err == want_err : (gs.st_ino == ks.st_ino && gs.st_dev == ks.st_dev));
+                    if (!same) {
+                        fprintf(stderr, "openat2 mismatch: path='%s' flags=%#x resolve=%#llx got=%d/%s want=%ld/%s\n",
+                                paths[i], flagsets[f], (unsigned long long)resolves[r], got, strerror(got_err),
+                                want, strerror(want_err));
+                        mismatches++;
+                    }
+                    if (want >= 0) close((int)want);
+                }
+                if (got >= 0) close(got);
+            }
+        }
+    }
+    ASSERT_EQ(mismatches, 0, "the emulation must answer like the kernel's openat2");
+
+    /* without the kernel: the cases tar relies on */
+    int fd = cortex_openat2_walk(dfd, "d/f", O_RDONLY, 0, 0x08);
+    ASSERT_TRUE(fd >= 0, "a file beneath");
+    close(fd);
+    errno = 0;
+    ASSERT_EQ(cortex_openat2_walk(dfd, "../out", O_RDONLY, 0, 0x08), -1, ".. out of the scope");
+    ASSERT_EQ(errno, EXDEV, "EXDEV for leaving the scope");
+    errno = 0;
+    ASSERT_EQ(cortex_openat2_walk(dfd, "up", O_RDONLY, 0, 0x08), -1, "symlink out of the scope");
+    ASSERT_EQ(errno, EXDEV, "EXDEV for a link leaving the scope");
+    fd = cortex_openat2_walk(dfd, "new", O_WRONLY | O_CREAT | O_EXCL, 0600, 0x08);
+    ASSERT_TRUE(fd >= 0, "O_CREAT beneath");
+    close(fd);
+    fd = cortex_openat2_walk(dfd, "rel", O_RDONLY, 0, 0x08);
+    ASSERT_TRUE(fd >= 0, "a relative link that stays beneath");
+    close(fd);
+
+    /* creation: "name/" and O_EXCL on a (dangling) symlink fail as the kernel's do, creating nothing */
+    snprintf(p, sizeof(p), "%s/in/dang", base); symlink("d/nothing", p);
+    errno = 0;
+    ASSERT_EQ(cortex_openat2_walk(dfd, "nf/", O_WRONLY | O_CREAT, 0600, 0x08), -1, "O_CREAT of name/");
+    ASSERT_EQ(errno, EISDIR, "EISDIR for O_CREAT of name/");
+    errno = 0;
+    ASSERT_EQ(cortex_openat2_walk(dfd, "dang", O_WRONLY | O_CREAT | O_EXCL, 0600, 0x08), -1, "O_EXCL on a symlink");
+    ASSERT_EQ(errno, EEXIST, "EEXIST for O_EXCL on a symlink");
+    snprintf(p, sizeof(p), "%s/in/d/nothing", base);
+    ASSERT_TRUE(access(p, F_OK) != 0, "O_EXCL did not create the link's target");
+    if (have_kernel) {
+        errno = 0;
+        ASSERT_EQ(raw_openat2(dfd, "nf/", O_WRONLY | O_CREAT, 0x08), -1, "kernel: O_CREAT of name/");
+        ASSERT_EQ(errno, EISDIR, "kernel: EISDIR");
+        errno = 0;
+        ASSERT_EQ(raw_openat2(dfd, "dang", O_WRONLY | O_CREAT | O_EXCL, 0x08), -1, "kernel: O_EXCL on a symlink");
+        ASSERT_EQ(errno, EEXIST, "kernel: EEXIST");
+    }
+    /* flags the walk cannot check are not accepted */
+    errno = 0;
+    ASSERT_EQ(cortex_openat2_walk(dfd, "d/f", O_RDONLY, 0, 0x08 | 0x01), -1, "RESOLVE_NO_XDEV");
+    ASSERT_EQ(errno, ENOSYS, "ENOSYS for RESOLVE_NO_XDEV");
+    /* deeper than the descriptors kept on the stack */
+    {
+        char deep[PATH_MAX];
+        size_t n = 0;
+        snprintf(p, sizeof(p), "%s/in", base);
+        int cur = open(p, O_PATH | O_DIRECTORY);
+        for (int i = 0; i < 300 && cur >= 0; i++) {
+            mkdirat(cur, "a", 0755);
+            int next = openat(cur, "a", O_PATH | O_DIRECTORY);
+            close(cur);
+            cur = next;
+            deep[n++] = 'a';
+            deep[n++] = '/';
+        }
+        if (cur >= 0) close(cur);
+        deep[n] = '\0';
+        fd = cortex_openat2_walk(dfd, deep, O_PATH | O_DIRECTORY, 0, 0x08);
+        ASSERT_TRUE(fd >= 0, "300 directories deep");
+        if (fd >= 0) close(fd);
+    }
+
+    close(dfd);
+    rm_rf(base);
+}
+
 int main(void) {
+    test_root_alias();
+    test_openat2_walk();
     test_tar_path_helpers();
     test_symlink_containment();
     test_pax_header_parsing();

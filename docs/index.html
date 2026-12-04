@@ -56,7 +56,7 @@
     { "@type": "Question", "name": "Which Android versions and CPUs does Cortex support?", "acceptedAnswer": { "@type": "Answer", "text": "Android 7.0 and newer, with separate APKs for 64-bit (arm64-v8a) and 32-bit (armeabi-v7a) ARM devices." } },
     { "@type": "Question", "name": "How do I install software in Cortex?", "acceptedAnswer": { "@type": "Answer", "text": "Use apt like on any Ubuntu system, for example: apt install git python3 build-essential." } },
     { "@type": "Question", "name": "A tool refuses to run as root. What now?", "acceptedAnswer": { "@type": "Answer", "text": "Run cortex-api no-fakeroot: a shell where programs see an ordinary user instead of root, until you exit. sudo still works in it." } },
-    { "@type": "Question", "name": "Is there a desktop or GUI in Cortex?", "acceptedAnswer": { "@type": "Answer", "text": "Yes, as an add-on. The menu's Desktop button installs a light Openbox desktop or XFCE (and Firefox if you want it) and shows it inside the app. It is X11 drawn by the CPU, with no GPU and no Wayland." } }
+    { "@type": "Question", "name": "Is there a desktop or GUI in Cortex?", "acceptedAnswer": { "@type": "Answer", "text": "Yes, as an add-on. The menu's Desktop button installs XFCE and Firefox and shows it inside the app. It is X11 drawn by the CPU, with no GPU and no Wayland." } }
   ]
 }
 </script>
@@ -503,7 +503,7 @@ footer a:hover{color:var(--ink)}
       <div>
         <h3>Desktop and remote</h3>
         <ul>
-          <li><b>X11 desktop</b>Openbox or XFCE and Firefox, inside the app, with sound.</li>
+          <li><b>X11 desktop</b>XFCE and Firefox, inside the app, with sound.</li>
           <li><b>su &amp; sudo</b>Passwordless <code>sudo</code> for <code>cortex@localhost</code>; <code>tsu</code> invokes Android phone root separately.</li>
           <li><b>50 languages</b>The app follows your system language.</li>
         </ul>
@@ -573,7 +573,7 @@ footer a:hover{color:var(--ink)}
       <details><summary>How do sudo, su, and tsu work?</summary><div class="ans"><p>Sessions start as normal user <code>cortex@localhost</code> with passwordless <code>sudo</code>. <code>sudo</code> and <code>su</code> stay strictly inside Ubuntu; <code>tsu</code> (or <code>su --android</code>) invokes real Android host <code>su</code> on rooted phones without colliding with Ubuntu commands.</p></div></details>
       <details><summary>Can I run Docker or Podman?</summary><div class="ans"><p>No. Containers need Linux namespaces, mounts and cgroups, which Android does not give ordinary apps.</p></div></details>
       <details><summary>Why does Go need special code?</summary><div class="ans"><p>Go programs don't use the C library, they make their system calls themselves, so a preloaded library never sees them. Cortex adds a small piece of code to Go 1.19+ programs before their first start that does the same path mapping.</p></div></details>
-      <details><summary>Is there a desktop or GUI?</summary><div class="ans"><p>Yes, as an add-on. The menu's <em>Desktop</em> button installs Openbox or XFCE, and Firefox if you want, and shows it inside the app with touch or touchpad control, a shared clipboard and sound. It is X11 drawn by the CPU, so it suits editors and browsing more than games.</p></div></details>
+      <details><summary>Is there a desktop or GUI?</summary><div class="ans"><p>Yes, as an add-on. The menu's <em>Desktop</em> button installs XFCE and Firefox and shows it inside the app with touch or touchpad control, a shared clipboard and sound. It is X11 drawn by the CPU, so it suits editors and browsing more than games.</p></div></details>
       <details><summary>Which phones are supported?</summary><div class="ans"><p>Android 7.0 and newer (<code>targetSdk 35</code>), with APKs for 64-bit (arm64-v8a) and 32-bit (armeabi-v7a) ARM.</p></div></details>
       <details><summary>Where do I report problems?</summary><div class="ans"><p><em>Settings › Send a bug report</em> writes a file with the versions and logs. Attach it to a <a href="https://github.com/ssfuisu/cortex/issues">GitHub issue</a> or send it on <a href="https://t.me/ratzgn">Telegram</a>.</p></div></details>
     </div>

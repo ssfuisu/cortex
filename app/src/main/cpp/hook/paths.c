@@ -11,12 +11,69 @@
 static char g_cortex_root[PATH_MAX] = {0};
 static size_t g_cortex_root_len = 0;
 
+static size_t cortex_append(char *out, size_t outsz, size_t used, const char *s, size_t len);
+
+// The other spelling of the rootfs's path. Android reaches an app's data directory as both
+// /data/user/0/PKG and /data/data/PKG: the app is told one (Context.getFilesDir(), CORTEX_ROOT),
+// while the kernel can answer with the other (getcwd(), /proc/self/cwd, realpath(), where one of
+// them is a symlink to the other). A path in the rootfs spelled the other way was taken for one of
+// Android's: not mapped, and started without the exec runner, so "./script.sh" failed with "bad
+// interpreter: Permission denied" and gcc could not start cc1 (#84). Both spellings mean the rootfs.
+static char g_cortex_root_alias[PATH_MAX] = {0};
+static size_t g_cortex_root_alias_len = 0;
+
+static void cortex_set_root_alias(void) {
+    static const char user0[] = "/data/user/0/";
+    static const char data[] = "/data/data/";
+    const char *from = NULL, *to = NULL;
+    size_t from_len = 0;
+    if (strncmp(g_cortex_root, user0, sizeof(user0) - 1) == 0) {
+        from = user0; from_len = sizeof(user0) - 1; to = data;
+    } else if (strncmp(g_cortex_root, data, sizeof(data) - 1) == 0) {
+        from = data; from_len = sizeof(data) - 1; to = user0;
+    }
+    g_cortex_root_alias[0] = '\0';
+    g_cortex_root_alias_len = 0;
+    if (!from) return;
+    size_t n = cortex_append(g_cortex_root_alias, sizeof(g_cortex_root_alias), 0, to, strlen(to));
+    n = cortex_append(g_cortex_root_alias, sizeof(g_cortex_root_alias), n, g_cortex_root + from_len,
+                      g_cortex_root_len - from_len);
+    g_cortex_root_alias_len = n;
+}
+
 static void cortex_set_root(const char *root, size_t len) {
     if (!root) len = 0;
     if (len > sizeof(g_cortex_root) - 1) len = sizeof(g_cortex_root) - 1;
     if (len > 0) memcpy(g_cortex_root, root, len);
     g_cortex_root[len] = '\0';
     g_cortex_root_len = len;
+    cortex_set_root_alias();
+}
+
+// Length of the rootfs prefix `p` starts with, in either spelling (followed by '/' or the end), or 0.
+static size_t rootfs_prefix_len(const char *p) {
+    if (!p || g_cortex_root_len == 0) return 0;
+    if (strncmp(p, g_cortex_root, g_cortex_root_len) == 0 &&
+        (p[g_cortex_root_len] == '/' || p[g_cortex_root_len] == '\0')) {
+        return g_cortex_root_len;
+    }
+    if (g_cortex_root_alias_len > 0 && strncmp(p, g_cortex_root_alias, g_cortex_root_alias_len) == 0 &&
+        (p[g_cortex_root_alias_len] == '/' || p[g_cortex_root_alias_len] == '\0')) {
+        return g_cortex_root_alias_len;
+    }
+    return 0;
+}
+
+// `p` spelled with the rootfs's other path: the same path with CORTEX_ROOT's spelling in buf, else NULL.
+static const char *rootfs_alias_to_root(const char *p, char *buf, size_t bufsz) {
+    if (!p || g_cortex_root_alias_len == 0 || strncmp(p, g_cortex_root_alias, g_cortex_root_alias_len) != 0 ||
+        (p[g_cortex_root_alias_len] != '/' && p[g_cortex_root_alias_len] != '\0')) {
+        return NULL;
+    }
+    size_t n = cortex_append(buf, bufsz, 0, g_cortex_root, g_cortex_root_len);
+    const char *rest = p + g_cortex_root_alias_len;
+    cortex_append(buf, bufsz, n, rest, strlen(rest));
+    return buf;
 }
 
 // Appends s[0..len) to out[0..used) and NUL-terminates, truncating like snprintf.
@@ -106,6 +163,10 @@ static const char *rewrite_path_in_root(const char *path, char *buffer, size_t b
     // Already inside Cortex rootfs
     if (get_rootfs_subpath(path) != NULL) {
         return path;
+    }
+    // Inside it, spelled the other way (/data/data/PKG for /data/user/0/PKG): CORTEX_ROOT's spelling
+    if (path[1] == 'd' && rootfs_alias_to_root(path, buffer, bufsize)) {
+        return buffer;
     }
 
     // POSIX shared memory (/dev/shm) redirection to Cortex rootfs tmp/shm
@@ -237,7 +298,15 @@ static ssize_t postprocess_readlink(const char *linkpath, char *buf, ssize_t ret
     // 1. Strip g_cortex_root if target starts with it
     if (g_cortex_root_len > 0 && !is_proc_fd_link(linkpath)) {
         size_t rlen = g_cortex_root_len;
-        if ((size_t)ret >= rlen && memcmp(buf, g_cortex_root, rlen) == 0 &&
+        const char *prefix = g_cortex_root;
+        // the other spelling of the rootfs (/data/data/PKG for /data/user/0/PKG) is stripped as well
+        if (g_cortex_root_alias_len > 0 && (size_t)ret >= g_cortex_root_alias_len &&
+            memcmp(buf, g_cortex_root_alias, g_cortex_root_alias_len) == 0 &&
+            ((size_t)ret == g_cortex_root_alias_len || buf[g_cortex_root_alias_len] == '/')) {
+            rlen = g_cortex_root_alias_len;
+            prefix = g_cortex_root_alias;
+        }
+        if ((size_t)ret >= rlen && memcmp(buf, prefix, rlen) == 0 &&
             ((size_t)ret == rlen || buf[rlen] == '/')) {
             size_t new_len = ret - rlen;
             if (new_len == 0) {

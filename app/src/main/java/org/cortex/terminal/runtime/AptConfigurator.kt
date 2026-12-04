@@ -195,6 +195,14 @@ object AptConfigurator {
                 "Pin-Priority: -1\n\n" +
                 "Package: locales\n" +
                 "Pin: release *\n" +
+                "Pin-Priority: -1\n\n" +
+                // Ubuntu 26.04 switches coreutils to the Rust uutils (and could switch sudo to sudo-rs) as soon
+                // as an install such as build-essential lets apt choose: their binaries use ARMv8.1 atomics,
+                // which older ARM cores (and the emulator's ARM translator) do not have, so every command after
+                // it died with "Illegal instruction", apt and sudo included
+                "Explanation: Keep GNU coreutils and sudo: the Rust versions need ARMv8.1 instructions\n" +
+                "Package: rust-coreutils sudo-rs\n" +
+                "Pin: release *\n" +
                 "Pin-Priority: -1\n",
                 420
             )
@@ -280,7 +288,7 @@ object AptConfigurator {
         val statusFile = File(root, "var/lib/dpkg/status")
         if (!statusFile.isFile) return
         val checked = File(root, "var/lib/cortex/glibc-holds-checked")
-        fun stamp() = "${statusFile.length()}:${statusFile.lastModified()}\n"
+        fun stamp() = holdsStamp(statusFile.length(), statusFile.lastModified())
         val lastStamp = try { if (checked.isFile) checked.readText() else null } catch (e: Exception) { null }
         if (lastStamp == stamp()) return
         val locks = DpkgStatus.tryLock(root) ?: return
@@ -319,6 +327,15 @@ object AptConfigurator {
                 if (updated) {
                     FileInstaller.install(statusFile, newBlocks.joinToString("\n\n") + "\n", 420)
                 }
+                val withStandIn = uutilsStandIn(statusFile.readText())
+                if (withStandIn != null) {
+                    FileInstaller.install(statusFile, withStandIn, 420)
+                    val list = File(root, "var/lib/dpkg/info/coreutils-from-uutils.list")
+                    if (!list.exists()) {
+                        list.parentFile?.mkdirs()
+                        list.writeText("")
+                    }
+                }
             }
             FileInstaller.install(checked, stamp(), 384)
         } catch (e: Exception) {
@@ -327,6 +344,45 @@ object AptConfigurator {
             locks.close()
         }
     }
+
+    /**
+     * What [holdGlibcPackages] writes once dpkg's status file is checked. It names the checks' version:
+     * a stamp of an earlier version (1.29.1 wrote "length:time") no longer matches, so a status file
+     * that did not change since is checked again with what was added (the coreutils-from-uutils
+     * stand-in of 1.29.2).
+     */
+    internal fun holdsStamp(length: Long, modified: Long) = "2:$length:$modified\n"
+
+    /**
+     * Ubuntu 26.04's build-essential depends on coreutils-from-uutils, which replaces GNU coreutils with the
+     * Rust uutils (rust-coreutils): their binaries use ARMv8.1 atomics that older ARM cores and the
+     * emulator's ARM translator do not have, and every command after "apt install build-essential" died
+     * with "Illegal instruction", apt and sudo included. rust-coreutils is pinned away (01cortex-pins);
+     * this registers an empty coreutils-from-uutils, which provides nothing (so it does not conflict with
+     * coreutils-from-gnu), so that build-essential can be installed next to GNU coreutils.
+     *
+     * Returns [status] with the stand-in added, or null when it is not needed: no GNU coreutils from
+     * coreutils-from-gnu (Ubuntu 24.04), or a coreutils-from-uutils already installed (an unused rust-coreutils left
+     * installed does not provide it).
+     */
+    internal fun uutilsStandIn(status: String): String? {
+        if (!DevPackages.isInstalled(status, "coreutils-from-gnu")) return null
+        if (DevPackages.isInstalled(status, "coreutils-from-uutils")) return null
+        return DevPackages.mergeStatus(status, UUTILS_STAND_IN)
+    }
+
+    internal const val UUTILS_STAND_IN =
+        "Package: coreutils-from-uutils\n" +
+        "Status: install ok installed\n" +
+        "Priority: optional\n" +
+        "Section: admin\n" +
+        "Installed-Size: 1\n" +
+        "Maintainer: Cortex Terminal\n" +
+        "Architecture: all\n" +
+        "Version: 0.0.0~ubuntu25+cortex1\n" +
+        "Description: stand-in registered by Cortex: GNU coreutils stay installed\n" +
+        " build-essential depends on this package, which would replace GNU coreutils with the Rust\n" +
+        " uutils. Those need ARMv8.1 instructions that older phones do not have.\n"
 
     fun ensureUbuntuSources(root: File) {
         try {
