@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/utsname.h>
+#include <sys/sysinfo.h>
 #include <dirent.h>
 #include <limits.h>
 #include <errno.h>
@@ -100,6 +101,7 @@ static void *cortex_next(void *own, const char *name) {
 #include "hook/exec.c"
 #include "hook/net.c"
 #include "hook/sockets.c"
+#include "hook/ifaddrs.c"
 #include "hook/sysv_shm.c"
 #include "hook/memfd_locks.c"
 #include "hook/termios.c"

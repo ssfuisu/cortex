@@ -68,6 +68,37 @@ static void init_cortex_hook(void) {
             cortex_libc_setenv("CURL_CA_BUNDLE", curl_buf, 1);
         }
 
+        // glibc loads its character set converters (gconv: ISO-8859-1, CP1254, UTF-16, ...) from
+        // /usr/lib/<arch>/gconv with its own internal open() and dlopen(), which no hook sees: there
+        // is no such directory on Android, and every conversion but UTF-8's failed (iconv
+        // "conversion from `ISO-8859-1' is not supported", GTK "Error converting selection from
+        // STRING", vim and git with Latin-1 files). GCONV_PATH names the rootfs's, of this process's
+        // architecture: one inherited from a program of the other (armhf from arm64) is replaced, a
+        // directory of the user's own is kept.
+#if defined(__aarch64__)
+        static const char gconv_rel[] = "/usr/lib/aarch64-linux-gnu/gconv";
+#elif defined(__arm__)
+        static const char gconv_rel[] = "/usr/lib/arm-linux-gnueabihf/gconv";
+#elif defined(__x86_64__)
+        static const char gconv_rel[] = "/usr/lib/x86_64-linux-gnu/gconv";
+#else
+        static const char gconv_rel[] = "";
+#endif
+        if (gconv_rel[0] != '\0') {
+            char gconv_buf[PATH_MAX];
+            snprintf(gconv_buf, sizeof(gconv_buf), "%s%s", g_cortex_root, gconv_rel);
+            const char *curr_gconv = cortex_libc_getenv("GCONV_PATH");
+            int set = !curr_gconv || curr_gconv[0] == '\0';
+            if (!set && strcmp(curr_gconv, gconv_buf) != 0) {
+                // ours, for another architecture: "<root>/usr/lib/<triplet>/gconv"
+                size_t rl = strlen(g_cortex_root), cl = strlen(curr_gconv);
+                set = strncmp(curr_gconv, g_cortex_root, rl) == 0 && strncmp(curr_gconv + rl, "/usr/lib/", 9) == 0 &&
+                      cl > rl + 9 + 6 && strcmp(curr_gconv + cl - 6, "/gconv") == 0 &&
+                      memchr(curr_gconv + rl + 9, '/', cl - rl - 9 - 6) == NULL;
+            }
+            if (set) cortex_libc_setenv("GCONV_PATH", gconv_buf, 1);
+        }
+
         const char *curr_godebug = cortex_libc_getenv("GODEBUG");
         if (!curr_godebug || curr_godebug[0] == '\0') {
             cortex_libc_setenv("GODEBUG", "netdns=cgo", 0);

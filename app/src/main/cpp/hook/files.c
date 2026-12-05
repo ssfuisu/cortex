@@ -5,74 +5,237 @@
 
 #ifndef CORTEX_HOST_TEST
 
-// Android's SELinux denies untrusted_app access to /proc/version (u:object_r:proc_version:s0).
-// Programs like LibreOffice (oosplash) check stat("/proc/version") on startup and fail with
-// "ERROR: /proc not mounted" when kernel denies it. Fall back to synthetic uname-backed metadata
-// and content only if kernel refuses access.
-static int is_proc_version_path(const char *path) {
-    return path && strcmp(path, "/proc/version") == 0;
+// Files of /proc that Android's SELinux policy keeps from apps (untrusted_app may not read
+// proc_version, proc_stat, proc_loadavg, proc_uptime, most of /proc/sys): where the kernel refuses
+// one, its content is made from what an app may ask for (uname(), sysinfo(), the clocks, the
+// number of processors) and handed out as a file of its own (a memfd). Programs that need them
+// failed: LibreOffice's oosplash ("/proc not mounted" without /proc/version), uptime ("Cannot get
+// system uptime"), ps ("Unable to get system boot time", wrong START times), vmstat ("Unable to
+// create vmstat structure"), top (no CPU use), Node's os.cpus() (empty: a build tool that starts
+// one worker per processor started none), bubblewrap (/proc/sys/kernel/overflowuid). A file the
+// kernel lets the app read is read as it is.
+enum {
+    SYNTH_PROC_NONE = 0,
+    SYNTH_PROC_VERSION,
+    SYNTH_PROC_UPTIME,
+    SYNTH_PROC_LOADAVG,
+    SYNTH_PROC_STAT,
+    SYNTH_PROC_VMSTAT,
+    SYNTH_PROC_OVERFLOWUID,
+    SYNTH_PROC_OVERFLOWGID,
+    SYNTH_PROC_PID_MAX,
+    SYNTH_PROC_NGROUPS_MAX,
+    SYNTH_PROC_CAP_LAST_CAP,
+    SYNTH_PROC_HOSTNAME,
+    SYNTH_PROC_OSRELEASE,
+    SYNTH_PROC_FILE_MAX,
+    SYNTH_PROC_NR_OPEN,
+};
+
+static int synth_proc_kind(const char *path) {
+    if (!path || strncmp(path, "/proc/", 6) != 0) return SYNTH_PROC_NONE;
+    const char *p = path + 6;
+    if (strcmp(p, "version") == 0) return SYNTH_PROC_VERSION;
+    if (strcmp(p, "uptime") == 0) return SYNTH_PROC_UPTIME;
+    if (strcmp(p, "loadavg") == 0) return SYNTH_PROC_LOADAVG;
+    if (strcmp(p, "stat") == 0) return SYNTH_PROC_STAT;
+    if (strcmp(p, "vmstat") == 0) return SYNTH_PROC_VMSTAT;
+    if (strncmp(p, "sys/kernel/", 11) == 0) {
+        p += 11;
+        if (strcmp(p, "overflowuid") == 0) return SYNTH_PROC_OVERFLOWUID;
+        if (strcmp(p, "overflowgid") == 0) return SYNTH_PROC_OVERFLOWGID;
+        if (strcmp(p, "pid_max") == 0) return SYNTH_PROC_PID_MAX;
+        if (strcmp(p, "ngroups_max") == 0) return SYNTH_PROC_NGROUPS_MAX;
+        if (strcmp(p, "cap_last_cap") == 0) return SYNTH_PROC_CAP_LAST_CAP;
+        if (strcmp(p, "hostname") == 0) return SYNTH_PROC_HOSTNAME;
+        if (strcmp(p, "osrelease") == 0) return SYNTH_PROC_OSRELEASE;
+        return SYNTH_PROC_NONE;
+    }
+    if (strcmp(p, "sys/fs/file-max") == 0) return SYNTH_PROC_FILE_MAX;
+    if (strcmp(p, "sys/fs/nr_open") == 0) return SYNTH_PROC_NR_OPEN;
+    return SYNTH_PROC_NONE;
 }
 
-static size_t format_proc_version_line(char *buf, size_t cap) {
+static int is_proc_version_path(const char *path) {
+    return synth_proc_kind(path) != SYNTH_PROC_NONE;
+}
+
+// The highest capability of the running kernel: CAP_CHECKPOINT_RESTORE (40) since 5.9, CAP_BPF
+// (39) in 5.8, CAP_PERFMON (38) in 5.8's first release candidates, CAP_AUDIT_READ (37) before
+static int synth_cap_last_cap(const char *release) {
+    int major = 0, minor = 0;
+    if (sscanf(release, "%d.%d", &major, &minor) != 2) return 40;
+    if (major > 5 || (major == 5 && minor >= 9)) return 40;
+    if (major == 5 && minor == 8) return 39;
+    return 37;
+}
+
+// The content of a synthetic file into buf; its length (0: not one of them)
+static size_t synth_proc_content(int kind, char *buf, size_t cap) {
     struct utsname u;
+    struct sysinfo si;
+    struct timespec ts;
+    int n = 0;
     memset(&u, 0, sizeof(u));
-    if (uname(&u) != 0) {
-        int n = snprintf(buf, cap, "Linux version 6.1.0-android (cortex@localhost) (gcc) #1 SMP PREEMPT\n");
-        return (n > 0 && (size_t)n < cap) ? (size_t)n : (cap > 0 ? cap - 1 : 0);
+    memset(&si, 0, sizeof(si));
+    switch (kind) {
+    case SYNTH_PROC_VERSION:
+        if (uname(&u) != 0) {
+            n = snprintf(buf, cap, "Linux version 6.1.0-android (cortex@localhost) (gcc) #1 SMP PREEMPT\n");
+        } else {
+            n = snprintf(buf, cap, "Linux version %s (cortex@localhost) (gcc) %s\n",
+                         u.release[0] ? u.release : "6.1.0-android", u.version[0] ? u.version : "#1 SMP PREEMPT");
+        }
+        break;
+    case SYNTH_PROC_UPTIME:
+    case SYNTH_PROC_STAT: {
+        if (clock_gettime(CLOCK_BOOTTIME, &ts) != 0) memset(&ts, 0, sizeof(ts));
+        long ncpu = sysconf(_SC_NPROCESSORS_CONF);
+        if (ncpu < 1) ncpu = 1;
+        if (ncpu > 1024) ncpu = 1024;
+        unsigned long long centis = (unsigned long long)ts.tv_sec * 100ULL + (unsigned long long)ts.tv_nsec / 10000000ULL;
+        if (kind == SYNTH_PROC_UPTIME) {
+            // the idle time of all processors is not known to an app: given as all of it, like
+            // the "cpu" lines of /proc/stat below
+            unsigned long long idle = centis * (unsigned long long)ncpu;
+            n = snprintf(buf, cap, "%llu.%02llu %llu.%02llu\n", centis / 100, centis % 100, idle / 100, idle % 100);
+            break;
+        }
+        // Times in USER_HZ (1/100 s). What each processor did is not known to an app: all of its
+        // time is counted as idle (top shows 0 % used rather than nothing at all)
+        size_t len = 0;
+        int k = snprintf(buf, cap, "cpu  0 0 0 %llu 0 0 0 0 0 0\n", centis * (unsigned long long)ncpu);
+        if (k < 0 || (size_t)k >= cap) return 0;
+        len = (size_t)k;
+        for (long i = 0; i < ncpu; i++) {
+            k = snprintf(buf + len, cap - len, "cpu%ld 0 0 0 %llu 0 0 0 0 0 0\n", i, centis);
+            if (k < 0 || (size_t)k >= cap - len) return 0;
+            len += (size_t)k;
+        }
+        (void)sysinfo(&si);
+        struct timespec now;
+        if (clock_gettime(CLOCK_REALTIME, &now) != 0) memset(&now, 0, sizeof(now));
+        long long btime = (long long)now.tv_sec - (long long)ts.tv_sec;
+        k = snprintf(buf + len, cap - len,
+                     "intr 0\nctxt 0\nbtime %lld\nprocesses %u\nprocs_running 1\nprocs_blocked 0\nsoftirq 0 0 0 0 0 0 0 0 0 0 0\n",
+                     btime, (unsigned)si.procs);
+        if (k < 0 || (size_t)k >= cap - len) return 0;
+        return len + (size_t)k;
     }
-    int n = snprintf(buf, cap, "Linux version %s (cortex@localhost) (gcc) %s\n",
-                     u.release[0] ? u.release : "6.1.0-android",
-                     u.version[0] ? u.version : "#1 SMP PREEMPT");
+    case SYNTH_PROC_LOADAVG: {
+        (void)sysinfo(&si);
+        double scale = (double)(1 << SI_LOAD_SHIFT);
+        n = snprintf(buf, cap, "%.2f %.2f %.2f 1/%u %d\n", si.loads[0] / scale, si.loads[1] / scale,
+                     si.loads[2] / scale, si.procs ? (unsigned)si.procs : 1u, (int)getpid());
+        break;
+    }
+    case SYNTH_PROC_VMSTAT: {
+        // free memory as sysinfo() has it; the counters of paging and swapping are not known to an app
+        (void)sysinfo(&si);
+        long page = sysconf(_SC_PAGESIZE);
+        if (page <= 0) page = 4096;
+        unsigned long long unit = si.mem_unit ? si.mem_unit : 1;
+        n = snprintf(buf, cap,
+                     "nr_free_pages %llu\nnr_dirty 0\nnr_writeback 0\npgpgin 0\npgpgout 0\npswpin 0\npswpout 0\n"
+                     "pgalloc_normal 0\npgfree 0\npgfault 0\npgmajfault 0\n",
+                     (unsigned long long)si.freeram * unit / (unsigned long long)page);
+        break;
+    }
+    case SYNTH_PROC_OVERFLOWUID:
+    case SYNTH_PROC_OVERFLOWGID:
+        n = snprintf(buf, cap, "65534\n");
+        break;
+    case SYNTH_PROC_PID_MAX:
+        n = snprintf(buf, cap, "4194304\n"); // the most a 64-bit kernel allows: no pid is above it
+        break;
+    case SYNTH_PROC_NGROUPS_MAX:
+        n = snprintf(buf, cap, "65536\n");
+        break;
+    case SYNTH_PROC_CAP_LAST_CAP:
+        n = snprintf(buf, cap, "%d\n", uname(&u) == 0 ? synth_cap_last_cap(u.release) : 40);
+        break;
+    case SYNTH_PROC_HOSTNAME:
+        n = snprintf(buf, cap, "%s\n", uname(&u) == 0 && u.nodename[0] ? u.nodename : "localhost");
+        break;
+    case SYNTH_PROC_OSRELEASE:
+        n = snprintf(buf, cap, "%s\n", uname(&u) == 0 ? u.release : "6.1.0-android");
+        break;
+    case SYNTH_PROC_FILE_MAX:
+        n = snprintf(buf, cap, "9223372036854775807\n");
+        break;
+    case SYNTH_PROC_NR_OPEN:
+        n = snprintf(buf, cap, "1048576\n");
+        break;
+    default:
+        return 0;
+    }
     if (n <= 0) return 0;
     return ((size_t)n < cap) ? (size_t)n : cap - 1;
 }
 
-static void fill_synthetic_proc_version_stat(struct stat *st) {
-    if (!st) return;
-    char line[384];
-    size_t len = format_proc_version_line(line, sizeof(line));
-    memset(st, 0, sizeof(*st));
-    st->st_mode = S_IFREG | 0444;
-    st->st_nlink = 1;
-    st->st_uid = 0;
-    st->st_gid = 0;
-    st->st_ino = 0x70726f63UL;
-    st->st_blksize = 4096;
-    st->st_size = (off_t)len;
+#define SYNTH_PROC_CAP 65536
+
+static size_t synth_proc_size(const char *path) {
+    char *buf = malloc(SYNTH_PROC_CAP);
+    if (!buf) return 0;
+    size_t len = synth_proc_content(synth_proc_kind(path), buf, SYNTH_PROC_CAP);
+    free(buf);
+    return len;
 }
 
-static void fill_synthetic_proc_version_statx(struct statx *sx) {
+// As the kernel shows files of /proc: size 0 (their content is made when read); /proc/version kept
+// its length, which programs never relied on either way
+static void fill_synthetic_proc_version_stat(const char *path, struct stat *st) {
+    if (!st) return;
+    int kind = synth_proc_kind(path);
+    memset(st, 0, sizeof(*st));
+    st->st_mode = S_IFREG | ((kind >= SYNTH_PROC_OVERFLOWUID) ? 0644 : 0444);
+    st->st_nlink = 1;
+    st->st_ino = 0x70726f63UL + (unsigned long)kind;
+    st->st_blksize = 4096;
+    st->st_size = kind == SYNTH_PROC_VERSION ? (off_t)synth_proc_size(path) : 0;
+}
+
+static void fill_synthetic_proc_version_statx(const char *path, struct statx *sx) {
     if (!sx) return;
-    char line[384];
-    size_t len = format_proc_version_line(line, sizeof(line));
+    struct stat st;
+    fill_synthetic_proc_version_stat(path, &st);
     memset(sx, 0, sizeof(*sx));
     sx->stx_mask = STATX_BASIC_STATS;
     sx->stx_blksize = 4096;
     sx->stx_nlink = 1;
-    sx->stx_uid = 0;
-    sx->stx_gid = 0;
-    sx->stx_mode = S_IFREG | 0444;
-    sx->stx_ino = 0x70726f63ULL;
-    sx->stx_size = (uint64_t)len;
+    sx->stx_mode = (uint16_t)st.st_mode;
+    sx->stx_ino = (uint64_t)st.st_ino;
+    sx->stx_size = (uint64_t)st.st_size;
 }
 
 static int is_proc_version_fallback_err(int err) {
     return err == EACCES || err == EPERM || err == ENOENT;
 }
 
-static int open_synthetic_proc_version(int flags) {
+static int open_synthetic_proc_version(const char *path, int flags) {
     if ((flags & O_ACCMODE) != O_RDONLY) {
         errno = EACCES;
         return -1;
     }
-    char line[384];
-    size_t len = format_proc_version_line(line, sizeof(line));
+    char *buf = malloc(SYNTH_PROC_CAP);
+    if (!buf) {
+        errno = ENOMEM;
+        return -1;
+    }
+    size_t len = synth_proc_content(synth_proc_kind(path), buf, SYNTH_PROC_CAP);
+    if (len == 0) {
+        free(buf);
+        errno = EACCES;
+        return -1;
+    }
     int fd = -1;
 #ifdef __NR_memfd_create
-    fd = (int)syscall(__NR_memfd_create, "proc_version", MFD_CLOEXEC);
+    fd = (int)syscall(__NR_memfd_create, "proc", MFD_CLOEXEC);
     if (fd >= 0) {
-        ssize_t w = write(fd, line, len);
+        ssize_t w = write(fd, buf, len);
         if (w == (ssize_t)len && lseek(fd, 0, SEEK_SET) == 0) {
+            free(buf);
             if ((flags & O_CLOEXEC) == 0) fcntl(fd, F_SETFD, 0);
             return fd;
         }
@@ -80,12 +243,16 @@ static int open_synthetic_proc_version(int flags) {
     }
 #endif
     int pfd[2];
-    if (pipe2(pfd, (flags & O_CLOEXEC) ? O_CLOEXEC : 0) == 0) {
-        ssize_t w = write(pfd[1], line, len);
+    if (len <= 4096 && pipe2(pfd, (flags & O_CLOEXEC) ? O_CLOEXEC : 0) == 0) {
+        ssize_t w = write(pfd[1], buf, len);
         syscall(SYS_close, pfd[1]);
-        if (w == (ssize_t)len) return pfd[0];
+        if (w == (ssize_t)len) {
+            free(buf);
+            return pfd[0];
+        }
         syscall(SYS_close, pfd[0]);
     }
+    free(buf);
     errno = EACCES;
     return -1;
 }
@@ -263,7 +430,7 @@ int open(const char *pathname, int flags, ...) {
     int fd = orig_open(target, flags);
     if (fd < 0 && errno == EACCES) fd = open_as_root_after_refusal(AT_FDCWD, target, flags, 0, 0);
     if (fd < 0 && is_proc_version_fallback_err(errno) && is_proc_version_path(pathname)) {
-        fd = open_synthetic_proc_version(flags);
+        fd = open_synthetic_proc_version(pathname, flags);
         is_home = 0;
     }
     if (fd >= 0) home_fd_set(fd, is_home);
@@ -305,7 +472,7 @@ int openat(int dirfd, const char *pathname, int flags, ...) {
     int fd = orig_openat(dirfd, target, flags);
     if (fd < 0 && errno == EACCES) fd = open_as_root_after_refusal(dirfd, target, flags, 0, 0);
     if (fd < 0 && is_proc_version_fallback_err(errno) && is_proc_version_path(pathname)) {
-        fd = open_synthetic_proc_version(flags);
+        fd = open_synthetic_proc_version(pathname, flags);
         is_home = 0;
     }
     if (fd >= 0) home_fd_set(fd, is_home);
@@ -384,7 +551,7 @@ int openat2(int dirfd, const char *pathname, cortex_open_how_arg_t how, size_t u
         int ret = orig_openat2(dirfd, target, how, usize);
         if (ret < 0 && how && (how->flags & O_ACCMODE) == O_RDONLY &&
             is_proc_version_fallback_err(errno) && is_proc_version_path(pathname)) {
-            return open_synthetic_proc_version((int)(how->flags & 0xffffffffu));
+            return open_synthetic_proc_version(pathname, (int)(how->flags & 0xffffffffu));
         }
         if (ret >= 0 || errno != ENOSYS) return ret;
     }
@@ -392,7 +559,7 @@ int openat2(int dirfd, const char *pathname, cortex_open_how_arg_t how, size_t u
     long sret = call_orig_syscall(__NR_openat2, (unsigned long)dirfd, (unsigned long)target, (unsigned long)how, (unsigned long)usize, 0, 0);
     if (sret < 0 && how && (how->flags & O_ACCMODE) == O_RDONLY &&
         is_proc_version_fallback_err(errno) && is_proc_version_path(pathname)) {
-        return open_synthetic_proc_version((int)(how->flags & 0xffffffffu));
+        return open_synthetic_proc_version(pathname, (int)(how->flags & 0xffffffffu));
     }
     if (sret >= 0 || errno != ENOSYS) {
         return (int)sret;
@@ -474,7 +641,7 @@ FILE *fopen(const char *pathname, const char *mode) {
         if (mode && (mode[0] != 'r' || strchr(mode, '+'))) {
             errno = EACCES;
         } else {
-            int pfd = open_synthetic_proc_version(O_RDONLY | ((mode && strchr(mode, 'e')) ? O_CLOEXEC : 0));
+            int pfd = open_synthetic_proc_version(pathname, O_RDONLY | ((mode && strchr(mode, 'e')) ? O_CLOEXEC : 0));
             if (pfd >= 0) {
                 f = fdopen(pfd, mode ? mode : "r");
                 if (!f) close(pfd);
@@ -695,7 +862,7 @@ int stat(const char *pathname, struct stat *statbuf) {
         if (retry) ret = orig_stat(retry, statbuf);
     }
     if (ret != 0 && is_proc_version_fallback_err(errno) && is_proc_version_path(pathname)) {
-        fill_synthetic_proc_version_stat(statbuf);
+        fill_synthetic_proc_version_stat(pathname, statbuf);
         errno = 0;
         return 0;
     }
@@ -825,7 +992,7 @@ int lstat(const char *pathname, struct stat *statbuf) {
         link_size_as_read(AT_FDCWD, pathname, target, statbuf);
     }
     if (ret != 0 && is_proc_version_fallback_err(errno) && is_proc_version_path(pathname)) {
-        fill_synthetic_proc_version_stat(statbuf);
+        fill_synthetic_proc_version_stat(pathname, statbuf);
         errno = 0;
         return 0;
     }
@@ -853,7 +1020,7 @@ int fstatat(int dirfd, const char *pathname, struct stat *statbuf, int flags) {
         link_size_as_read(dirfd, pathname, target, statbuf);
     }
     if (ret != 0 && is_proc_version_fallback_err(errno) && is_proc_version_path(pathname)) {
-        fill_synthetic_proc_version_stat(statbuf);
+        fill_synthetic_proc_version_stat(pathname, statbuf);
         errno = 0;
         return 0;
     }
@@ -872,7 +1039,7 @@ int fstat(int fd, struct stat *statbuf) {
 
 static int maybe_proc_version_stat(int ret, const char *pathname, void *statbuf) {
     if (ret != 0 && is_proc_version_fallback_err(errno) && is_proc_version_path(pathname)) {
-        fill_synthetic_proc_version_stat((struct stat *)statbuf);
+        fill_synthetic_proc_version_stat(pathname, (struct stat *)statbuf);
         return 0;
     }
     return ret;
@@ -945,7 +1112,7 @@ int statx(int dirfd, const char *pathname, int flags, unsigned int mask, struct 
     const char *target = (pathname && pathname[0] == '/') ? rewrite_path(pathname, buf, sizeof(buf)) : pathname;
     int ret = orig_statx ? orig_statx(dirfd, target, flags, mask, statxbuf) : -1;
     if (ret != 0 && is_proc_version_fallback_err(errno) && is_proc_version_path(pathname)) {
-        fill_synthetic_proc_version_statx(statxbuf);
+        fill_synthetic_proc_version_statx(pathname, statxbuf);
         errno = 0;
         return 0;
     }

@@ -924,3 +924,84 @@ int CORTEX_NSS_SYM(getpwnam_r)(const char *name, struct passwd *pwd, char *buf, 
     if (result) *result = NULL;
     return (err == ERANGE) ? ERANGE : 0;
 }
+
+#ifndef CORTEX_HOST_TEST
+// getusershell(): glibc reads /etc/shells from inside itself, and Android has none, so it gave its
+// built-in two (/bin/sh, /bin/csh): chsh called every shell invalid (/bin/bash too) and refused it to
+// a user. The list comes from Cortex's /etc/shells instead, as glibc reads it: one path per line,
+// '#' and blank lines skipped; glibc's two when the file is missing.
+static pthread_mutex_t g_shells_mutex = PTHREAD_MUTEX_INITIALIZER;
+static char **g_shells;
+static size_t g_shells_count;
+static size_t g_shells_next;
+
+static void cx_free_shells(void) {
+    for (size_t i = 0; i < g_shells_count; i++) free(g_shells[i]);
+    free(g_shells);
+    g_shells = NULL;
+    g_shells_count = 0;
+    g_shells_next = 0;
+}
+
+static void cx_load_shells(void) {
+    cx_free_shells();
+    init_cortex_hook();
+    char path[PATH_MAX];
+    FILE *f = NULL;
+    if (g_cortex_root[0] && snprintf(path, sizeof(path), "%s/etc/shells", g_cortex_root) < (int)sizeof(path)) {
+        f = fopen(path, "re");
+    }
+    size_t cap = 0;
+    if (f) {
+        char line[PATH_MAX];
+        while (fgets(line, sizeof(line), f)) {
+            char *p = line;
+            while (*p == ' ' || *p == '\t') p++;
+            if (*p != '/') continue;
+            char *e = p;
+            while (*e && *e != '\n' && *e != '\r' && *e != ' ' && *e != '\t' && *e != '#') e++;
+            *e = '\0';
+            if (g_shells_count == cap) {
+                size_t ncap = cap ? cap * 2 : 16;
+                char **n = realloc(g_shells, ncap * sizeof(char *));
+                if (!n) break;
+                g_shells = n;
+                cap = ncap;
+            }
+            char *s = strdup(p);
+            if (!s) break;
+            g_shells[g_shells_count++] = s;
+        }
+        fclose(f);
+    }
+    if (g_shells_count == 0) {
+        static const char *const builtin[] = { "/bin/sh", "/bin/csh" };
+        g_shells = calloc(2, sizeof(char *));
+        if (!g_shells) return;
+        for (size_t i = 0; i < 2; i++) {
+            g_shells[i] = strdup(builtin[i]);
+            if (g_shells[i]) g_shells_count = i + 1;
+        }
+    }
+}
+
+char *getusershell(void) {
+    pthread_mutex_lock(&g_shells_mutex);
+    if (!g_shells) cx_load_shells();
+    char *r = g_shells_next < g_shells_count ? g_shells[g_shells_next++] : NULL;
+    pthread_mutex_unlock(&g_shells_mutex);
+    return r;
+}
+
+void setusershell(void) {
+    pthread_mutex_lock(&g_shells_mutex);
+    cx_load_shells();
+    pthread_mutex_unlock(&g_shells_mutex);
+}
+
+void endusershell(void) {
+    pthread_mutex_lock(&g_shells_mutex);
+    cx_free_shells();
+    pthread_mutex_unlock(&g_shells_mutex);
+}
+#endif /* !CORTEX_HOST_TEST */

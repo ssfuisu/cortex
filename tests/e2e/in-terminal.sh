@@ -130,6 +130,19 @@ expect users-runuser "nobody 65534:65534 root" bash -c 'u=$(sudo runuser -u nobo
 expect users-no-fakeroot "cortex yes root" bash -c 'cortex-api no-fakeroot bash -c "echo \$(id -un) \$([ \$(id -u) -ne 0 ] && echo yes) \$(sudo id -un)"'
 check users-chown bash -c 'f=$(mktemp) && sudo chown nobody:nogroup "$f" && [ "$(stat -c %U:%G "$f")" = nobody:nogroup ]; s=$?; rm -f "$f"; exit $s'
 check sha256sum bash -c 'echo hi | sha256sum | grep -q ^98ea6e4f216f2fb4b69fff9b3a44842c38686ca685f3f55dc48c5d3fb1107be4'
+# glibc's character set converters (gconv modules, loaded by glibc itself: GCONV_PATH), also in a
+# program started with an empty environment
+check iconv bash -c '[ "$(printf "caf\xe9" | iconv -f ISO-8859-1 -t UTF-8)" = "café" ] && [ "$(printf "\xfd\xf0" | env -i /usr/bin/iconv -f CP1254 -t UTF-8)" = "ığ" ]'
+# bubblewrap answers that there are no namespaces in words GTK's image loader (glycin) knows: else it
+# took the sandbox for available, no icon loaded and XFCE's session ended (a black desktop)
+check bwrap-no-namespaces bash -c '! bwrap --unshare-all --die-with-parent /usr/bin/true 2>/tmp/bwrap.err && grep -q "No permissions to create a new namespace" /tmp/bwrap.err'
+# Files of /proc that Android keeps from apps, made by the hook where the kernel refuses them
+check proc-files bash -c 'read -r up _ < /proc/uptime && [ "${up%%.*}" -gt 0 ] && grep -q "^btime [0-9]" /proc/stat && [ "$(grep -c "^cpu[0-9]" /proc/stat)" -ge 1 ] && read -r l1 _ < /proc/loadavg && [ -n "$l1" ] && [ "$(cat /proc/sys/kernel/overflowuid)" = 65534 ] && { ! command -v uptime >/dev/null || uptime | grep -q "load average"; }'
+# The network interfaces and addresses (glibc's getifaddrs() asks in ways Android refuses apps)
+check network-interfaces bash -c 'hostname -I | grep -qE "[0-9a-f]" && { ! command -v python3 >/dev/null || python3 -c "import socket; assert socket.if_nameindex()"; }'
+# Cortex's /etc/hosts, /etc/services and /etc/protocols (glibc reads Android's /etc from inside itself;
+# the last two come with netbase, which the bootstrap does not have, as Ubuntu's base image does not)
+check etc-hosts-services bash -c 'echo "10.11.12.13 cortex-e2e.test" | sudo tee -a /etc/hosts >/dev/null || { echo "cannot write /etc/hosts"; exit 1; }; getent ahosts cortex-e2e.test | grep -q 10.11.12.13 || { echo "getent ahosts: $(getent ahosts cortex-e2e.test)"; r=1; }; getent hosts cortex-e2e.test | grep -q 10.11.12.13 || { echo "getent hosts: $(getent hosts cortex-e2e.test)"; r=1; }; sudo sed -i "/cortex-e2e.test/d" /etc/hosts; [ -z "$r" ] || exit 1; if [ -f /etc/services ]; then getent services https | grep -q 443/tcp || { echo "getent services https: $(getent services https)"; exit 1; }; fi; if [ -f /etc/protocols ]; then getent protocols tcp | grep -qw 6 || { echo "getent protocols tcp: $(getent protocols tcp)"; exit 1; }; fi; if [ -f /etc/services ] && command -v python3 >/dev/null; then python3 -c "import socket; assert socket.getservbyname(\"ssh\") == 22; assert socket.getaddrinfo(\"127.0.0.1\", \"ssh\")[0][4][1] == 22"; fi'
 check shared-storage bash -c 'echo hi > "$0/written-by-ubuntu.txt" && [ "$(cat "$0/written-by-ubuntu.txt")" = hi ]' "$OUT"
 
 # skip NAME WHY: a check left out
