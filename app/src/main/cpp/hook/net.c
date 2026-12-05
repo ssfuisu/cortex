@@ -1031,11 +1031,19 @@ int getprotobynumber_r(int proto, struct protoent *ret, char *buf, size_t buflen
 
 // The port of a service name for getaddrinfo(): from Cortex's /etc/services, for the protocol of the
 // socket type (tcp, then udp, for any). -1 when unknown.
-static int rootfs_service_port(const char *service, int socktype) {
+static int rootfs_service_port(const char *service, int socktype, int protocol) {
     struct servent se;
     char buf[CX_SERVENT_BUF];
-    const char *protos[2] = { socktype == SOCK_DGRAM ? "udp" : "tcp", socktype == 0 ? "udp" : NULL };
-    for (int i = 0; i < 2 && protos[i]; i++) {
+    // The transport the hints ask for: the socket type's, else the protocol's, else tcp then udp
+    const char *protos[2] = { "tcp", "udp" };
+    int count = 2;
+    if (socktype == SOCK_DGRAM || (socktype == 0 && protocol == IPPROTO_UDP)) {
+        protos[0] = "udp";
+        count = 1;
+    } else if (socktype != 0 || protocol == IPPROTO_TCP) {
+        count = 1;
+    }
+    for (int i = 0; i < count; i++) {
         if (cx_fill_servent(service, 0, protos[i], &se, buf, sizeof(buf)) == 0) return ntohs((uint16_t)se.s_port);
     }
     return -1;
@@ -1104,31 +1112,41 @@ static int rootfs_hosts_addrinfo(int (*orig)(const char *, const char *, const s
     h.ai_flags |= AI_NUMERICHOST;
     struct addrinfo *head = NULL, *tail = NULL;
     int last = EAI_NONAME;
-    for (int i = 0; i < n; i++) {
-        struct addrinfo *part = NULL;
-        last = orig(addrs[i], service, &h, &part);
-        if (last != 0 || !part) {
-            if (last == EAI_SERVICE || last == EAI_SOCKTYPE || last == EAI_BADFLAGS) break;
-            continue;
-        }
-        if (!head) {
-            head = part;
-            if ((hints->ai_flags & AI_CANONNAME) && part->ai_canonname && canon[0]) {
-                char *c = strdup(canon);
-                if (c) {
-                    free(part->ai_canonname); // glibc's freeaddrinfo() frees it with free()
-                    part->ai_canonname = c;
+    // AF_INET6 with AI_V4MAPPED but not AI_ALL: the IPv4 addresses (mapped) only when the name has
+    // no IPv6 one. So the IPv6 lines are taken first, then the IPv4 ones only if none fitted.
+    int mapped_if_none = h.ai_family == AF_INET6 && (h.ai_flags & AI_V4MAPPED) && !(h.ai_flags & AI_ALL);
+    int passes = mapped_if_none ? 2 : 1;
+    for (int pass = 0; pass < passes && !(pass == 1 && head); pass++) {
+        for (int i = 0; i < n; i++) {
+            if (mapped_if_none && (strchr(addrs[i], ':') != NULL) != (pass == 0)) continue;
+            struct addrinfo *part = NULL;
+            last = orig(addrs[i], service, &h, &part);
+            if (last != 0 || !part) {
+                if (last == EAI_SERVICE || last == EAI_SOCKTYPE || last == EAI_BADFLAGS) {
+                    if (head) freeaddrinfo(head);
+                    return last;
                 }
+                continue;
             }
-        } else {
-            if (part->ai_canonname) {
-                free(part->ai_canonname);
-                part->ai_canonname = NULL;
+            if (!head) {
+                head = part;
+                if ((hints->ai_flags & AI_CANONNAME) && part->ai_canonname && canon[0]) {
+                    char *c = strdup(canon);
+                    if (c) {
+                        free(part->ai_canonname); // glibc's freeaddrinfo() frees it with free()
+                        part->ai_canonname = c;
+                    }
+                }
+            } else {
+                if (part->ai_canonname) {
+                    free(part->ai_canonname);
+                    part->ai_canonname = NULL;
+                }
+                tail->ai_next = part;
             }
-            tail->ai_next = part;
+            tail = part;
+            while (tail->ai_next) tail = tail->ai_next;
         }
-        tail = part;
-        while (tail->ai_next) tail = tail->ai_next;
     }
     if (!head) return last == 0 ? EAI_NONAME : last;
     *res = head;
@@ -1162,7 +1180,7 @@ int getaddrinfo(const char *node, const char *service,
         (void)strtol(service, &end, 10);
         if (end && *end) {
             init_cortex_hook();
-            int port = rootfs_service_port(service, mod_hints.ai_socktype);
+            int port = rootfs_service_port(service, mod_hints.ai_socktype, mod_hints.ai_protocol);
             if (port > 0) {
                 snprintf(port_text, sizeof(port_text), "%d", port);
                 service = port_text;

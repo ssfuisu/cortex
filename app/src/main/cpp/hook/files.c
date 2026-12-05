@@ -112,21 +112,26 @@ static size_t synth_proc_content(int kind, char *buf, size_t cap) {
             if (k < 0 || (size_t)k >= cap - len) return 0;
             len += (size_t)k;
         }
-        (void)sysinfo(&si);
         struct timespec now;
         if (clock_gettime(CLOCK_REALTIME, &now) != 0) memset(&now, 0, sizeof(now));
         long long btime = (long long)now.tv_sec - (long long)ts.tv_sec;
+        // "processes" counts the forks since boot, which an app cannot know: 0, as intr and ctxt
         k = snprintf(buf + len, cap - len,
-                     "intr 0\nctxt 0\nbtime %lld\nprocesses %u\nprocs_running 1\nprocs_blocked 0\nsoftirq 0 0 0 0 0 0 0 0 0 0 0\n",
-                     btime, (unsigned)si.procs);
+                     "intr 0\nctxt 0\nbtime %lld\nprocesses 0\nprocs_running 1\nprocs_blocked 0\nsoftirq 0 0 0 0 0 0 0 0 0 0 0\n",
+                     btime);
         if (k < 0 || (size_t)k >= cap - len) return 0;
         return len + (size_t)k;
     }
     case SYNTH_PROC_LOADAVG: {
         (void)sysinfo(&si);
-        double scale = (double)(1 << SI_LOAD_SHIFT);
-        n = snprintf(buf, cap, "%.2f %.2f %.2f 1/%u %d\n", si.loads[0] / scale, si.loads[1] / scale,
-                     si.loads[2] / scale, si.procs ? (unsigned)si.procs : 1u, (int)getpid());
+        // In hundredths, without the floating-point formats: a locale with a decimal comma would
+        // turn them into "1,50", which no reader of /proc expects
+        unsigned long l[3];
+        for (int i = 0; i < 3; i++) {
+            l[i] = (unsigned long)(((unsigned long long)si.loads[i] * 100ULL + (1ULL << (SI_LOAD_SHIFT - 1))) >> SI_LOAD_SHIFT);
+        }
+        n = snprintf(buf, cap, "%lu.%02lu %lu.%02lu %lu.%02lu 1/%u %d\n", l[0] / 100, l[0] % 100, l[1] / 100, l[1] % 100,
+                     l[2] / 100, l[2] % 100, si.procs ? (unsigned)si.procs : 1u, (int)getpid());
         break;
     }
     case SYNTH_PROC_VMSTAT: {
@@ -550,7 +555,7 @@ int openat2(int dirfd, const char *pathname, cortex_open_how_arg_t how, size_t u
     if (orig_openat2) {
         int ret = orig_openat2(dirfd, target, how, usize);
         if (ret < 0 && how && (how->flags & O_ACCMODE) == O_RDONLY &&
-            is_proc_version_fallback_err(errno) && is_proc_version_path(pathname)) {
+            !in_root && is_proc_version_fallback_err(errno) && is_proc_version_path(pathname)) {
             return open_synthetic_proc_version(pathname, (int)(how->flags & 0xffffffffu));
         }
         if (ret >= 0 || errno != ENOSYS) return ret;
@@ -558,7 +563,7 @@ int openat2(int dirfd, const char *pathname, cortex_open_how_arg_t how, size_t u
 #ifdef __NR_openat2
     long sret = call_orig_syscall(__NR_openat2, (unsigned long)dirfd, (unsigned long)target, (unsigned long)how, (unsigned long)usize, 0, 0);
     if (sret < 0 && how && (how->flags & O_ACCMODE) == O_RDONLY &&
-        is_proc_version_fallback_err(errno) && is_proc_version_path(pathname)) {
+        !in_root && is_proc_version_fallback_err(errno) && is_proc_version_path(pathname)) {
         return open_synthetic_proc_version(pathname, (int)(how->flags & 0xffffffffu));
     }
     if (sret >= 0 || errno != ENOSYS) {

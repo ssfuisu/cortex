@@ -327,7 +327,14 @@ struct if_nameindex *if_nameindex(void) {
         if (cx_if_name_flags(sock, idx[i], name, &flags) != 0) continue;
         res[k].if_index = (unsigned int)idx[i];
         res[k].if_name = strdup(name);
-        if (!res[k].if_name) break;
+        if (!res[k].if_name) {
+            res[k].if_index = 0;
+            for (int j = 0; j < k; j++) free(res[j].if_name);
+            free(res);
+            close(sock);
+            errno = ENOBUFS;
+            return NULL;
+        }
         k++;
     }
     close(sock);
