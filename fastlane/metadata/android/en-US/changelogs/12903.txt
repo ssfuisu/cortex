@@ -1,3 +1,4 @@
 - The desktop is no longer black: icons, panel and programs load again (GTK image loader sandbox)
 - Character set conversions (Latin-1, Turkish Windows-1254, UTF-16) work in iconv, vim, git, PHP and the desktop clipboard
 - uptime, vmstat, ps start times, top and Node os.cpus() work (Android hides parts of /proc from apps)
+- Node os.networkInterfaces(), Python if_nameindex and hostname -I work again (Vite, Next.js dev servers)

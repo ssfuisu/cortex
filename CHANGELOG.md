@@ -30,11 +30,17 @@ of a GitHub release from the section of its version here. Older versions are des
   them, the hook now makes these files from what an app may ask for (the clocks, `sysinfo()`, the
   number of processors, `uname()`), as it did for `/proc/version`. What each processor did is not
   known to an app: it is counted as idle.
+- **Node's `os.networkInterfaces()` threw "Permission denied"**, and with it development servers
+  that print their network address (Vite, webpack's, Next.js); Python's `socket.if_nameindex()` and
+  `hostname -I` failed too. glibc's `getifaddrs()` and `if_nameindex()` bind a netlink socket and ask
+  for the links, which Android 11+ refuses apps. Where they fail, the hook asks the way Android's own
+  libc does: the addresses (which apps may read) and each interface's name and flags. Hardware
+  addresses stay hidden, as Android hides them from apps.
 
 ### Tests
 
 - The emulator test checks iconv (also with an empty environment), bwrap's answer and the made
-  files of /proc.
+  files of /proc and the network interfaces.
 - The package test starts and asks MariaDB as root (`sudo mariadb`), its administrator on Ubuntu: as
   the app's user it was refused ("Access denied for user 'cortex'"), as on any Ubuntu.
 

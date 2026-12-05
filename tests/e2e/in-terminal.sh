@@ -138,6 +138,8 @@ check iconv bash -c '[ "$(printf "caf\xe9" | iconv -f ISO-8859-1 -t UTF-8)" = "c
 check bwrap-no-namespaces bash -c '! bwrap --unshare-all --die-with-parent /usr/bin/true 2>/tmp/bwrap.err && grep -q "No permissions to create a new namespace" /tmp/bwrap.err'
 # Files of /proc that Android keeps from apps, made by the hook where the kernel refuses them
 check proc-files bash -c 'read -r up _ < /proc/uptime && [ "${up%%.*}" -gt 0 ] && grep -q "^btime [0-9]" /proc/stat && [ "$(grep -c "^cpu[0-9]" /proc/stat)" -ge 1 ] && read -r l1 _ < /proc/loadavg && [ -n "$l1" ] && [ "$(cat /proc/sys/kernel/overflowuid)" = 65534 ] && { ! command -v uptime >/dev/null || uptime | grep -q "load average"; }'
+# The network interfaces and addresses (glibc's getifaddrs() asks in ways Android refuses apps)
+check network-interfaces bash -c 'hostname -I | grep -qE "[0-9a-f]" && { ! command -v python3 >/dev/null || python3 -c "import socket; assert socket.if_nameindex()"; }'
 check shared-storage bash -c 'echo hi > "$0/written-by-ubuntu.txt" && [ "$(cat "$0/written-by-ubuntu.txt")" = hi ]' "$OUT"
 
 # skip NAME WHY: a check left out
