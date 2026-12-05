@@ -26,6 +26,8 @@ of a GitHub release from the section of its version here. Older versions are des
 ### Tests
 
 - The emulator test checks iconv (also with an empty environment) and bwrap's answer.
+- The package test starts and asks MariaDB as root (`sudo mariadb`), its administrator on Ubuntu: as
+  the app's user it was refused ("Access denied for user 'cortex'"), as on any Ubuntu.
 
 ## 1.29.2 (2026-12-04)
 
