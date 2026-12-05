@@ -22,10 +22,19 @@ of a GitHub release from the section of its version here. Older versions are des
   clipboard ("Error converting selection from STRING"), and vim, git and PHP's iconv failed with
   Latin-1 or Windows-1254 (Turkish) text. The hook now sets `GCONV_PATH` to the rootfs's converters of
   its own architecture.
+- **uptime, vmstat, ps, top and Node's `os.cpus()`**: Android keeps `/proc/uptime`, `/proc/stat`,
+  `/proc/loadavg`, `/proc/vmstat` and most of `/proc/sys` from apps. `uptime` failed ("Cannot get
+  system uptime"), `vmstat` too ("Unable to create vmstat structure"), `ps` said "Unable to get system
+  boot time" and showed wrong start times, `top` showed no CPU use, and `os.cpus()` was empty in
+  Node, so build tools that start one worker per processor started none. Where the kernel refuses
+  them, the hook now makes these files from what an app may ask for (the clocks, `sysinfo()`, the
+  number of processors, `uname()`), as it did for `/proc/version`. What each processor did is not
+  known to an app: it is counted as idle.
 
 ### Tests
 
-- The emulator test checks iconv (also with an empty environment) and bwrap's answer.
+- The emulator test checks iconv (also with an empty environment), bwrap's answer and the made
+  files of /proc.
 - The package test starts and asks MariaDB as root (`sudo mariadb`), its administrator on Ubuntu: as
   the app's user it was refused ("Access denied for user 'cortex'"), as on any Ubuntu.
 

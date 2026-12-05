@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/utsname.h>
+#include <sys/sysinfo.h>
 #include <dirent.h>
 #include <limits.h>
 #include <errno.h>
