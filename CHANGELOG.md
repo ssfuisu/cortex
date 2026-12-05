@@ -45,6 +45,9 @@ of a GitHub release from the section of its version here. Older versions are des
   `/etc/services`; `getservbyname()`, `getservbyport()`, `getprotobyname()` (Python's
   `socket.getprotobyname("tcp")` failed too) and the `gethostbyname()` family answer from them,
   Cortex's `/etc/protocols` and the DNS fallback where glibc finds nothing.
+- **`chsh` called every shell invalid**, `/bin/bash` too, and refused a new one to a user:
+  `getusershell()` read Android's `/etc/shells` (there is none) and gave glibc's built-in two. It
+  reads Cortex's now.
 
 ### Tests
 
