@@ -42,8 +42,9 @@ of a GitHub release from the section of its version here. Older versions are des
   `getaddrinfo(host, "ssh")` was refused or gave port 80, and `gethostbyname()` failed for every name
   ("Host name lookup failure" in Python's `socket.gethostbyname_ex()`, `getent hosts`, Perl, PHP).
   `getaddrinfo()` now looks in Cortex's `/etc/hosts` first and takes service names from its
-  `/etc/services`; `getservbyname()`, `getservbyport()` and the `gethostbyname()` family answer from
-  them and from the DNS fallback where glibc finds nothing.
+  `/etc/services`; `getservbyname()`, `getservbyport()`, `getprotobyname()` (Python's
+  `socket.getprotobyname("tcp")` failed too) and the `gethostbyname()` family answer from them,
+  Cortex's `/etc/protocols` and the DNS fallback where glibc finds nothing.
 
 ### Tests
 

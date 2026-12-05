@@ -923,6 +923,112 @@ int getservbyport_r(int port, const char *proto, struct servent *ret, char *buf,
     return fill == ERANGE ? ERANGE : rc;
 }
 
+// Cortex's /etc/protocols, for the same reason as /etc/services: Android has none, so
+// getprotobyname("tcp") failed (Python's socket.getprotobyname(), PHP's, getent protocols).
+// The line for `name` (or for `number` when name is NULL): 0, ERANGE or ENOENT.
+static int cx_fill_protoent(const char *name, int number, struct protoent *ret, char *buf, size_t buflen) {
+    if (!ret || !buf || !g_cortex_root[0]) return ENOENT;
+    char path[PATH_MAX];
+    if (snprintf(path, sizeof(path), "%s/etc/protocols", g_cortex_root) >= (int)sizeof(path)) return ENOENT;
+    FILE *f = fopen(path, "re");
+    if (!f) return ENOENT;
+    char line[1024];
+    int rc = ENOENT;
+    while (fgets(line, sizeof(line), f)) {
+        char *hash = strchr(line, '#');
+        if (hash) *hash = '\0';
+        char *save = NULL;
+        char *pname = strtok_r(line, " \t\r\n", &save);
+        char *num = pname ? strtok_r(NULL, " \t\r\n", &save) : NULL;
+        if (!num) continue;
+        char *end = NULL;
+        long pnum = strtol(num, &end, 10);
+        if (!end || *end || pnum < 0 || pnum > 255) continue;
+        char *aliases[32];
+        int na = 0;
+        int match = name ? strcmp(pname, name) == 0 : pnum == number;
+        for (char *a = strtok_r(NULL, " \t\r\n", &save); a && na < 31; a = strtok_r(NULL, " \t\r\n", &save)) {
+            aliases[na++] = a;
+            if (name && strcmp(a, name) == 0) match = 1;
+        }
+        if (!match) continue;
+        size_t pad = (sizeof(char *) - ((uintptr_t)buf % sizeof(char *))) % sizeof(char *);
+        size_t need = pad + sizeof(char *) * (size_t)(na + 1) + strlen(pname) + 1;
+        for (int i = 0; i < na; i++) need += strlen(aliases[i]) + 1;
+        if (need > buflen) {
+            rc = ERANGE;
+            break;
+        }
+        char **list = (char **)(void *)(buf + pad);
+        char *p = (char *)(list + na + 1);
+        ret->p_name = p;
+        p = stpcpy(p, pname) + 1;
+        for (int i = 0; i < na; i++) {
+            list[i] = p;
+            p = stpcpy(p, aliases[i]) + 1;
+        }
+        list[na] = NULL;
+        ret->p_aliases = list;
+        ret->p_proto = (int)pnum;
+        rc = 0;
+        break;
+    }
+    fclose(f);
+    return rc;
+}
+
+struct protoent *getprotobyname(const char *name) {
+    static struct protoent *(*orig)(const char *) = NULL;
+    if (!orig) orig = (struct protoent *(*)(const char *))dlsym(RTLD_NEXT, "getprotobyname");
+    struct protoent *r = orig ? orig(name) : NULL;
+    if (r || !name) return r;
+    static __thread struct protoent pe;
+    static __thread char buf[CX_SERVENT_BUF];
+    init_cortex_hook();
+    return cx_fill_protoent(name, 0, &pe, buf, sizeof(buf)) == 0 ? &pe : NULL;
+}
+
+struct protoent *getprotobynumber(int proto) {
+    static struct protoent *(*orig)(int) = NULL;
+    if (!orig) orig = (struct protoent *(*)(int))dlsym(RTLD_NEXT, "getprotobynumber");
+    struct protoent *r = orig ? orig(proto) : NULL;
+    if (r) return r;
+    static __thread struct protoent pe;
+    static __thread char buf[CX_SERVENT_BUF];
+    init_cortex_hook();
+    return cx_fill_protoent(NULL, proto, &pe, buf, sizeof(buf)) == 0 ? &pe : NULL;
+}
+
+int getprotobyname_r(const char *name, struct protoent *ret, char *buf, size_t buflen, struct protoent **result) {
+    static int (*orig)(const char *, struct protoent *, char *, size_t, struct protoent **) = NULL;
+    if (!orig) orig = (int (*)(const char *, struct protoent *, char *, size_t, struct protoent **))dlsym(RTLD_NEXT, "getprotobyname_r");
+    int rc = orig ? orig(name, ret, buf, buflen, result) : ENOENT;
+    if ((rc == 0 && result && *result) || rc == ERANGE || !name || !result) return rc;
+    init_cortex_hook();
+    int fill = cx_fill_protoent(name, 0, ret, buf, buflen);
+    if (fill == 0) {
+        *result = ret;
+        return 0;
+    }
+    *result = NULL;
+    return fill == ERANGE ? ERANGE : rc;
+}
+
+int getprotobynumber_r(int proto, struct protoent *ret, char *buf, size_t buflen, struct protoent **result) {
+    static int (*orig)(int, struct protoent *, char *, size_t, struct protoent **) = NULL;
+    if (!orig) orig = (int (*)(int, struct protoent *, char *, size_t, struct protoent **))dlsym(RTLD_NEXT, "getprotobynumber_r");
+    int rc = orig ? orig(proto, ret, buf, buflen, result) : ENOENT;
+    if ((rc == 0 && result && *result) || rc == ERANGE || !result) return rc;
+    init_cortex_hook();
+    int fill = cx_fill_protoent(NULL, proto, ret, buf, buflen);
+    if (fill == 0) {
+        *result = ret;
+        return 0;
+    }
+    *result = NULL;
+    return fill == ERANGE ? ERANGE : rc;
+}
+
 // The port of a service name for getaddrinfo(): from Cortex's /etc/services, for the protocol of the
 // socket type (tcp, then udp, for any). -1 when unknown.
 static int rootfs_service_port(const char *service, int socktype) {
