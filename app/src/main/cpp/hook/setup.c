@@ -94,7 +94,7 @@ static void init_cortex_hook(void) {
                 size_t rl = strlen(g_cortex_root), cl = strlen(curr_gconv);
                 set = strncmp(curr_gconv, g_cortex_root, rl) == 0 && strncmp(curr_gconv + rl, "/usr/lib/", 9) == 0 &&
                       cl > rl + 9 + 6 && strcmp(curr_gconv + cl - 6, "/gconv") == 0 &&
-                      memchr(curr_gconv + rl + 9, '/', cl - rl - 9 - 6) == NULL;
+                      memchr(curr_gconv + rl + 9, '/', cl - rl - 9 - 6) == NULL && strchr(curr_gconv, ':') == NULL;
             }
             if (set) cortex_libc_setenv("GCONV_PATH", gconv_buf, 1);
         }
