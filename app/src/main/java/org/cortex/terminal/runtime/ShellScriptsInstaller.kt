@@ -322,6 +322,7 @@ object ShellScriptsInstaller {
             "notify-send" to "notify-send.sh",
             "cortex-sshd" to "cortex-sshd.sh",
             "cortex-desktop" to "cortex-desktop.sh",
+            "bwrap" to "bwrap.sh",
             "termux-clipboard-get" to "termux-clipboard.sh",
             "termux-clipboard-set" to "termux-clipboard.sh"
         )

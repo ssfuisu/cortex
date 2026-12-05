@@ -1,0 +1,2 @@
+- The desktop is no longer black: icons, panel and programs load again (GTK image loader sandbox)
+- Character set conversions (Latin-1, Turkish Windows-1254, UTF-16) work in iconv, vim, git, PHP and the desktop clipboard

@@ -4,6 +4,29 @@ What changed in each version of Cortex Terminal, newest first. The release workf
 of a GitHub release from the section of its version here. Older versions are described on the
 [GitHub releases](https://github.com/ssfuisu/cortex/releases) page.
 
+## 1.29.3 (2026-12-05)
+
+### Fixed
+
+- **The desktop stayed black.** Ubuntu 26.04's GTK loads every icon and picture through glycin,
+  which first asks bubblewrap (`bwrap`) for a sandbox. Android gives apps no namespaces, and bwrap
+  failed with "Can't read /proc/sys/kernel/overflowuid: Permission denied", an answer glycin did not
+  know: it took the sandbox for available, no icon could be loaded, and XFCE's session, panel and
+  desktop ended at once ("Bail out! … Failed to load …image-missing.svg: Loader process exited").
+  Cortex's `bwrap` now answers with bubblewrap's own message for a system without user namespaces,
+  and glycin loads images without the sandbox. The desktop, its panel and programs (Firefox, the
+  terminal, Mousepad, Thunar) start again.
+- **Character set conversions other than UTF-8 failed** in every C program: glibc loads its
+  converters (`/usr/lib/<arch>/gconv`) with its own internal calls, which the hook does not see. iconv
+  said "conversion from `ISO-8859-1' is not supported", GTK could not take text from the desktop's
+  clipboard ("Error converting selection from STRING"), and vim, git and PHP's iconv failed with
+  Latin-1 or Windows-1254 (Turkish) text. The hook now sets `GCONV_PATH` to the rootfs's converters of
+  its own architecture.
+
+### Tests
+
+- The emulator test checks iconv (also with an empty environment) and bwrap's answer.
+
 ## 1.29.2 (2026-12-04)
 
 ### Fixed

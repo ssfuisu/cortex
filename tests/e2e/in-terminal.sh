@@ -130,6 +130,12 @@ expect users-runuser "nobody 65534:65534 root" bash -c 'u=$(sudo runuser -u nobo
 expect users-no-fakeroot "cortex yes root" bash -c 'cortex-api no-fakeroot bash -c "echo \$(id -un) \$([ \$(id -u) -ne 0 ] && echo yes) \$(sudo id -un)"'
 check users-chown bash -c 'f=$(mktemp) && sudo chown nobody:nogroup "$f" && [ "$(stat -c %U:%G "$f")" = nobody:nogroup ]; s=$?; rm -f "$f"; exit $s'
 check sha256sum bash -c 'echo hi | sha256sum | grep -q ^98ea6e4f216f2fb4b69fff9b3a44842c38686ca685f3f55dc48c5d3fb1107be4'
+# glibc's character set converters (gconv modules, loaded by glibc itself: GCONV_PATH), also in a
+# program started with an empty environment
+check iconv bash -c '[ "$(printf "caf\xe9" | iconv -f ISO-8859-1 -t UTF-8)" = "café" ] && [ "$(printf "\xfd\xf0" | env -i /usr/bin/iconv -f CP1254 -t UTF-8)" = "ığ" ]'
+# bubblewrap answers that there are no namespaces in words GTK's image loader (glycin) knows: else it
+# took the sandbox for available, no icon loaded and XFCE's session ended (a black desktop)
+check bwrap-no-namespaces bash -c '! bwrap --unshare-all --die-with-parent /usr/bin/true 2>/tmp/bwrap.err && grep -q "No permissions to create a new namespace" /tmp/bwrap.err'
 check shared-storage bash -c 'echo hi > "$0/written-by-ubuntu.txt" && [ "$(cat "$0/written-by-ubuntu.txt")" = hi ]' "$OUT"
 
 # skip NAME WHY: a check left out
