@@ -805,6 +805,230 @@ static int synthesize_fallback_addrinfo(const char *node, const char *service,
     return EAI_NONAME;
 }
 
+// Cortex's /etc/services. glibc reads /etc/services from inside itself, and Android has none: every
+// service name was unknown (getservbyname("https") failed, getaddrinfo(host, "ssh") was refused or,
+// through the fallback above, gave port 80). Where glibc finds nothing they are answered from the
+// rootfs's file. The line for `name` (or for `port`, in host order, when name is NULL) and `proto`
+// (any when NULL): its fields into ret, its strings into buf. 0, ERANGE (buf too small) or ENOENT.
+static int cx_fill_servent(const char *name, int port, const char *proto, struct servent *ret, char *buf, size_t buflen) {
+    if (!ret || !buf || !g_cortex_root[0]) return ENOENT;
+    char path[PATH_MAX];
+    if (snprintf(path, sizeof(path), "%s/etc/services", g_cortex_root) >= (int)sizeof(path)) return ENOENT;
+    FILE *f = fopen(path, "re");
+    if (!f) return ENOENT;
+    char line[1024];
+    int rc = ENOENT;
+    while (fgets(line, sizeof(line), f)) {
+        char *hash = strchr(line, '#');
+        if (hash) *hash = '\0';
+        char *save = NULL;
+        char *sname = strtok_r(line, " \t\r\n", &save);
+        char *pp = sname ? strtok_r(NULL, " \t\r\n", &save) : NULL;
+        if (!pp) continue;
+        char *slash = strchr(pp, '/');
+        if (!slash) continue;
+        *slash = '\0';
+        char *sproto = slash + 1;
+        char *end = NULL;
+        long sport = strtol(pp, &end, 10);
+        if (!end || *end || sport <= 0 || sport > 65535) continue;
+        if (proto && strcmp(proto, sproto) != 0) continue;
+        char *aliases[32];
+        int na = 0;
+        int match = name ? strcmp(sname, name) == 0 : sport == port;
+        for (char *a = strtok_r(NULL, " \t\r\n", &save); a && na < 31; a = strtok_r(NULL, " \t\r\n", &save)) {
+            aliases[na++] = a;
+            if (name && strcmp(a, name) == 0) match = 1;
+        }
+        if (!match) continue;
+        // buf: the alias pointers, then the strings
+        size_t pad = (sizeof(char *) - ((uintptr_t)buf % sizeof(char *))) % sizeof(char *);
+        size_t need = pad + sizeof(char *) * (size_t)(na + 1) + strlen(sname) + 1 + strlen(sproto) + 1;
+        for (int i = 0; i < na; i++) need += strlen(aliases[i]) + 1;
+        if (need > buflen) {
+            rc = ERANGE;
+            break;
+        }
+        char **list = (char **)(void *)(buf + pad);
+        char *p = (char *)(list + na + 1);
+        ret->s_name = p;
+        p = stpcpy(p, sname) + 1;
+        ret->s_proto = p;
+        p = stpcpy(p, sproto) + 1;
+        for (int i = 0; i < na; i++) {
+            list[i] = p;
+            p = stpcpy(p, aliases[i]) + 1;
+        }
+        list[na] = NULL;
+        ret->s_aliases = list;
+        ret->s_port = (int)htons((uint16_t)sport);
+        rc = 0;
+        break;
+    }
+    fclose(f);
+    return rc;
+}
+
+#define CX_SERVENT_BUF 4096
+
+struct servent *getservbyname(const char *name, const char *proto) {
+    static struct servent *(*orig)(const char *, const char *) = NULL;
+    if (!orig) orig = (struct servent *(*)(const char *, const char *))dlsym(RTLD_NEXT, "getservbyname");
+    struct servent *r = orig ? orig(name, proto) : NULL;
+    if (r || !name) return r;
+    static __thread struct servent se;
+    static __thread char buf[CX_SERVENT_BUF];
+    init_cortex_hook();
+    return cx_fill_servent(name, 0, proto, &se, buf, sizeof(buf)) == 0 ? &se : NULL;
+}
+
+struct servent *getservbyport(int port, const char *proto) {
+    static struct servent *(*orig)(int, const char *) = NULL;
+    if (!orig) orig = (struct servent *(*)(int, const char *))dlsym(RTLD_NEXT, "getservbyport");
+    struct servent *r = orig ? orig(port, proto) : NULL;
+    if (r) return r;
+    static __thread struct servent se;
+    static __thread char buf[CX_SERVENT_BUF];
+    init_cortex_hook();
+    return cx_fill_servent(NULL, ntohs((uint16_t)port), proto, &se, buf, sizeof(buf)) == 0 ? &se : NULL;
+}
+
+int getservbyname_r(const char *name, const char *proto, struct servent *ret, char *buf, size_t buflen, struct servent **result) {
+    static int (*orig)(const char *, const char *, struct servent *, char *, size_t, struct servent **) = NULL;
+    if (!orig) orig = (int (*)(const char *, const char *, struct servent *, char *, size_t, struct servent **))dlsym(RTLD_NEXT, "getservbyname_r");
+    int rc = orig ? orig(name, proto, ret, buf, buflen, result) : ENOENT;
+    if ((rc == 0 && result && *result) || rc == ERANGE || !name || !result) return rc;
+    init_cortex_hook();
+    int fill = cx_fill_servent(name, 0, proto, ret, buf, buflen);
+    if (fill == 0) {
+        *result = ret;
+        return 0;
+    }
+    *result = NULL;
+    return fill == ERANGE ? ERANGE : rc;
+}
+
+int getservbyport_r(int port, const char *proto, struct servent *ret, char *buf, size_t buflen, struct servent **result) {
+    static int (*orig)(int, const char *, struct servent *, char *, size_t, struct servent **) = NULL;
+    if (!orig) orig = (int (*)(int, const char *, struct servent *, char *, size_t, struct servent **))dlsym(RTLD_NEXT, "getservbyport_r");
+    int rc = orig ? orig(port, proto, ret, buf, buflen, result) : ENOENT;
+    if ((rc == 0 && result && *result) || rc == ERANGE || !result) return rc;
+    init_cortex_hook();
+    int fill = cx_fill_servent(NULL, ntohs((uint16_t)port), proto, ret, buf, buflen);
+    if (fill == 0) {
+        *result = ret;
+        return 0;
+    }
+    *result = NULL;
+    return fill == ERANGE ? ERANGE : rc;
+}
+
+// The port of a service name for getaddrinfo(): from Cortex's /etc/services, for the protocol of the
+// socket type (tcp, then udp, for any). -1 when unknown.
+static int rootfs_service_port(const char *service, int socktype) {
+    struct servent se;
+    char buf[CX_SERVENT_BUF];
+    const char *protos[2] = { socktype == SOCK_DGRAM ? "udp" : "tcp", socktype == 0 ? "udp" : NULL };
+    for (int i = 0; i < 2 && protos[i]; i++) {
+        if (cx_fill_servent(service, 0, protos[i], &se, buf, sizeof(buf)) == 0) return ntohs((uint16_t)se.s_port);
+    }
+    return -1;
+}
+
+// Cortex's /etc/hosts. glibc reads Android's (it opens /etc/hosts from inside itself, where the hook
+// does not reach), so names added to the rootfs's were never found. The addresses of `name`, in
+// the order of the file, at most max: each as text into out[i]; *canon gets the line's first name.
+#define CX_HOSTS_MAX 16
+static int rootfs_hosts_lookup(const char *name, char out[][INET6_ADDRSTRLEN], int max, char *canon, size_t canon_size) {
+    if (!name || !*name || !g_cortex_root[0]) return 0;
+    char path[PATH_MAX];
+    if (snprintf(path, sizeof(path), "%s/etc/hosts", g_cortex_root) >= (int)sizeof(path)) return 0;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    size_t cap = 1 << 20, len = 0; // a hosts file larger than 1 MiB is read up to there
+    char *text = malloc(cap + 1);
+    if (!text) {
+        close(fd);
+        return 0;
+    }
+    for (;;) {
+        ssize_t r = read(fd, text + len, cap - len);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        len += (size_t)r;
+        if (len == cap) break;
+    }
+    close(fd);
+    text[len] = '\0';
+    int n = 0;
+    char *save_line = NULL;
+    for (char *line = strtok_r(text, "\n", &save_line); line && n < max; line = strtok_r(NULL, "\n", &save_line)) {
+        char *hash = strchr(line, '#');
+        if (hash) *hash = '\0';
+        char *save_tok = NULL;
+        char *addr = strtok_r(line, " \t\r", &save_tok);
+        if (!addr) continue;
+        unsigned char bin[16];
+        if (inet_pton(AF_INET, addr, bin) != 1 && inet_pton(AF_INET6, addr, bin) != 1) continue;
+        const char *first = NULL;
+        int match = 0;
+        for (char *h = strtok_r(NULL, " \t\r", &save_tok); h; h = strtok_r(NULL, " \t\r", &save_tok)) {
+            if (!first) first = h;
+            if (strcasecmp(h, name) == 0) match = 1;
+        }
+        if (!match) continue;
+        if (n == 0 && canon && canon_size) snprintf(canon, canon_size, "%s", first);
+        snprintf(out[n++], INET6_ADDRSTRLEN, "%s", addr);
+    }
+    free(text);
+    return n;
+}
+
+// getaddrinfo() for a name of Cortex's /etc/hosts: glibc's own answer for each of its addresses
+// (as numbers, so the socket types, ports and errors are glibc's), joined. EAI_NONAME when the file
+// does not name it or no address fits the hints.
+static int rootfs_hosts_addrinfo(int (*orig)(const char *, const char *, const struct addrinfo *, struct addrinfo **),
+                                 const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **res) {
+    char addrs[CX_HOSTS_MAX][INET6_ADDRSTRLEN];
+    char canon[256] = "";
+    int n = rootfs_hosts_lookup(node, addrs, CX_HOSTS_MAX, canon, sizeof(canon));
+    if (n == 0 || !orig) return EAI_NONAME;
+    struct addrinfo h;
+    memcpy(&h, hints, sizeof(h));
+    h.ai_flags |= AI_NUMERICHOST;
+    struct addrinfo *head = NULL, *tail = NULL;
+    int last = EAI_NONAME;
+    for (int i = 0; i < n; i++) {
+        struct addrinfo *part = NULL;
+        last = orig(addrs[i], service, &h, &part);
+        if (last != 0 || !part) {
+            if (last == EAI_SERVICE || last == EAI_SOCKTYPE || last == EAI_BADFLAGS) break;
+            continue;
+        }
+        if (!head) {
+            head = part;
+            if ((hints->ai_flags & AI_CANONNAME) && part->ai_canonname && canon[0]) {
+                char *c = strdup(canon);
+                if (c) {
+                    free(part->ai_canonname); // glibc's freeaddrinfo() frees it with free()
+                    part->ai_canonname = c;
+                }
+            }
+        } else {
+            if (part->ai_canonname) {
+                free(part->ai_canonname);
+                part->ai_canonname = NULL;
+            }
+            tail->ai_next = part;
+        }
+        tail = part;
+        while (tail->ai_next) tail = tail->ai_next;
+    }
+    if (!head) return last == 0 ? EAI_NONAME : last;
+    *res = head;
+    return 0;
+}
+
 int getaddrinfo(const char *node, const char *service,
                 const struct addrinfo *hints,
                 struct addrinfo **res) {
@@ -822,6 +1046,33 @@ int getaddrinfo(const char *node, const char *service,
         memset(&mod_hints, 0, sizeof(mod_hints));
         mod_hints.ai_family = AF_UNSPEC;
         mod_hints.ai_flags = 0;
+    }
+
+    // A service name as its number from Cortex's /etc/services (glibc would look in Android's /etc,
+    // which has none)
+    char port_text[8];
+    if (service && *service && !(mod_hints.ai_flags & AI_NUMERICSERV)) {
+        char *end = NULL;
+        (void)strtol(service, &end, 10);
+        if (end && *end) {
+            init_cortex_hook();
+            int port = rootfs_service_port(service, mod_hints.ai_socktype);
+            if (port > 0) {
+                snprintf(port_text, sizeof(port_text), "%d", port);
+                service = port_text;
+            }
+        }
+    }
+
+    // Cortex's /etc/hosts first, as nsswitch.conf's "files dns". localhost is left to glibc, which
+    // finds it in Android's /etc/hosts as before (127.0.0.1 only: servers that listen on 127.0.0.1
+    // are still reached through it).
+    if (node && res && !(mod_hints.ai_flags & AI_NUMERICHOST) && strcasecmp(node, "localhost") != 0) {
+        unsigned char bin[16];
+        if (inet_pton(AF_INET, node, bin) != 1 && inet_pton(AF_INET6, node, bin) != 1) {
+            init_cortex_hook();
+            if (rootfs_hosts_addrinfo(orig_getaddrinfo, node, service, &mod_hints, res) == 0) return 0;
+        }
     }
 
     int ret = orig_getaddrinfo ? orig_getaddrinfo(node, service, &mod_hints, res) : EAI_FAIL;
@@ -962,42 +1213,96 @@ int res_search(const char *dname, int class, int type,
     return orig_res_search ? orig_res_search(dname, class, type, answer, anslen) : -1;
 }
 
-static struct hostent s_fallback_hostent;
-static char *s_fallback_aliases[1] = { NULL };
-static in_addr_t s_fallback_addr1;
-static in_addr_t s_fallback_addr2;
-static char *s_fallback_addr_list[3] = { NULL, NULL, NULL };
+// gethostbyname() and its kin. glibc reads /etc/resolv.conf and /etc/hosts from inside itself,
+// where the hook does not reach: it reads Android's /etc (no resolv.conf there, so it asks
+// 127.0.0.1, where nothing answers), and these failed for every name ("Host name lookup failure"
+// from Python's socket.gethostbyname_ex(), getent hosts, Perl's and PHP's gethostbyname()). Where
+// glibc finds nothing they answer from getaddrinfo() above, which knows Cortex's /etc/hosts and
+// asks the network's DNS servers.
+#define CX_HOSTENT_MAX_ADDRS 16
 
-static struct hostent *get_fallback_hostent(const char *name) {
-    if (!name) return NULL;
-    if (strstr(name, "ubuntu.com") != NULL) {
-        inet_pton(AF_INET, "91.189.91.103", &s_fallback_addr1);
-        inet_pton(AF_INET, "91.189.92.21", &s_fallback_addr2);
-    } else if (strstr(name, "debian.org") != NULL) {
-        inet_pton(AF_INET, "151.101.130.132", &s_fallback_addr1);
-        inet_pton(AF_INET, "151.101.2.132", &s_fallback_addr2);
-    } else {
-        return NULL;
+// Fills `ret` for `name` in the family `af` with buf as its storage. 0, ERANGE (buf too small), or
+// ENOENT with *herr set (no address)
+static int cx_fill_hostent(const char *name, int af, struct hostent *ret, char *buf, size_t buflen, int *herr) {
+    if (!name || !ret || !buf || (af != AF_INET && af != AF_INET6)) {
+        if (herr) *herr = HOST_NOT_FOUND;
+        return ENOENT;
     }
-    s_fallback_addr_list[0] = (char *)&s_fallback_addr1;
-    s_fallback_addr_list[1] = (char *)&s_fallback_addr2;
-    s_fallback_addr_list[2] = NULL;
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = af;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_CANONNAME;
+    int gai = getaddrinfo(name, NULL, &hints, &res);
+    if (gai != 0 || !res) {
+        if (herr) *herr = gai == EAI_AGAIN ? TRY_AGAIN : HOST_NOT_FOUND;
+        return ENOENT;
+    }
+    size_t alen = af == AF_INET ? 4 : 16;
+    unsigned char addrs[CX_HOSTENT_MAX_ADDRS][16];
+    int n = 0;
+    for (struct addrinfo *ai = res; ai && n < CX_HOSTENT_MAX_ADDRS; ai = ai->ai_next) {
+        if (ai->ai_family != af || !ai->ai_addr) continue;
+        const void *src = af == AF_INET ? (const void *)&((struct sockaddr_in *)ai->ai_addr)->sin_addr
+                                        : (const void *)&((struct sockaddr_in6 *)ai->ai_addr)->sin6_addr;
+        int dup = 0;
+        for (int i = 0; i < n; i++) {
+            if (memcmp(addrs[i], src, alen) == 0) dup = 1;
+        }
+        if (!dup) memcpy(addrs[n++], src, alen);
+    }
+    const char *canon = (res->ai_canonname && res->ai_canonname[0]) ? res->ai_canonname : name;
+    size_t canon_len = strlen(canon) + 1;
+    // buf: the aliases (none) and address pointers, the addresses, the name
+    size_t ptrs = sizeof(char *) * (size_t)(1 + n + 1);
+    size_t pad = (sizeof(char *) - ((uintptr_t)buf % sizeof(char *))) % sizeof(char *);
+    size_t need = pad + ptrs + alen * (size_t)n + canon_len;
+    if (n == 0) {
+        freeaddrinfo(res);
+        if (herr) *herr = NO_DATA;
+        return ENOENT;
+    }
+    if (buflen < need) {
+        freeaddrinfo(res);
+        if (herr) *herr = NETDB_INTERNAL;
+        return ERANGE;
+    }
+    char **aliases = (char **)(void *)(buf + pad);
+    char **list = aliases + 1;
+    char *data = (char *)(list + n + 1);
+    aliases[0] = NULL;
+    for (int i = 0; i < n; i++) {
+        memcpy(data + alen * (size_t)i, addrs[i], alen);
+        list[i] = data + alen * (size_t)i;
+    }
+    list[n] = NULL;
+    char *hname = data + alen * (size_t)n;
+    memcpy(hname, canon, canon_len);
+    freeaddrinfo(res);
+    ret->h_name = hname;
+    ret->h_aliases = aliases;
+    ret->h_addrtype = af;
+    ret->h_length = (int)alen;
+    ret->h_addr_list = list;
+    return 0;
+}
 
-    s_fallback_hostent.h_name = (char *)name;
-    s_fallback_hostent.h_aliases = s_fallback_aliases;
-    s_fallback_hostent.h_addrtype = AF_INET;
-    s_fallback_hostent.h_length = sizeof(in_addr_t);
-    s_fallback_hostent.h_addr_list = s_fallback_addr_list;
-    return &s_fallback_hostent;
+static struct hostent *cx_static_hostent(const char *name, int af) {
+    static __thread struct hostent he;
+    static __thread char buf[sizeof(char *) * (CX_HOSTENT_MAX_ADDRS + 3) + 16 * CX_HOSTENT_MAX_ADDRS + 1100];
+    int herr = HOST_NOT_FOUND;
+    if (!name || strlen(name) > 1024 || cx_fill_hostent(name, af, &he, buf, sizeof(buf), &herr) != 0) return NULL;
+    return &he;
 }
 
 struct hostent *gethostbyname(const char *name) {
     static struct hostent *(*orig_gethostbyname)(const char *) = NULL;
     if (!orig_gethostbyname) orig_gethostbyname = (struct hostent *(*)(const char *))dlsym(RTLD_NEXT, "gethostbyname");
     struct hostent *ret = orig_gethostbyname ? orig_gethostbyname(name) : NULL;
-    if (!ret && name && (strstr(name, "ubuntu.com") || strstr(name, "debian.org"))) {
-        return get_fallback_hostent(name);
-    }
+    if (ret || !name) return ret;
+    int saved_herr = h_errno;
+    ret = cx_static_hostent(name, AF_INET);
+    if (!ret) h_errno = saved_herr;
     return ret;
 }
 
@@ -1005,10 +1310,55 @@ struct hostent *gethostbyname2(const char *name, int af) {
     static struct hostent *(*orig_gethostbyname2)(const char *, int) = NULL;
     if (!orig_gethostbyname2) orig_gethostbyname2 = (struct hostent *(*)(const char *, int))dlsym(RTLD_NEXT, "gethostbyname2");
     struct hostent *ret = orig_gethostbyname2 ? orig_gethostbyname2(name, af) : NULL;
-    if (!ret && (af == AF_INET || af == AF_UNSPEC) && name && (strstr(name, "ubuntu.com") || strstr(name, "debian.org"))) {
-        return get_fallback_hostent(name);
-    }
+    if (ret || !name) return ret;
+    int saved_herr = h_errno;
+    ret = cx_static_hostent(name, af);
+    if (!ret) h_errno = saved_herr;
     return ret;
+}
+
+int gethostbyname2_r(const char *name, int af, struct hostent *ret, char *buf, size_t buflen,
+                     struct hostent **result, int *h_errnop) {
+    static int (*orig)(const char *, int, struct hostent *, char *, size_t, struct hostent **, int *) = NULL;
+    if (!orig) orig = (int (*)(const char *, int, struct hostent *, char *, size_t, struct hostent **, int *))dlsym(RTLD_NEXT, "gethostbyname2_r");
+    int rc = orig ? orig(name, af, ret, buf, buflen, result, h_errnop) : ENOENT;
+    if ((rc == 0 && result && *result) || rc == ERANGE || !name || !result) return rc;
+    int herr = HOST_NOT_FOUND;
+    int fill = cx_fill_hostent(name, af, ret, buf, buflen, &herr);
+    if (fill == 0) {
+        *result = ret;
+        if (h_errnop) *h_errnop = 0;
+        return 0;
+    }
+    if (fill == ERANGE) {
+        *result = NULL;
+        if (h_errnop) *h_errnop = NETDB_INTERNAL;
+        errno = ERANGE;
+        return ERANGE;
+    }
+    return rc;
+}
+
+int gethostbyname_r(const char *name, struct hostent *ret, char *buf, size_t buflen,
+                    struct hostent **result, int *h_errnop) {
+    static int (*orig)(const char *, struct hostent *, char *, size_t, struct hostent **, int *) = NULL;
+    if (!orig) orig = (int (*)(const char *, struct hostent *, char *, size_t, struct hostent **, int *))dlsym(RTLD_NEXT, "gethostbyname_r");
+    int rc = orig ? orig(name, ret, buf, buflen, result, h_errnop) : ENOENT;
+    if ((rc == 0 && result && *result) || rc == ERANGE || !name || !result) return rc;
+    int herr = HOST_NOT_FOUND;
+    int fill = cx_fill_hostent(name, AF_INET, ret, buf, buflen, &herr);
+    if (fill == 0) {
+        *result = ret;
+        if (h_errnop) *h_errnop = 0;
+        return 0;
+    }
+    if (fill == ERANGE) {
+        *result = NULL;
+        if (h_errnop) *h_errnop = NETDB_INTERNAL;
+        errno = ERANGE;
+        return ERANGE;
+    }
+    return rc;
 }
 
 #endif /* !CORTEX_HOST_TEST */

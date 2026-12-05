@@ -36,11 +36,19 @@ of a GitHub release from the section of its version here. Older versions are des
   for the links, which Android 11+ refuses apps. Where they fail, the hook asks the way Android's own
   libc does: the addresses (which apps may read) and each interface's name and flags. Hardware
   addresses stay hidden, as Android hides them from apps.
+- **Names added to `/etc/hosts` were never found, and service names were unknown**: glibc reads
+  `/etc/hosts`, `/etc/resolv.conf` and `/etc/services` from inside itself, where the hook does not
+  reach, so it read Android's `/etc` (no resolv.conf, no services). `getservbyname("https")` failed,
+  `getaddrinfo(host, "ssh")` was refused or gave port 80, and `gethostbyname()` failed for every name
+  ("Host name lookup failure" in Python's `socket.gethostbyname_ex()`, `getent hosts`, Perl, PHP).
+  `getaddrinfo()` now looks in Cortex's `/etc/hosts` first and takes service names from its
+  `/etc/services`; `getservbyname()`, `getservbyport()` and the `gethostbyname()` family answer from
+  them and from the DNS fallback where glibc finds nothing.
 
 ### Tests
 
 - The emulator test checks iconv (also with an empty environment), bwrap's answer and the made
-  files of /proc and the network interfaces.
+  files of /proc, the network interfaces, /etc/hosts and /etc/services.
 - The package test starts and asks MariaDB as root (`sudo mariadb`), its administrator on Ubuntu: as
   the app's user it was refused ("Access denied for user 'cortex'"), as on any Ubuntu.
 

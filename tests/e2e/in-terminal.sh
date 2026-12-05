@@ -140,6 +140,8 @@ check bwrap-no-namespaces bash -c '! bwrap --unshare-all --die-with-parent /usr/
 check proc-files bash -c 'read -r up _ < /proc/uptime && [ "${up%%.*}" -gt 0 ] && grep -q "^btime [0-9]" /proc/stat && [ "$(grep -c "^cpu[0-9]" /proc/stat)" -ge 1 ] && read -r l1 _ < /proc/loadavg && [ -n "$l1" ] && [ "$(cat /proc/sys/kernel/overflowuid)" = 65534 ] && { ! command -v uptime >/dev/null || uptime | grep -q "load average"; }'
 # The network interfaces and addresses (glibc's getifaddrs() asks in ways Android refuses apps)
 check network-interfaces bash -c 'hostname -I | grep -qE "[0-9a-f]" && { ! command -v python3 >/dev/null || python3 -c "import socket; assert socket.if_nameindex()"; }'
+# Cortex's /etc/hosts and /etc/services (glibc reads Android's /etc from inside itself)
+check etc-hosts-services bash -c 'echo "10.11.12.13 cortex-e2e.test" | sudo tee -a /etc/hosts >/dev/null && getent ahosts cortex-e2e.test | grep -q 10.11.12.13 && getent hosts cortex-e2e.test | grep -q 10.11.12.13; rc=$?; sudo sed -i "/cortex-e2e.test/d" /etc/hosts; [ $rc = 0 ] && getent services https | grep -q 443/tcp && { ! command -v python3 >/dev/null || python3 -c "import socket; assert socket.getservbyname(\"ssh\") == 22; assert socket.getaddrinfo(\"127.0.0.1\", \"ssh\")[0][4][1] == 22"; }'
 check shared-storage bash -c 'echo hi > "$0/written-by-ubuntu.txt" && [ "$(cat "$0/written-by-ubuntu.txt")" = hi ]' "$OUT"
 
 # skip NAME WHY: a check left out
