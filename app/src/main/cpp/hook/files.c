@@ -483,10 +483,23 @@ static int proc_present_owner(const char *pathname, int follow, uid_t *uid, gid_
     pid_t pid = proc_path_pid(pathname, &rest);
     if (pid <= 0) return 0;
     // A link of the process's that is followed to another file (fd/N, cwd, root, exe...): that
-    // file's own owner (the link itself, asked for with lstat(), is the process's)
-    const char *last = strrchr(rest, '/');
-    int link_itself = !follow && last && (strcmp(last, "/cwd") == 0 || strcmp(last, "/root") == 0 || strcmp(last, "/exe") == 0 ||
-                                          (last - rest >= 3 && strncmp(last - 3, "/fd/", 4) == 0));
+    // file's own owner (the link itself, asked for with lstat(), is the process's: /proc/PID/cwd,
+    // root, exe, fd/N, or the same of /proc/PID/task/TID, and nothing past them)
+    const char *link = rest;
+    if (strncmp(link, "/task/", 6) == 0 && link[6] >= '1' && link[6] <= '9') {
+        link += 6;
+        while (*link >= '0' && *link <= '9') link++;
+    }
+    int link_itself = 0;
+    if (!follow) {
+        if (strcmp(link, "/cwd") == 0 || strcmp(link, "/root") == 0 || strcmp(link, "/exe") == 0) {
+            link_itself = 1;
+        } else if (strncmp(link, "/fd/", 4) == 0 && link[4] >= '0' && link[4] <= '9') {
+            const char *p = link + 4;
+            while (*p >= '0' && *p <= '9') p++;
+            link_itself = *p == '\0';
+        }
+    }
     if (!link_itself && (strstr(rest, "/fd/") || strstr(rest, "/cwd") || strstr(rest, "/root") || strstr(rest, "/exe") ||
         strstr(rest, "/map_files/") || strstr(rest, "/ns/"))) {
         return 0;
