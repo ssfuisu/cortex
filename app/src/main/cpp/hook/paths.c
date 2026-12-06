@@ -133,6 +133,24 @@ static int is_android_host_path(const char *path) {
     }
 }
 
+// A path the kernel refuses with ENAMETOOLONG, for an Ubuntu path whose rootfs path does not fit in
+// the caller's buffer. Cutting it short instead (as before) named another file: rm of a long path
+// that did not exist removed a file whose name began the same, and a write overwrote one. Its one
+// component is longer than NAME_MAX, so a copy cut to any length past 256 is refused too.
+static char g_too_long_path[PATH_MAX + 64];
+static pthread_once_t g_too_long_once = PTHREAD_ONCE_INIT;
+
+static void cortex_too_long_path_init(void) {
+    memset(g_too_long_path + 1, 'x', sizeof(g_too_long_path) - 2);
+    g_too_long_path[sizeof(g_too_long_path) - 1] = '\0';
+    g_too_long_path[0] = '/';
+}
+
+static const char *cortex_too_long_path(void) {
+    pthread_once(&g_too_long_once, cortex_too_long_path_init);
+    return g_too_long_path;
+}
+
 // Maps an absolute Ubuntu path into the rootfs. Returns `path` (possibly advanced past
 // redundant leading "/" and "/." components) when it needs no change, else `buffer`.
 static const char *rewrite_path_in_root(const char *path, char *buffer, size_t bufsize) {
@@ -156,6 +174,7 @@ static const char *rewrite_path_in_root(const char *path, char *buffer, size_t b
 
     // Root directory
     if (path[1] == '\0') {
+        if (g_cortex_root_len >= bufsize) return cortex_too_long_path();
         cortex_append(buffer, bufsize, 0, g_cortex_root, g_cortex_root_len);
         return buffer;
     }
@@ -165,12 +184,18 @@ static const char *rewrite_path_in_root(const char *path, char *buffer, size_t b
         return path;
     }
     // Inside it, spelled the other way (/data/data/PKG for /data/user/0/PKG): CORTEX_ROOT's spelling
+    if (path[1] == 'd' && g_cortex_root_alias_len > 0 && strncmp(path, g_cortex_root_alias, g_cortex_root_alias_len) == 0 &&
+        (path[g_cortex_root_alias_len] == '/' || path[g_cortex_root_alias_len] == '\0') &&
+        g_cortex_root_len + strlen(path + g_cortex_root_alias_len) >= bufsize) {
+        return cortex_too_long_path();
+    }
     if (path[1] == 'd' && rootfs_alias_to_root(path, buffer, bufsize)) {
         return buffer;
     }
 
     // POSIX shared memory (/dev/shm) redirection to Cortex rootfs tmp/shm
     if (strncmp(path, "/dev/shm", 8) == 0 && (path[8] == '/' || path[8] == '\0')) {
+        if (g_cortex_root_len + 8 + strlen(path + 8) >= bufsize) return cortex_too_long_path();
         size_t n = cortex_append(buffer, bufsize, 0, g_cortex_root, g_cortex_root_len);
         n = cortex_append(buffer, bufsize, n, "/tmp/shm", 8);
         cortex_append(buffer, bufsize, n, path + 8, strlen(path + 8));
@@ -183,6 +208,7 @@ static const char *rewrite_path_in_root(const char *path, char *buffer, size_t b
     }
 
     // Any other absolute path belongs to Cortex rootfs (/boot, /media, /snap, /etc, /usr, ...)
+    if (g_cortex_root_len + strlen(path) >= bufsize) return cortex_too_long_path();
     size_t n = cortex_append(buffer, bufsize, 0, g_cortex_root, g_cortex_root_len);
     cortex_append(buffer, bufsize, n, path, strlen(path));
     return buffer;

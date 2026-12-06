@@ -1,0 +1,8 @@
+- python3 and the desktop install again before Android 12
+- Very long paths are refused instead of hitting another file
+- Python multiprocessing (Lock, Pool, shared_memory) works
+- Service names like ssh work without /etc/services
+- ps, top and pgrep show the right user; vmstat 1 updates
+- locale-gen locales work (run sudo locale-gen again)
+- Man pages are kept for new packages
+- The NDK's linux-arm64 tools find their musl loader

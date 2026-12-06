@@ -466,6 +466,65 @@ static int elf_read_dynamic(int fd, const unsigned char *h, ssize_t n, char *out
     return has_runpath ? 1 : 2;
 }
 
+// A program that loads its own loader (#90): no PT_INTERP, yet libraries it needs. Android's musl
+// tools are built so (the NDK's linux-arm64 clang, lld, llvm-*): a small start-up, relinterp, finds
+// the musl loader (libc_musl.so) in the program's RUNPATH, where $ORIGIN is the directory that
+// readlink("/proc/self/exe") names. Started through the runner (cortex-exec), that is the runner's
+// directory, so it never found it: "unable to find loader libc_musl.so in rpath $ORIGIN:...".
+// relinterp and the musl loader look in LD_LIBRARY_PATH first, without $ORIGIN: the directories of
+// the RUNPATH, with the program's own directory for $ORIGIN, into out (":" between them). 1 for such
+// a program, 0 for another.
+static int relinterp_lib_path(const char *path, char *out, size_t outsz) {
+    if (!path || !out || outsz < 2) return 0;
+    out[0] = '\0';
+    int fd = (int)syscall(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC, 0);
+    if (fd < 0) return 0;
+    unsigned char h[256];
+    ssize_t n = pread(fd, h, sizeof(h), 0);
+    char runpath[1024], needed[2048];
+    int needed_count = 0;
+    if (n > 0) elf_read_dynamic(fd, h, n, runpath, sizeof(runpath), needed, sizeof(needed), &needed_count);
+    // the program's real directory, as /proc/self/exe would give it (links followed)
+    char fdlink[64], origin[PATH_MAX];
+    snprintf(fdlink, sizeof(fdlink), "/proc/self/fd/%d", fd);
+    ssize_t len = (ssize_t)syscall(SYS_readlinkat, AT_FDCWD, fdlink, origin, sizeof(origin) - 1);
+    syscall(SYS_close, fd);
+    if (n <= 0 || needed_count == 0 || len <= 0) return 0;
+    origin[len] = '\0';
+    char *slash = strrchr(origin, '/');
+    if (!slash) return 0;
+    if (slash == origin) slash[1] = '\0';
+    else *slash = '\0';
+    if (runpath[0] == '\0') snprintf(runpath, sizeof(runpath), "$ORIGIN");
+
+    size_t o = 0;
+    char *save = NULL;
+    for (char *entry = strtok_r(runpath, ":", &save); entry; entry = strtok_r(NULL, ":", &save)) {
+        char dir[PATH_MAX], rbuf[PATH_MAX];
+        const char *d = entry;
+        char *dollar = strchr(entry, '$');
+        if (dollar) {
+            const char *after = NULL;
+            if (strncmp(dollar, "$ORIGIN", 7) == 0) after = dollar + 7;
+            else if (strncmp(dollar, "${ORIGIN}", 9) == 0) after = dollar + 9;
+            if (!after) continue;
+            if ((size_t)snprintf(dir, sizeof(dir), "%.*s%s%s", (int)(dollar - entry), entry, origin, after) >= sizeof(dir)) continue;
+            d = dir;
+        } else if (entry[0] == '/') {
+            d = rewrite_path_in_root(entry, rbuf, sizeof(rbuf)); // an Ubuntu directory
+        } else {
+            continue;
+        }
+        size_t dl = strlen(d);
+        if (o + dl + 2 > outsz) break;
+        if (o) out[o++] = ':';
+        memcpy(out + o, d, dl);
+        o += dl;
+        out[o] = '\0';
+    }
+    return o > 0;
+}
+
 // Appends dir[0..len) to the ':'-separated out_buf[0..used) unless it is there already.
 static size_t append_lib_dir(char *out_buf, size_t out_size, size_t used, const char *dir, size_t len) {
     if (len == 0 || lib_dir_list_has(out_buf, dir, len)) return used;

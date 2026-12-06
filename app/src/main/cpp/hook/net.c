@@ -250,6 +250,7 @@ int close(int fd) {
     clear_dns_redirect(fd);
     set_chosen_port_fd(fd, 0);
     home_fd_set(fd, 0);
+    synth_fd_forget(fd);
     return orig_close ? orig_close(fd) : -1;
 }
 
@@ -257,6 +258,7 @@ int dup(int oldfd) {
     static int (*orig_dup)(int) = NULL;
     if (!orig_dup) orig_dup = (int (*)(int))dlsym(RTLD_NEXT, "dup");
     int ret = orig_dup ? orig_dup(oldfd) : -1;
+    if (ret >= 0) synth_fd_copy(oldfd, ret);
     if (ret >= 0) home_fd_set(ret, home_fd_is(oldfd));
     return ret;
 }
@@ -269,6 +271,7 @@ int dup2(int oldfd, int newfd) {
         set_chosen_port_fd(newfd, is_chosen_port_fd(oldfd));
     }
     int ret = orig_dup2 ? orig_dup2(oldfd, newfd) : -1;
+    if (ret >= 0 && oldfd != newfd) synth_fd_copy(oldfd, newfd); // only once newfd is that file
     if (ret >= 0) home_fd_set(newfd, home_fd_is(oldfd));
     return ret;
 }
@@ -281,6 +284,7 @@ int dup3(int oldfd, int newfd, int flags) {
         set_chosen_port_fd(newfd, is_chosen_port_fd(oldfd));
     }
     int ret = orig_dup3 ? orig_dup3(oldfd, newfd, flags) : -1;
+    if (ret >= 0 && oldfd != newfd) synth_fd_copy(oldfd, newfd); // only once newfd is that file
     if (ret >= 0) home_fd_set(newfd, home_fd_is(oldfd));
     return ret;
 }
@@ -663,7 +667,7 @@ static int synthesize_fallback_addrinfo(const char *node, const char *service,
     int protocol = (hints && hints->ai_protocol) ? hints->ai_protocol : IPPROTO_TCP;
     int family = hints ? hints->ai_family : AF_UNSPEC;
 
-    int port = 80;
+    int port = 0; // no service: port 0, as glibc gives it
     if (service) {
         if (strcmp(service, "https") == 0 || strcmp(service, "443") == 0) {
             port = 443;
@@ -683,6 +687,8 @@ static int synthesize_fallback_addrinfo(const char *node, const char *service,
             char se_buf[1024];
             if (getservbyname_r(service, socktype == SOCK_DGRAM ? "udp" : "tcp", &se, se_buf, sizeof(se_buf), &found) == 0 && found) {
                 port = ntohs((uint16_t)found->s_port);
+            } else {
+                return EAI_SERVICE; // an unknown name, as glibc answers it (it was port 80)
             }
         }
     }
@@ -805,6 +811,37 @@ static int synthesize_fallback_addrinfo(const char *node, const char *service,
     return EAI_NONAME;
 }
 
+// The services of Ubuntu's /etc/services that programs ask for most, for a rootfs without that file
+// (it comes with netbase, which the bootstrap does not have, as Ubuntu's base image does not): a
+// name there was unknown, and getaddrinfo(host, "ssh") gave port 80 without a word.
+static const char k_builtin_services[] =
+    "echo 7/tcp\necho 7/udp\nftp-data 20/tcp\nftp 21/tcp\nssh 22/tcp\ntelnet 23/tcp\n"
+    "smtp 25/tcp mail\ndomain 53/tcp\ndomain 53/udp\nbootps 67/udp\nbootpc 68/udp\ntftp 69/udp\n"
+    "gopher 70/tcp\nfinger 79/tcp\nhttp 80/tcp www\nkerberos 88/tcp kerberos5 krb5 kerberos-sec\n"
+    "kerberos 88/udp kerberos5 krb5 kerberos-sec\npop3 110/tcp pop-3\nsunrpc 111/tcp portmapper\n"
+    "sunrpc 111/udp portmapper\nauth 113/tcp authentication tap ident\nnntp 119/tcp readnews untp\n"
+    "ntp 123/udp\nimap2 143/tcp imap\nsnmp 161/tcp\nsnmp 161/udp\nbgp 179/tcp\nirc 194/tcp\n"
+    "ldap 389/tcp\nldap 389/udp\nhttps 443/tcp\nhttps 443/udp\nmicrosoft-ds 445/tcp\n"
+    "submissions 465/tcp ssmtp smtps urd\nsyslog 514/udp\nprinter 515/tcp spooler\n"
+    "submission 587/tcp\nipp 631/tcp\nldaps 636/tcp\nldaps 636/udp\nrsync 873/tcp\nftps-data 989/tcp\n"
+    "ftps 990/tcp\ntelnets 992/tcp\nimaps 993/tcp\npop3s 995/tcp\nsocks 1080/tcp\nopenvpn 1194/tcp\n"
+    "openvpn 1194/udp\nms-sql-s 1433/tcp\nmysql 3306/tcp\nsvn 3690/tcp subversion\n"
+    "sip 5060/tcp\nsip 5060/udp\nxmpp-client 5222/tcp jabber-client\npostgresql 5432/tcp postgres\n"
+    "x11 6000/tcp x11-0\nredis 6379/tcp\nirc 6667/tcp\nhttp-alt 8080/tcp webcache\nmongodb 27017/tcp\n";
+
+// The next line of `*text` into line; 0 at its end
+static int cx_next_text_line(const char **text, char *line, size_t size) {
+    const char *p = *text;
+    if (!p || !*p) return 0;
+    const char *nl = strchr(p, '\n');
+    size_t len = nl ? (size_t)(nl - p) : strlen(p);
+    size_t n = len < size - 1 ? len : size - 1;
+    memcpy(line, p, n);
+    line[n] = '\0';
+    *text = nl ? nl + 1 : p + len;
+    return 1;
+}
+
 // Cortex's /etc/services. glibc reads /etc/services from inside itself, and Android has none: every
 // service name was unknown (getservbyname("https") failed, getaddrinfo(host, "ssh") was refused or,
 // through the fallback above, gave port 80). Where glibc finds nothing they are answered from the
@@ -815,10 +852,10 @@ static int cx_fill_servent(const char *name, int port, const char *proto, struct
     char path[PATH_MAX];
     if (snprintf(path, sizeof(path), "%s/etc/services", g_cortex_root) >= (int)sizeof(path)) return ENOENT;
     FILE *f = fopen(path, "re");
-    if (!f) return ENOENT;
+    const char *builtin = f ? NULL : k_builtin_services;
     char line[1024];
     int rc = ENOENT;
-    while (fgets(line, sizeof(line), f)) {
+    while (f ? fgets(line, sizeof(line), f) != NULL : cx_next_text_line(&builtin, line, sizeof(line))) {
         char *hash = strchr(line, '#');
         if (hash) *hash = '\0';
         char *save = NULL;
@@ -865,7 +902,7 @@ static int cx_fill_servent(const char *name, int port, const char *proto, struct
         rc = 0;
         break;
     }
-    fclose(f);
+    if (f) fclose(f);
     return rc;
 }
 
@@ -921,6 +958,39 @@ int getservbyport_r(int port, const char *proto, struct servent *ret, char *buf,
     }
     *result = NULL;
     return fill == ERANGE ? ERANGE : rc;
+}
+
+// getnameinfo(): glibc looks for the service's name in Android's /etc/services (there is none), so
+// it gave every port as a number ("22" for ssh). The name comes from Cortex's file (or the built-in
+// list) instead.
+int getnameinfo(const struct sockaddr *sa, socklen_t salen, char *host, socklen_t hostlen,
+                char *serv, socklen_t servlen, int flags) {
+    static int (*orig)(const struct sockaddr *, socklen_t, char *, socklen_t, char *, socklen_t, int) = NULL;
+    if (!orig) orig = (int (*)(const struct sockaddr *, socklen_t, char *, socklen_t, char *, socklen_t, int))dlsym(RTLD_NEXT, "getnameinfo");
+    if (!orig) return EAI_FAIL;
+    int is_ip = sa && (sa->sa_family == AF_INET || sa->sa_family == AF_INET6);
+    if (!serv || servlen == 0 || (flags & NI_NUMERICSERV) || !is_ip) return orig(sa, salen, host, hostlen, serv, servlen, flags);
+    // The service into a buffer of its own: the caller's length applies to the name chosen here
+    char num[NI_MAXSERV];
+    int ret = orig(sa, salen, host, hostlen, num, sizeof(num), flags);
+    if (ret != 0) return ret;
+    const char *result = num;
+    struct servent se;
+    char buf[CX_SERVENT_BUF];
+    int all_digits = num[0] != '\0';
+    for (const char *p = num; *p; p++) {
+        if (*p < '0' || *p > '9') all_digits = 0;
+    }
+    long port = all_digits ? strtol(num, NULL, 10) : 0;
+    if (port > 0 && port <= 65535) {
+        int saved = errno;
+        init_cortex_hook();
+        if (cx_fill_servent(NULL, (int)port, (flags & NI_DGRAM) ? "udp" : "tcp", &se, buf, sizeof(buf)) == 0) result = se.s_name;
+        errno = saved;
+    }
+    if (strlen(result) >= (size_t)servlen) return EAI_OVERFLOW;
+    strcpy(serv, result);
+    return 0;
 }
 
 // Cortex's /etc/protocols, for the same reason as /etc/services: Android has none, so

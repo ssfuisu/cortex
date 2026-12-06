@@ -175,6 +175,40 @@ static const char *cortex_exec_runner(void) {
     return (r && r[0] != '\0') ? r : NULL;
 }
 
+// The environment of a program that loads its own loader (relinterp_lib_path): its library
+// directories first in LD_LIBRARY_PATH, and no LD_PRELOAD (the hook is a glibc library: the musl
+// loader failed on it, "__memcpy_chk: symbol not found"). A new array, with one new string in
+// *added; the others are envp's. NULL when the program is not one of them.
+static char **env_for_relinterp(const char *program, char *const envp[], char **added) {
+    *added = NULL;
+    char dirs[PATH_MAX * 4];
+    if (!relinterp_lib_path(program, dirs, sizeof(dirs))) return NULL;
+    int count = 0;
+    const char *old = NULL;
+    while (envp && envp[count]) {
+        if (strncmp(envp[count], "LD_LIBRARY_PATH=", 16) == 0) old = envp[count] + 16;
+        count++;
+    }
+    char **env = calloc((size_t)count + 2, sizeof(char *));
+    size_t size = 16 + strlen(dirs) + (old && old[0] ? 1 + strlen(old) : 0) + 1;
+    char *lib = malloc(size);
+    if (!env || !lib) {
+        free(env);
+        free(lib);
+        return NULL;
+    }
+    snprintf(lib, size, "LD_LIBRARY_PATH=%s%s%s", dirs, old && old[0] ? ":" : "", old && old[0] ? old : "");
+    int dst = 0;
+    for (int i = 0; i < count; i++) {
+        if (strncmp(envp[i], "LD_PRELOAD=", 11) == 0 || strncmp(envp[i], "LD_LIBRARY_PATH=", 16) == 0) continue;
+        env[dst++] = envp[i];
+    }
+    env[dst++] = lib;
+    env[dst] = NULL;
+    *added = lib;
+    return env;
+}
+
 static int run_execve(orig_execve_f_type f, const char *path, char *const argv[], char *const envp[], int use_runner) {
     if (in_exec_rehearsal()) {
         errno = 0;
@@ -461,7 +495,13 @@ static int cortex_execve(const char *filename, char *const argv[], char *const e
     if (static_elf) prepare_static_program(static_elf);
     char **cortex_env = prepare_cortex_env(envp, target);
     const char *exec_path = static_elf ? static_elf : target;
-    int ret = run_execve(orig_execve, exec_path, argv, cortex_env, static_elf != NULL);
+    char *relinterp_added = NULL;
+    char **relinterp_env = static_elf ? env_for_relinterp(static_elf, cortex_env, &relinterp_added) : NULL;
+    int ret = run_execve(orig_execve, exec_path, argv, relinterp_env ? relinterp_env : cortex_env, static_elf != NULL);
+    int relinterp_errno = errno;
+    free(relinterp_env);
+    free(relinterp_added);
+    errno = relinterp_errno;
     int saved_errno = errno;
     free_modified_env(cortex_env, envp);
     errno = saved_errno;
@@ -1011,7 +1051,11 @@ static int cortex_posix_spawn(pid_t *pid, const char *path,
             prepare_static_program(elf_target);
             exec_path = elf_target;
         }
-        ret = run_posix_spawn(orig_posix_spawn, pid, exec_path, file_actions, attrp, argv, new_envp, is_static_elf);
+        char *relinterp_added = NULL;
+        char **relinterp_env = is_static_elf ? env_for_relinterp(elf_target, new_envp, &relinterp_added) : NULL;
+        ret = run_posix_spawn(orig_posix_spawn, pid, exec_path, file_actions, attrp, argv, relinterp_env ? relinterp_env : new_envp, is_static_elf);
+        free(relinterp_env);
+        free(relinterp_added);
     }
 
     if (ret != 0) {

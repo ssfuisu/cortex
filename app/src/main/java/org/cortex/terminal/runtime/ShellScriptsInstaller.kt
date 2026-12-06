@@ -335,6 +335,17 @@ object ShellScriptsInstaller {
                 Log.e(TAG, "Skipping $name install: ${e.message}")
             }
         }
+        // localedef that always makes a locale a directory of its own (glibc, given LOCPATH, does
+        // not read locale-archive): in /usr/local/sbin, which the PATH dpkg gives maintainer
+        // scripts has and /usr/local/bin is not in
+        try {
+            val localSbin = File(localBin.parentFile, "sbin")
+            localSbin.mkdirs()
+            val fallback = "#!/bin/sh\nexec /usr/bin/localedef --no-archive \"\$@\"\n"
+            FileInstaller.install(File(localSbin, "localedef"), loadAssetScript(context, "localedef.sh", fallback), 493) // 0755
+        } catch (e: Exception) {
+            Log.e(TAG, "Skipping localedef install: ${e.message}")
+        }
     }
 
     fun ensureRootTools(root: File, context: Context? = null) {
