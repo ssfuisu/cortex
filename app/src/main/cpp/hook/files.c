@@ -218,6 +218,8 @@ static int is_proc_version_fallback_err(int err) {
     return err == EACCES || err == EPERM || err == ENOENT;
 }
 
+static void synth_fd_track(int fd, int kind);
+
 static int open_synthetic_proc_version(const char *path, int flags) {
     if ((flags & O_ACCMODE) != O_RDONLY) {
         errno = EACCES;
@@ -242,6 +244,7 @@ static int open_synthetic_proc_version(const char *path, int flags) {
         if (w == (ssize_t)len && lseek(fd, 0, SEEK_SET) == 0) {
             free(buf);
             if ((flags & O_CLOEXEC) == 0) fcntl(fd, F_SETFD, 0);
+            synth_fd_track(fd, synth_proc_kind(path));
             return fd;
         }
         syscall(SYS_close, fd);
@@ -260,6 +263,238 @@ static int open_synthetic_proc_version(const char *path, int flags) {
     free(buf);
     errno = EACCES;
     return -1;
+}
+
+// The made files whose content changes (uptime, loadavg, stat, vmstat), by descriptor: rewound to
+// their start with lseek(), they are made again, as the kernel makes its own on every read.
+// procps-ng's library keeps /proc/stat and /proc/vmstat open and rewinds them for each sample, so
+// "vmstat 1" and top read the first sample again and again. The device and inode tell the file
+// from another that got its number after it was closed out of the hook's sight (fclose()).
+#define SYNTH_FD_CAP 1024
+static struct {
+    unsigned char kind;
+    dev_t dev;
+    ino_t ino;
+} g_synth_fds[SYNTH_FD_CAP];
+
+static int synth_kind_changes(int kind) {
+    return kind == SYNTH_PROC_UPTIME || kind == SYNTH_PROC_LOADAVG || kind == SYNTH_PROC_STAT ||
+           kind == SYNTH_PROC_VMSTAT;
+}
+
+static void synth_fd_track(int fd, int kind) {
+    if (fd < 0 || fd >= SYNTH_FD_CAP || !synth_kind_changes(kind)) return;
+    struct stat st;
+    if (fstat(fd, &st) != 0) return;
+    g_synth_fds[fd].dev = st.st_dev;
+    g_synth_fds[fd].ino = st.st_ino;
+    __atomic_store_n(&g_synth_fds[fd].kind, (unsigned char)kind, __ATOMIC_RELEASE);
+}
+
+static inline void synth_fd_forget(int fd) {
+    if (fd >= 0 && fd < SYNTH_FD_CAP && g_synth_fds[fd].kind) __atomic_store_n(&g_synth_fds[fd].kind, 0, __ATOMIC_RELEASE);
+}
+
+// Before a rewind of fd to its start: its content made again, if it is one of these files
+static void synth_fd_refresh(int fd) {
+    if (fd < 0 || fd >= SYNTH_FD_CAP) return;
+    int kind = __atomic_load_n(&g_synth_fds[fd].kind, __ATOMIC_ACQUIRE);
+    if (!kind) return;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_dev != g_synth_fds[fd].dev || st.st_ino != g_synth_fds[fd].ino) {
+        synth_fd_forget(fd);
+        return;
+    }
+    char *buf = malloc(SYNTH_PROC_CAP);
+    if (!buf) return;
+    int saved = errno;
+    size_t len = synth_proc_content(kind, buf, SYNTH_PROC_CAP);
+    if (len > 0 && pwrite(fd, buf, len, 0) == (ssize_t)len) (void)ftruncate(fd, (off_t)len);
+    errno = saved;
+    free(buf);
+}
+
+off_t lseek(int fd, off_t offset, int whence) {
+    static off_t (*orig)(int, off_t, int) = NULL;
+    if (!orig) orig = (off_t (*)(int, off_t, int))dlsym(RTLD_NEXT, "lseek");
+    if (offset == 0 && whence == SEEK_SET) synth_fd_refresh(fd);
+    if (!orig) return (off_t)syscall(SYS_lseek, fd, (long)offset, whence);
+    return orig(fd, offset, whence);
+}
+
+#if !defined(__LP64__)
+off64_t lseek64(int fd, off64_t offset, int whence) {
+    static off64_t (*orig)(int, off64_t, int) = NULL;
+    if (!orig) orig = (off64_t (*)(int, off64_t, int))dlsym(RTLD_NEXT, "lseek64");
+    if (offset == 0 && whence == SEEK_SET) synth_fd_refresh(fd);
+    if (!orig) {
+        errno = ENOSYS;
+        return -1;
+    }
+    return orig(fd, offset, whence);
+}
+#endif
+
+// The process a /proc path is of ("/proc/123", "/proc/self/status", "/proc/thread-self/..."), with
+// the rest of the path after it in *rest; 0 for another path
+static pid_t proc_path_pid(const char *path, const char **rest) {
+    if (!path || strncmp(path, "/proc/", 6) != 0) return 0;
+    const char *p = path + 6;
+    pid_t pid = 0;
+    if (strncmp(p, "self", 4) == 0 && (p[4] == '/' || p[4] == '\0')) {
+        pid = getpid();
+        p += 4;
+    } else if (strncmp(p, "thread-self", 11) == 0 && (p[11] == '/' || p[11] == '\0')) {
+        pid = getpid();
+        p += 11;
+    } else {
+        if (*p < '1' || *p > '9') return 0;
+        long v = 0;
+        while (*p >= '0' && *p <= '9') {
+            v = v * 10 + (*p - '0');
+            if (v > INT_MAX) return 0;
+            p++;
+        }
+        if (*p != '/' && *p != '\0') return 0;
+        pid = (pid_t)v;
+    }
+    if (rest) *rest = p;
+    return pid;
+}
+
+// The ids a process of the app presents, when they are not the app's own (a process of another
+// user, or of "cortex-api no-fakeroot", keeps what the kernel tells). 1 when there are some.
+static int proc_presented_ids(pid_t pid, cortex_ids_t *ids) {
+    ids_load_app();
+    uid_t app = __atomic_load_n(&g_app_uid, __ATOMIC_RELAXED);
+    if (app == (uid_t)-1) return 0;
+    int saved = errno;
+    int ok = ids_of_pid(pid, ids) == 0;
+    errno = saved;
+    return ok && ids->e != app;
+}
+
+// pathname as a path of /proc when it is one: itself when absolute, else joined to dirfd's
+// directory when that is in /proc (htop opens "status" and stats "123" from /proc's descriptors)
+static const char *proc_at_path(int dirfd, const char *pathname, char *out, size_t size) {
+    if (!pathname) return NULL;
+    if (pathname[0] == '/') return pathname;
+    if (dirfd < 0) return NULL;
+    char link[64], dir[PATH_MAX];
+    snprintf(link, sizeof(link), "/proc/self/fd/%d", dirfd);
+    int saved = errno;
+    ssize_t n = (ssize_t)syscall(SYS_readlinkat, AT_FDCWD, link, dir, sizeof(dir) - 1);
+    errno = saved;
+    if (n <= 0) return NULL;
+    dir[n] = '\0';
+    if (strncmp(dir, "/proc", 5) != 0 || (dir[5] != '/' && dir[5] != '\0')) return NULL;
+    if ((size_t)snprintf(out, size, "%s/%s", dir, pathname) >= size) return NULL;
+    return out;
+}
+
+// stat() of /proc/PID and what is in it: the kernel gives them to the process's real user, the app,
+// which was presented as root for every process, so "ps" showed root for a user's programs and
+// "ps -u USER" and "pgrep -u USER" found none of them. They are the user the process presents.
+// 1 when uid and gid are set.
+static int proc_present_owner(const char *pathname, uid_t *uid, gid_t *gid) {
+    pid_t pid = proc_path_pid(pathname, NULL);
+    if (pid <= 0) return 0;
+    ids_load_app();
+    uid_t app = __atomic_load_n(&g_app_uid, __ATOMIC_RELAXED);
+    if (app == (uid_t)-1 || !uid || *uid != app) return 0;
+    cortex_ids_t ids;
+    if (!proc_presented_ids(pid, &ids)) return 0;
+    *uid = ids.e;
+    if (gid && *gid == __atomic_load_n(&g_app_gid, __ATOMIC_RELAXED)) *gid = ids.ge;
+    return 1;
+}
+
+static int is_proc_status_path(const char *pathname) {
+    const char *rest = NULL;
+    if (proc_path_pid(pathname, &rest) <= 0) return 0;
+    if (strcmp(rest, "/status") == 0) return 1;
+    // /proc/PID/task/TID/status
+    if (strncmp(rest, "/task/", 6) != 0) return 0;
+    rest += 6;
+    if (*rest < '1' || *rest > '9') return 0;
+    while (*rest >= '0' && *rest <= '9') rest++;
+    return strcmp(rest, "/status") == 0;
+}
+
+// An opened /proc/PID/status, with the ids the process presents on its Uid:, Gid: and Groups: lines
+// in place of the app's (what "ps", "top" and "pgrep" read a process's user from): a copy in memory,
+// or fd itself when there is nothing to change.
+static int proc_status_presented(const char *pathname, int fd, int flags) {
+    if (fd < 0 || (flags & O_ACCMODE) != O_RDONLY || !is_proc_status_path(pathname)) return fd;
+    cortex_ids_t ids;
+    if (!proc_presented_ids(proc_path_pid(pathname, NULL), &ids)) return fd;
+    int saved = errno;
+    size_t cap = 16384, len = 0;
+    char *in = malloc(cap), *out = malloc(cap + 512);
+    if (!in || !out) goto keep;
+    for (;;) {
+        ssize_t n = pread(fd, in + len, cap - 1 - len, (off_t)len);
+        if (n < 0) goto keep;
+        if (n == 0) break;
+        len += (size_t)n;
+        if (len >= cap - 1) goto keep;
+    }
+    in[len] = '\0';
+    uid_t app_uid = __atomic_load_n(&g_app_uid, __ATOMIC_RELAXED);
+    gid_t app_gid = __atomic_load_n(&g_app_gid, __ATOMIC_RELAXED);
+    size_t o = 0;
+    int changed = 0;
+    for (char *line = in; *line;) {
+        char *nl = strchr(line, '\n');
+        size_t ll = nl ? (size_t)(nl - line) + 1 : strlen(line);
+        unsigned long a, b, c, d;
+        int n = -1;
+        if (strncmp(line, "Uid:", 4) == 0 && sscanf(line + 4, "%lu %lu %lu %lu", &a, &b, &c, &d) == 4 && b == app_uid) {
+            n = snprintf(out + o, cap + 512 - o, "Uid:\t%u\t%u\t%u\t%u\n", (unsigned)ids.r, (unsigned)ids.e,
+                         (unsigned)ids.s, (unsigned)ids.e);
+        } else if (strncmp(line, "Gid:", 4) == 0 && sscanf(line + 4, "%lu %lu %lu %lu", &a, &b, &c, &d) == 4 &&
+                   b == app_gid) {
+            n = snprintf(out + o, cap + 512 - o, "Gid:\t%u\t%u\t%u\t%u\n", (unsigned)ids.gr, (unsigned)ids.ge,
+                         (unsigned)ids.gs, (unsigned)ids.ge);
+        } else if (strncmp(line, "Groups:", 7) == 0) {
+            n = snprintf(out + o, cap + 512 - o, "Groups:\t");
+            for (int i = 0; i < ids.ngroups && n > 0 && o + (size_t)n < cap + 400; i++) {
+                n += snprintf(out + o + n, cap + 512 - o - n, "%u ", (unsigned)ids.groups[i]);
+            }
+            if (n > 0) n += snprintf(out + o + n, cap + 512 - o - n, "\n");
+        }
+        if (n > 0 && o + (size_t)n < cap + 512) {
+            o += (size_t)n;
+            changed = 1;
+        } else {
+            if (o + ll >= cap + 512) goto keep;
+            memcpy(out + o, line, ll);
+            o += ll;
+        }
+        line += ll;
+    }
+    if (!changed) goto keep;
+#ifdef __NR_memfd_create
+    {
+        int mfd = (int)syscall(__NR_memfd_create, "status", MFD_CLOEXEC);
+        if (mfd >= 0) {
+            if (pwrite(mfd, out, o, 0) == (ssize_t)o) {
+                if ((flags & O_CLOEXEC) == 0) fcntl(mfd, F_SETFD, 0);
+                syscall(SYS_close, fd);
+                free(in);
+                free(out);
+                errno = saved;
+                return mfd;
+            }
+            syscall(SYS_close, mfd);
+        }
+    }
+#endif
+keep:
+    free(in);
+    free(out);
+    errno = saved;
+    return fd;
 }
 
 #ifndef O_TMPFILE
@@ -438,6 +673,7 @@ int open(const char *pathname, int flags, ...) {
         fd = open_synthetic_proc_version(pathname, flags);
         is_home = 0;
     }
+    fd = proc_status_presented(pathname, fd, flags);
     if (fd >= 0) home_fd_set(fd, is_home);
     return fd;
 }
@@ -479,6 +715,11 @@ int openat(int dirfd, const char *pathname, int flags, ...) {
     if (fd < 0 && is_proc_version_fallback_err(errno) && is_proc_version_path(pathname)) {
         fd = open_synthetic_proc_version(pathname, flags);
         is_home = 0;
+    }
+    if (fd >= 0 && pathname && (pathname[0] == '/' ? strncmp(pathname, "/proc/", 6) == 0 : strstr(pathname, "status") != NULL)) {
+        char pbuf[PATH_MAX];
+        const char *pp = proc_at_path(dirfd, pathname, pbuf, sizeof(pbuf));
+        if (pp) fd = proc_status_presented(pp, fd, flags);
     }
     if (fd >= 0) home_fd_set(fd, is_home);
     return fd;
@@ -627,6 +868,14 @@ FILE *fopen(const char *pathname, const char *mode) {
     char buf[PATH_MAX];
     const char *target = rewrite_path(pathname, buf, sizeof(buf));
     int is_new = mode && (mode[0] == 'w' || mode[0] == 'a') && ids_records_new_files() && ow_name_is_new(AT_FDCWD, target);
+    if (mode && mode[0] == 'r' && !strchr(mode, '+') && is_proc_status_path(pathname)) {
+        // through open(), which gives the ids the process presents
+        int sfd = open(pathname, O_RDONLY | (strchr(mode, 'e') ? O_CLOEXEC : 0));
+        if (sfd < 0) return NULL;
+        FILE *sf = fdopen(sfd, mode);
+        if (!sf) close(sfd);
+        return sf;
+    }
     FILE *f = orig_fopen(target, mode);
     if (!f && errno == EACCES && mode) {
         // As open() does for root: fopen()'s own open is glibc's, so the descriptor is made here
@@ -871,6 +1120,7 @@ int stat(const char *pathname, struct stat *statbuf) {
         errno = 0;
         return 0;
     }
+    if (ret == 0 && proc_present_owner(pathname, &statbuf->st_uid, &statbuf->st_gid)) return ret;
     if (ret == 0) apply_stat_emulation_for(statbuf, path_is_home_at(AT_FDCWD, target));
     return ret;
 }
@@ -1001,6 +1251,7 @@ int lstat(const char *pathname, struct stat *statbuf) {
         errno = 0;
         return 0;
     }
+    if (ret == 0 && proc_present_owner(pathname, &statbuf->st_uid, &statbuf->st_gid)) return ret;
     if (ret == 0) apply_stat_emulation_for(statbuf, path_is_home_at(AT_FDCWD, target));
     return ret;
 }
@@ -1028,6 +1279,13 @@ int fstatat(int dirfd, const char *pathname, struct stat *statbuf, int flags) {
         fill_synthetic_proc_version_stat(pathname, statbuf);
         errno = 0;
         return 0;
+    }
+    if (ret == 0) ids_load_app();
+    if (ret == 0 && statbuf->st_uid == __atomic_load_n(&g_app_uid, __ATOMIC_RELAXED)) {
+        char pbuf[PATH_MAX];
+        const char *pp = (pathname && ((pathname[0] >= '1' && pathname[0] <= '9') || strncmp(pathname, "self", 4) == 0 || pathname[0] == '/'))
+                             ? proc_at_path(dirfd, pathname, pbuf, sizeof(pbuf)) : NULL;
+        if (pp && proc_present_owner(pp, &statbuf->st_uid, &statbuf->st_gid)) return ret;
     }
     if (ret == 0) apply_stat_emulation_for(statbuf, path_is_home_at(dirfd, target));
     return ret;
@@ -1163,6 +1421,19 @@ int statx(int dirfd, const char *pathname, int flags, unsigned int mask, struct 
                 statxbuf->stx_nlink = st.st_nlink;
                 statxbuf->stx_mask |= STATX_INO | STATX_NLINK;
             }
+        }
+    }
+    if (ret == 0) ids_load_app();
+    if (ret == 0 && statxbuf && (statxbuf->stx_mask & STATX_UID) && statxbuf->stx_uid == (uint32_t)__atomic_load_n(&g_app_uid, __ATOMIC_RELAXED)) {
+        char pbuf[PATH_MAX];
+        uid_t pu = (uid_t)statxbuf->stx_uid;
+        gid_t pg = (gid_t)statxbuf->stx_gid;
+        const char *pp = (pathname && ((pathname[0] >= '1' && pathname[0] <= '9') || strncmp(pathname, "self", 4) == 0 || pathname[0] == '/'))
+                             ? proc_at_path(dirfd, pathname, pbuf, sizeof(pbuf)) : NULL;
+        if (pp && proc_present_owner(pp, &pu, &pg)) {
+            statxbuf->stx_uid = (uint32_t)pu;
+            if (statxbuf->stx_mask & STATX_GID) statxbuf->stx_gid = (uint32_t)pg;
+            return ret;
         }
     }
     if (ret == 0 && statxbuf) {

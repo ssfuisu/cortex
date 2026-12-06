@@ -1605,7 +1605,7 @@ static const char *ref_rewrite_path(const char *root, const char *path, char *bu
         }
     }
     if (strcmp(path, "/") == 0) {
-        snprintf(buffer, bufsize, "%s", root);
+        if (snprintf(buffer, bufsize, "%s", root) >= (int)bufsize) return cortex_too_long_path();
         return buffer;
     }
     size_t root_len = strlen(root);
@@ -1619,11 +1619,11 @@ static const char *ref_rewrite_path(const char *root, const char *path, char *bu
     else if (strncmp(root, "/data/data/", 11) == 0) snprintf(alias, sizeof(alias), "/data/user/0/%s", root + 11);
     size_t alias_len = strlen(alias);
     if (alias_len > 0 && strncmp(path, alias, alias_len) == 0 && (path[alias_len] == '/' || path[alias_len] == '\0')) {
-        snprintf(buffer, bufsize, "%s%s", root, path + alias_len);
+        if (snprintf(buffer, bufsize, "%s%s", root, path + alias_len) >= (int)bufsize) return cortex_too_long_path();
         return buffer;
     }
     if (strncmp(path, "/dev/shm", 8) == 0 && (path[8] == '/' || path[8] == '\0')) {
-        snprintf(buffer, bufsize, "%s/tmp/shm%s", root, path + 8);
+        if (snprintf(buffer, bufsize, "%s/tmp/shm%s", root, path + 8) >= (int)bufsize) return cortex_too_long_path();
         return buffer;
     }
     if (strcmp(path, "/sbin/su") == 0 || strcmp(path, "/su") == 0 ||
@@ -1637,7 +1637,7 @@ static const char *ref_rewrite_path(const char *root, const char *path, char *bu
         ref_is_path_prefix(path, "/sdcard", 7) || ref_is_path_prefix(path, "/storage", 8)) {
         return path;
     }
-    snprintf(buffer, bufsize, "%s%s", root, path);
+    if (snprintf(buffer, bufsize, "%s%s", root, path) >= (int)bufsize) return cortex_too_long_path();
     return buffer;
 }
 
@@ -1744,6 +1744,20 @@ static void test_rewrite_path_matches_reference(void) {
     ASSERT_STR_EQ(rewrite_path_in_root("/etc/passwd", buf, sizeof(buf)), "/r/etc/passwd", "rootfs path");
     ASSERT_STR_EQ(rewrite_path_in_root("/proc/self/exe", buf, sizeof(buf)), "/proc/self/exe", "Android path");
     ASSERT_STR_EQ(rewrite_path_in_root("/dev/shm/sem.x", buf, sizeof(buf)), "/r/tmp/shm/sem.x", "/dev/shm");
+    {
+        /* 1.29.4: a rootfs path that does not fit is refused (ENAMETOOLONG), never cut short to the
+           name of another file */
+        char longp[PATH_MAX];
+        memset(longp, 'a', sizeof(longp) - 1);
+        longp[0] = '/';
+        longp[sizeof(longp) - 2] = '\0'; /* fits without the rootfs prefix, not with it */
+        char big[PATH_MAX];
+        const char *r = rewrite_path_in_root(longp, big, sizeof(big));
+        ASSERT_TRUE(r != big && strlen(r) >= PATH_MAX, "a path too long with the rootfs prefix is refused");
+        int fd = open(r, O_RDONLY);
+        ASSERT_TRUE(fd < 0 && errno == ENAMETOOLONG, "the kernel refuses it with ENAMETOOLONG");
+        if (fd >= 0) close(fd);
+    }
     cortex_set_root("", 0);
     ASSERT_TRUE(rewrite_path_in_root("/etc/passwd", buf, sizeof(buf)) != buf, "no rootfs: nothing is rewritten");
 }

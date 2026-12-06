@@ -218,6 +218,17 @@ object AptConfigurator {
                 420
             )
 
+            // Ubuntu's base image is made without man pages (its dpkg.cfg.d/excludes drops
+            // /usr/share/man), so "man ls" found nothing even after man-db was installed. dpkg reads
+            // these files in name order and the last pattern that matches wins: this one, after
+            // "excludes", lets the packages installed from now on bring their pages.
+            FileInstaller.install(
+                File(root, "etc/dpkg/dpkg.cfg.d/zz-cortex-man"),
+                "# Cortex: keep man pages (Ubuntu's minimal image drops them in \"excludes\")\n" +
+                "path-include=/usr/share/man/*\n",
+                420
+            )
+
             FileInstaller.install(
                 File(root, "etc/profile.d/01cortex.sh"),
                 "export DPKG_DEB_THREADS_MAX=1\n" +

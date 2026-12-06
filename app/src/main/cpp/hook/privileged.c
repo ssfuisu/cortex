@@ -493,12 +493,55 @@ int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *file_actions, 
     return orig_addclose ? orig_addclose(file_actions, fd) : ENOSYS;
 }
 
+// Whether the close_range system call works here. Android's seccomp filter only lets apps make it
+// from Android 12 on; before, it is answered with SIGSYS, which the SIGSYS handler turns into ENOSYS
+// in this process. Asked once, with a range where no descriptor is open.
+static int close_range_usable(void) {
+    static int usable = -1;
+    if (usable >= 0) return usable;
+#ifdef __NR_close_range
+    static long (*raw_syscall)(long, ...) = NULL;
+    if (!raw_syscall) raw_syscall = (long (*)(long, ...))dlsym(RTLD_NEXT, "syscall");
+    int saved = errno;
+    long r = raw_syscall ? raw_syscall(__NR_close_range, 0x7ffffffeU, 0x7ffffffeU, 0) : -1;
+    usable = r == 0 ? 1 : 0;
+    errno = saved;
+#else
+    usable = 0;
+#endif
+    return usable;
+}
+
+// The descriptors from `from` up that are open now, each as a close action of its own: what a
+// closefrom action does, without the close_range system call
+static int add_close_actions_for_open_fds(posix_spawn_file_actions_t *file_actions, int from) {
+    DIR *d = opendir("/proc/self/fd");
+    if (!d) return errno ? errno : ENOMEM;
+    int self = dirfd(d);
+    int rc = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+        long fd = strtol(e->d_name, NULL, 10);
+        if (fd < from || fd == self || fd > INT_MAX) continue;
+        rc = posix_spawn_file_actions_addclose(file_actions, (int)fd);
+        if (rc != 0) break;
+    }
+    closedir(d);
+    return rc;
+}
+
 int posix_spawn_file_actions_addclosefrom_np(posix_spawn_file_actions_t *file_actions, int from) {
     static int (*orig_addclosefrom)(posix_spawn_file_actions_t *, int) = NULL;
     if (!orig_addclosefrom) {
         orig_addclosefrom = (int (*)(posix_spawn_file_actions_t *, int))dlsym(RTLD_NEXT, "posix_spawn_file_actions_addclosefrom_np");
     }
     if (!orig_addclosefrom) return ENOSYS;
+    // glibc's spawn child carries out a closefrom action with the close_range system call, after it
+    // has set every signal handler back to the default, the SIGSYS one included: where Android's
+    // filter refuses it (before Android 12), the child died of SIGSYS ("Bad system call"). Python
+    // 3.13 and newer start every subprocess so (py3compile, so installing python3-minimal failed).
+    if (from >= 0 && !close_range_usable()) return add_close_actions_for_open_fds(file_actions, from);
     if (from < 0 || g_kept_fd_count == 0) return orig_addclosefrom(file_actions, from);
 
     int cur = from;
