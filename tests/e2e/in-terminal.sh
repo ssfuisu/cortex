@@ -145,7 +145,7 @@ check network-interfaces bash -c 'hostname -I | grep -qE "[0-9a-f]" && { ! comma
 check etc-hosts-services bash -c 'echo "10.11.12.13 cortex-e2e.test" | sudo tee -a /etc/hosts >/dev/null || { echo "cannot write /etc/hosts"; exit 1; }; getent ahosts cortex-e2e.test | grep -q 10.11.12.13 || { echo "getent ahosts: $(getent ahosts cortex-e2e.test)"; r=1; }; getent hosts cortex-e2e.test | grep -q 10.11.12.13 || { echo "getent hosts: $(getent hosts cortex-e2e.test)"; r=1; }; sudo sed -i "/cortex-e2e.test/d" /etc/hosts; [ -z "$r" ] || exit 1; if [ -f /etc/services ]; then getent services https | grep -q 443/tcp || { echo "getent services https: $(getent services https)"; exit 1; }; fi; if [ -f /etc/protocols ]; then getent protocols tcp | grep -qw 6 || { echo "getent protocols tcp: $(getent protocols tcp)"; exit 1; }; fi; if [ -f /etc/services ] && command -v python3 >/dev/null; then python3 -c "import socket; assert socket.getservbyname(\"ssh\") == 22; assert socket.getaddrinfo(\"127.0.0.1\", \"ssh\")[0][4][1] == 22"; fi'
 check shared-storage bash -c 'echo hi > "$0/written-by-ubuntu.txt" && [ "$(cat "$0/written-by-ubuntu.txt")" = hi ]' "$OUT"
 # 1.29.4: a rootfs path too long for PATH_MAX is refused, never cut short to another file's name
-check long-path bash -c 'd=$(mktemp -d) && p=$d; while [ $(( ${#CORTEX_ROOT} + ${#p} )) -lt 3900 ]; do p=$p/$(printf "%0200d" 0); done; mkdir -p "$p" || exit 1; keep=$((4095 - ${#CORTEX_ROOT} - ${#p} - 1)); v=$(printf "%0${keep}d" 7); echo keep > "$p/$v" || exit 1; rm -f "$p/${v}EXTRA" 2>/dev/null; r=$(cat "$p/$v"); rm -rf "$d"; [ "$r" = keep ] || { echo "the file next to the long name: [$r]"; exit 1; }'
+check long-path bash -c 'd=$(mktemp -d /tmp/cortex-longpath.XXXXXX) && p=$d; while [ $(( ${#CORTEX_ROOT} + ${#p} + 50 )) -lt 3900 ]; do p=$p/$(printf "%049d" 0); done; mkdir -p "$p" || exit 1; keep=$((4095 - ${#CORTEX_ROOT} - ${#p} - 1)); v=$(printf "%0${keep}d" 7); echo keep > "$p/$v" || exit 1; rm -f "$p/${v}EXTRA" 2>/dev/null; r=$(cat "$p/$v"); rm -rf "$d"; [ "$r" = keep ] || { echo "the file next to the long name: [$r]"; exit 1; }'
 # POSIX shared memory and named semaphores (Python's multiprocessing locks and pools)
 check posix-shm bash -c '! command -v python3 >/dev/null || python3 -c "
 import multiprocessing as m, multiprocessing.shared_memory as sm
@@ -169,7 +169,7 @@ fd = os.open(\"/proc/uptime\", os.O_RDONLY); a = os.read(fd, 100); time.sleep(1.
 assert a != b, (a, b)"'
 # locale-gen makes locales glibc finds (localedef --no-archive), and man pages are kept
 if [ -x /usr/sbin/locale-gen ] && [ -d /usr/share/i18n/locales ] && [ -f /usr/share/i18n/locales/tr_TR ]; then
-    check locale-gen bash -c 'sudo timeout 600 locale-gen tr_TR.UTF-8 >/dev/null 2>&1; [ "$(LC_ALL=tr_TR.UTF-8 locale charmap 2>&1)" = UTF-8 ] || { echo "charmap: $(LC_ALL=tr_TR.UTF-8 locale charmap 2>&1); $(ls /usr/lib/locale)"; exit 1; }'
+    check locale-gen bash -c 'sudo timeout 600 locale-gen tr_TR.UTF-8 >/tmp/locale-gen.log 2>&1 || { echo "locale-gen failed: $(tail -3 /tmp/locale-gen.log)"; exit 1; }; [ "$(LC_ALL=tr_TR.UTF-8 locale charmap 2>&1)" = UTF-8 ] || { echo "charmap: $(LC_ALL=tr_TR.UTF-8 locale charmap 2>&1); $(ls /usr/lib/locale)"; exit 1; }'
 fi
 check man-pages-kept grep -q '^path-include=/usr/share/man/' /etc/dpkg/dpkg.cfg.d/zz-cortex-man
 

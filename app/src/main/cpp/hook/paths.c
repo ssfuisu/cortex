@@ -137,14 +137,18 @@ static int is_android_host_path(const char *path) {
 // the caller's buffer. Cutting it short instead (as before) named another file: rm of a long path
 // that did not exist removed a file whose name began the same, and a write overwrote one. Its one
 // component is longer than NAME_MAX, so a copy cut to any length past 256 is refused too.
+static char g_too_long_path[PATH_MAX + 64];
+static pthread_once_t g_too_long_once = PTHREAD_ONCE_INIT;
+
+static void cortex_too_long_path_init(void) {
+    memset(g_too_long_path + 1, 'x', sizeof(g_too_long_path) - 2);
+    g_too_long_path[sizeof(g_too_long_path) - 1] = '\0';
+    g_too_long_path[0] = '/';
+}
+
 static const char *cortex_too_long_path(void) {
-    static char path[PATH_MAX + 64];
-    if (path[0] == '\0') {
-        memset(path + 1, 'x', sizeof(path) - 2);
-        path[sizeof(path) - 1] = '\0';
-        path[0] = '/';
-    }
-    return path;
+    pthread_once(&g_too_long_once, cortex_too_long_path_init);
+    return g_too_long_path;
 }
 
 // Maps an absolute Ubuntu path into the rootfs. Returns `path` (possibly advanced past

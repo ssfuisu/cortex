@@ -267,10 +267,10 @@ int dup2(int oldfd, int newfd) {
     if (!orig_dup2) orig_dup2 = (int (*)(int, int))dlsym(RTLD_NEXT, "dup2");
     if (oldfd != newfd) {
         clear_dns_redirect(newfd);
-        synth_fd_forget(newfd);
         set_chosen_port_fd(newfd, is_chosen_port_fd(oldfd));
     }
     int ret = orig_dup2 ? orig_dup2(oldfd, newfd) : -1;
+    if (ret >= 0 && oldfd != newfd) synth_fd_forget(newfd); // only once newfd is another file
     if (ret >= 0) home_fd_set(newfd, home_fd_is(oldfd));
     return ret;
 }
@@ -280,10 +280,10 @@ int dup3(int oldfd, int newfd, int flags) {
     if (!orig_dup3) orig_dup3 = (int (*)(int, int, int))dlsym(RTLD_NEXT, "dup3");
     if (oldfd != newfd) {
         clear_dns_redirect(newfd);
-        synth_fd_forget(newfd);
         set_chosen_port_fd(newfd, is_chosen_port_fd(oldfd));
     }
     int ret = orig_dup3 ? orig_dup3(oldfd, newfd, flags) : -1;
+    if (ret >= 0 && oldfd != newfd) synth_fd_forget(newfd); // only once newfd is another file
     if (ret >= 0) home_fd_set(newfd, home_fd_is(oldfd));
     return ret;
 }
@@ -969,6 +969,7 @@ int getnameinfo(const struct sockaddr *sa, socklen_t salen, char *host, socklen_
     if (!orig) return EAI_FAIL;
     int ret = orig(sa, salen, host, hostlen, serv, servlen, flags);
     if (ret != 0 || !serv || servlen == 0 || (flags & NI_NUMERICSERV) || !serv[0]) return ret;
+    if (!sa || (sa->sa_family != AF_INET && sa->sa_family != AF_INET6)) return ret; // ports only
     for (const char *p = serv; *p; p++) {
         if (*p < '0' || *p > '9') return ret;
     }

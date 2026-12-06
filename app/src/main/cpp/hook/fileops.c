@@ -782,6 +782,7 @@ __asm__(
     ".globl mkostemps64\n" ".set mkostemps64, mkostemps\n"
     ".globl tmpfile64\n"   ".set tmpfile64, tmpfile\n"
     ".globl lseek64\n"     ".set lseek64, lseek\n"
+    ".globl fseeko64\n"    ".set fseeko64, fseeko\n"
 );
 #endif
 
