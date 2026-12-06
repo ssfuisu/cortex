@@ -72,11 +72,49 @@ int shm_unlink(const char *name) {
     return unlink(path);
 }
 
-// An initialized semaphore made under a temporary name next to `path`, then given its name only if
-// that is free (renameat2 RENAME_NOREPLACE, else a hard link made by the kernel): the name never
-// names an object that is not ready, even when its maker dies halfway. 1: made, 0: the name was
-// taken, -1: error (errno), -2: neither way is available here
-static int sem_publish(const char *path, mode_t mode, unsigned int value) {
+// A new semaphore, initialized and mapped, from the file open on fd (written whole first); its
+// mapping, or MAP_FAILED with errno
+static void *sem_init_and_map(int fd, unsigned int value) {
+    sem_t init;
+    memset(&init, 0, sizeof(init));
+    if (sem_init(&init, 1, value) != 0) return MAP_FAILED;
+    if (pwrite(fd, &init, sizeof(init), 0) != (ssize_t)sizeof(init)) {
+        if (errno == 0) errno = EIO;
+        return MAP_FAILED;
+    }
+    return mmap(NULL, sizeof(sem_t), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+}
+
+// A semaphore that exists: mapped from its file, once its maker has written it (one that is not made
+// atomically, see below, can be seen before). NULL with errno.
+static sem_t *sem_map_existing(const char *path) {
+    int fd = open(path, O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return NULL;
+    struct stat st;
+    int waited = 0;
+    while (fstat(fd, &st) == 0 && st.st_size < (off_t)sizeof(sem_t) && waited < 2000) {
+        struct timespec ts = { 0, 1000000 };
+        nanosleep(&ts, NULL);
+        waited++;
+    }
+    if (fstat(fd, &st) != 0 || st.st_size < (off_t)sizeof(sem_t)) {
+        close(fd);
+        errno = EINVAL;
+        return NULL;
+    }
+    void *p = mmap(NULL, sizeof(sem_t), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    int e = errno;
+    close(fd);
+    errno = e;
+    return p == MAP_FAILED ? NULL : (sem_t *)p;
+}
+
+// A new semaphore made whole under a temporary name next to `path` (the umask applies, as to
+// glibc's), mapped, and only then given its name if that is free (renameat2 RENAME_NOREPLACE, else
+// a hard link made by the kernel): the name never names an object that is not ready, even when its
+// maker dies halfway, and what is mapped is what this call made. 1: made (*out), 0: the name was
+// taken, -1: error (errno), -2: neither way to name it is available here
+static int sem_make(const char *path, mode_t mode, unsigned int value, sem_t **out) {
     char tmp[PATH_MAX];
     const char *slash = strrchr(path, '/');
     if (!slash) {
@@ -96,20 +134,20 @@ static int sem_publish(const char *path, mode_t mode, unsigned int value) {
         if (fd < 0 && errno != EEXIST) return -1;
     }
     if (fd < 0) return -1;
-    fchmod(fd, mode & 07777); // the umask does not apply, as glibc does
-    sem_t init;
-    memset(&init, 0, sizeof(init));
-    int ok = sem_init(&init, 1, value) == 0 && pwrite(fd, &init, sizeof(init), 0) == (ssize_t)sizeof(init);
+    void *p = sem_init_and_map(fd, value);
     int e = errno;
     close(fd);
-    if (!ok) {
-        unlink(tmp);
-        errno = e ? e : EIO;
+    if (p == MAP_FAILED) {
+        syscall(SYS_unlinkat, AT_FDCWD, tmp, 0);
+        errno = e;
         return -1;
     }
     int r = -2;
 #ifdef SYS_renameat2
-    if (syscall(SYS_renameat2, AT_FDCWD, tmp, AT_FDCWD, path, 1 /* RENAME_NOREPLACE */) == 0) return 1;
+    if (syscall(SYS_renameat2, AT_FDCWD, tmp, AT_FDCWD, path, 1 /* RENAME_NOREPLACE */) == 0) {
+        *out = (sem_t *)p;
+        return 1;
+    }
     if (errno == EEXIST) r = 0;
     else if (errno != ENOSYS && errno != EINVAL && errno != EPERM && errno != EOPNOTSUPP) r = -1;
 #endif
@@ -121,6 +159,11 @@ static int sem_publish(const char *path, mode_t mode, unsigned int value) {
     }
     e = errno;
     syscall(SYS_unlinkat, AT_FDCWD, tmp, 0);
+    if (r == 1) {
+        *out = (sem_t *)p;
+    } else {
+        munmap(p, sizeof(sem_t));
+    }
     errno = e;
     return r;
 }
@@ -142,65 +185,40 @@ sem_t *sem_open(const char *name, int oflag, ...) {
     char path[PATH_MAX];
     if (posix_shm_path(name, "sem.", path, sizeof(path)) != 0) return SEM_FAILED;
 
-    int fd = -1, created = 0;
     for (int tries = 0; tries < 100; tries++) {
-        if (oflag & O_CREAT) {
-            int p = sem_publish(path, mode, value);
-            if (p == 1) created = 1;
-            else if (p == 0 && (oflag & O_EXCL)) {
+        // One that exists is opened first (no new file is needed for it)
+        if (!(oflag & O_CREAT) || !(oflag & O_EXCL)) {
+            sem_t *s = sem_map_existing(path);
+            if (s) return s;
+            if (errno != ENOENT || !(oflag & O_CREAT)) return SEM_FAILED;
+        }
+        sem_t *made = NULL;
+        int r = sem_make(path, mode, value, &made);
+        if (r == 1) return made;
+        if (r == -1) return SEM_FAILED;
+        if (r == 0) {
+            if (oflag & O_EXCL) {
                 errno = EEXIST;
                 return SEM_FAILED;
-            } else if (p == -1) {
-                return SEM_FAILED;
-            } else if (p == -2) {
-                // no way to publish it whole: made in place, and an opener waits for its size below
-                fd = open(path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
-                if (fd >= 0) {
-                    sem_t init;
-                    memset(&init, 0, sizeof(init));
-                    if (sem_init(&init, 1, value) != 0 || pwrite(fd, &init, sizeof(init), 0) != (ssize_t)sizeof(init)) {
-                        int e = errno;
-                        unlink(path);
-                        close(fd);
-                        errno = e ? e : EIO;
-                        return SEM_FAILED;
-                    }
-                    created = 1;
-                    break;
-                }
-                if (errno != EEXIST || (oflag & O_EXCL)) return SEM_FAILED;
             }
+            continue; // made by another meanwhile: opened above
         }
-        fd = open(path, O_RDWR | O_NOFOLLOW | O_CLOEXEC);
-        if (fd >= 0) break;
-        // removed between the two steps: made again
-        if (errno != ENOENT || !(oflag & O_CREAT)) return SEM_FAILED;
-    }
-    if (fd < 0) return SEM_FAILED;
-
-    if (!created) {
-        struct stat st;
-        int waited = 0;
-        while (fstat(fd, &st) == 0 && st.st_size < (off_t)sizeof(sem_t) && waited < 2000) {
-            struct timespec ts = { 0, 1000000 };
-            nanosleep(&ts, NULL);
-            waited++;
-        }
-        if (fstat(fd, &st) != 0 || st.st_size < (off_t)sizeof(sem_t)) {
-            close(fd);
-            errno = EINVAL;
+        // r == -2: no way to name it atomically: made in place, mapped from its own descriptor (an
+        // opener meanwhile waits for its size in sem_map_existing)
+        int fd = open(path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
+        if (fd < 0) {
+            if (errno == EEXIST && !(oflag & O_EXCL)) continue;
             return SEM_FAILED;
         }
-    }
-    void *p = mmap(NULL, sizeof(sem_t), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    int e = errno;
-    close(fd);
-    if (p == MAP_FAILED) {
-        if (created) unlink(path); // the name is free again for a retry
+        void *p = sem_init_and_map(fd, value);
+        int e = errno;
+        if (p == MAP_FAILED) unlink(path); // the file this call made (only where it cannot be named atomically)
+        close(fd);
         errno = e;
-        return SEM_FAILED;
+        return p == MAP_FAILED ? SEM_FAILED : (sem_t *)p;
     }
-    return (sem_t *)p;
+    errno = EAGAIN;
+    return SEM_FAILED;
 }
 
 int sem_close(sem_t *sem) {

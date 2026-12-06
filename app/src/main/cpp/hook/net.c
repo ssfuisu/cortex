@@ -968,24 +968,29 @@ int getnameinfo(const struct sockaddr *sa, socklen_t salen, char *host, socklen_
     static int (*orig)(const struct sockaddr *, socklen_t, char *, socklen_t, char *, socklen_t, int) = NULL;
     if (!orig) orig = (int (*)(const struct sockaddr *, socklen_t, char *, socklen_t, char *, socklen_t, int))dlsym(RTLD_NEXT, "getnameinfo");
     if (!orig) return EAI_FAIL;
-    int ret = orig(sa, salen, host, hostlen, serv, servlen, flags);
-    if (ret != 0 || !serv || servlen == 0 || (flags & NI_NUMERICSERV) || !serv[0]) return ret;
-    if (!sa || (sa->sa_family != AF_INET && sa->sa_family != AF_INET6)) return ret; // ports only
-    for (const char *p = serv; *p; p++) {
-        if (*p < '0' || *p > '9') return ret;
-    }
-    long port = strtol(serv, NULL, 10);
-    if (port <= 0 || port > 65535) return ret;
+    int is_ip = sa && (sa->sa_family == AF_INET || sa->sa_family == AF_INET6);
+    if (!serv || servlen == 0 || (flags & NI_NUMERICSERV) || !is_ip) return orig(sa, salen, host, hostlen, serv, servlen, flags);
+    // The service into a buffer of its own: the caller's length applies to the name chosen here
+    char num[NI_MAXSERV];
+    int ret = orig(sa, salen, host, hostlen, num, sizeof(num), flags);
+    if (ret != 0) return ret;
+    const char *result = num;
     struct servent se;
     char buf[CX_SERVENT_BUF];
-    int saved = errno;
-    init_cortex_hook();
-    if (cx_fill_servent(NULL, (int)port, (flags & NI_DGRAM) ? "udp" : "tcp", &se, buf, sizeof(buf)) == 0 &&
-        strlen(se.s_name) < (size_t)servlen) {
-        strcpy(serv, se.s_name);
+    int all_digits = num[0] != '\0';
+    for (const char *p = num; *p; p++) {
+        if (*p < '0' || *p > '9') all_digits = 0;
     }
-    errno = saved;
-    return ret;
+    long port = all_digits ? strtol(num, NULL, 10) : 0;
+    if (port > 0 && port <= 65535) {
+        int saved = errno;
+        init_cortex_hook();
+        if (cx_fill_servent(NULL, (int)port, (flags & NI_DGRAM) ? "udp" : "tcp", &se, buf, sizeof(buf)) == 0) result = se.s_name;
+        errno = saved;
+    }
+    if (strlen(result) >= (size_t)servlen) return EAI_OVERFLOW;
+    strcpy(serv, result);
+    return 0;
 }
 
 // Cortex's /etc/protocols, for the same reason as /etc/services: Android has none, so
