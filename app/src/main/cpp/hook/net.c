@@ -258,6 +258,7 @@ int dup(int oldfd) {
     static int (*orig_dup)(int) = NULL;
     if (!orig_dup) orig_dup = (int (*)(int))dlsym(RTLD_NEXT, "dup");
     int ret = orig_dup ? orig_dup(oldfd) : -1;
+    if (ret >= 0) synth_fd_copy(oldfd, ret);
     if (ret >= 0) home_fd_set(ret, home_fd_is(oldfd));
     return ret;
 }
@@ -270,7 +271,7 @@ int dup2(int oldfd, int newfd) {
         set_chosen_port_fd(newfd, is_chosen_port_fd(oldfd));
     }
     int ret = orig_dup2 ? orig_dup2(oldfd, newfd) : -1;
-    if (ret >= 0 && oldfd != newfd) synth_fd_forget(newfd); // only once newfd is another file
+    if (ret >= 0 && oldfd != newfd) synth_fd_copy(oldfd, newfd); // only once newfd is that file
     if (ret >= 0) home_fd_set(newfd, home_fd_is(oldfd));
     return ret;
 }
@@ -283,7 +284,7 @@ int dup3(int oldfd, int newfd, int flags) {
         set_chosen_port_fd(newfd, is_chosen_port_fd(oldfd));
     }
     int ret = orig_dup3 ? orig_dup3(oldfd, newfd, flags) : -1;
-    if (ret >= 0 && oldfd != newfd) synth_fd_forget(newfd); // only once newfd is another file
+    if (ret >= 0 && oldfd != newfd) synth_fd_copy(oldfd, newfd); // only once newfd is that file
     if (ret >= 0) home_fd_set(newfd, home_fd_is(oldfd));
     return ret;
 }

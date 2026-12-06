@@ -295,46 +295,76 @@ static inline void synth_fd_forget(int fd) {
     if (fd >= 0 && fd < SYNTH_FD_CAP && g_synth_fds[fd].kind) __atomic_store_n(&g_synth_fds[fd].kind, 0, __ATOMIC_RELEASE);
 }
 
-// Before a rewind of fd to its start: its content made again, if it is one of these files
-static void synth_fd_refresh(int fd) {
-    if (fd < 0 || fd >= SYNTH_FD_CAP) return;
+// fd's entry, copied to newfd (dup2, dup3): a copy of a made file is made again on a rewind too
+static void synth_fd_copy(int oldfd, int newfd) {
+    if (newfd < 0 || newfd >= SYNTH_FD_CAP) return;
+    int kind = (oldfd >= 0 && oldfd < SYNTH_FD_CAP) ? __atomic_load_n(&g_synth_fds[oldfd].kind, __ATOMIC_ACQUIRE) : 0;
+    if (!kind) {
+        synth_fd_forget(newfd);
+        return;
+    }
+    __atomic_store_n(&g_synth_fds[newfd].kind, 0, __ATOMIC_RELEASE);
+    g_synth_fds[newfd].dev = g_synth_fds[oldfd].dev;
+    g_synth_fds[newfd].ino = g_synth_fds[oldfd].ino;
+    __atomic_store_n(&g_synth_fds[newfd].kind, (unsigned char)kind, __ATOMIC_RELEASE);
+}
+
+// Before a rewind of fd to its start: its content made again, if it is one of these files. 1 when
+// it was.
+static int synth_fd_refresh(int fd) {
+    if (fd < 0 || fd >= SYNTH_FD_CAP) return 0;
+    // One registration's kind and file: the entry read twice, the same both times
     int kind = __atomic_load_n(&g_synth_fds[fd].kind, __ATOMIC_ACQUIRE);
-    if (!kind) return;
+    if (!kind) return 0;
+    dev_t dev = g_synth_fds[fd].dev;
+    ino_t ino = g_synth_fds[fd].ino;
     int saved = errno;
     // A private copy of the descriptor, checked and written through: should another thread close
-    // fd and get its number for another file meanwhile, the copy still is the made file
+    // fd and get its number for another file meanwhile, the copy still is the file seen here
     int own = (int)syscall(SYS_fcntl, fd, F_DUPFD_CLOEXEC, 0);
     if (own < 0) {
         errno = saved;
-        return;
+        return 0;
     }
+    int done = 0;
     struct stat st;
-    if (fstat(own, &st) != 0 || st.st_dev != g_synth_fds[fd].dev || st.st_ino != g_synth_fds[fd].ino) {
+    if (__atomic_load_n(&g_synth_fds[fd].kind, __ATOMIC_ACQUIRE) != kind || g_synth_fds[fd].dev != dev ||
+        g_synth_fds[fd].ino != ino) {
+        // registered again meanwhile: left for the next rewind
+    } else if (fstat(own, &st) != 0 || st.st_dev != dev || st.st_ino != ino) {
         synth_fd_forget(fd);
     } else {
         char *buf = malloc(SYNTH_PROC_CAP);
         size_t len = buf ? synth_proc_content(kind, buf, SYNTH_PROC_CAP) : 0;
         if (len > 0 && pwrite(own, buf, len, 0) == (ssize_t)len) {
             if (ftruncate(own, (off_t)len) != 0) { /* the old tail stays: the length is what was read */ }
+            done = 1;
         }
         free(buf);
     }
     syscall(SYS_close, own);
     errno = saved;
+    return done;
 }
 
-// stdio's rewinds (rewind(), fseek(f, 0, SEEK_SET)) reach glibc's own lseek, not the one above
+// stdio's rewinds (rewind(), fseek(f, 0, SEEK_SET)) reach glibc's own lseek, not the one below, and
+// may be served from what the stream has read already: after the file is made again, the stream
+// lets that go (fflush() of a stream being read), so the next read comes from the file
+static void synth_stream_rewinding(FILE *stream) {
+    if (stream && synth_fd_refresh(fileno(stream))) fflush(stream);
+}
+
 void rewind(FILE *stream) {
     static void (*orig)(FILE *) = NULL;
     if (!orig) orig = (void (*)(FILE *))cortex_next((void *)rewind, "rewind");
-    if (stream) synth_fd_refresh(fileno(stream));
+    synth_stream_rewinding(stream);
     if (orig) orig(stream);
 }
 
 int fseek(FILE *stream, long offset, int whence) {
     static int (*orig)(FILE *, long, int) = NULL;
     if (!orig) orig = (int (*)(FILE *, long, int))cortex_next((void *)fseek, "fseek");
-    if (stream && offset == 0 && whence == SEEK_SET) synth_fd_refresh(fileno(stream));
+    if (offset == 0 && whence == SEEK_SET) synth_stream_rewinding(stream);
     if (!orig) {
         errno = ENOSYS;
         return -1;
@@ -345,7 +375,7 @@ int fseek(FILE *stream, long offset, int whence) {
 int fseeko(FILE *stream, off_t offset, int whence) {
     static int (*orig)(FILE *, off_t, int) = NULL;
     if (!orig) orig = (int (*)(FILE *, off_t, int))cortex_next((void *)fseeko, "fseeko");
-    if (stream && offset == 0 && whence == SEEK_SET) synth_fd_refresh(fileno(stream));
+    if (offset == 0 && whence == SEEK_SET) synth_stream_rewinding(stream);
     if (!orig) {
         errno = ENOSYS;
         return -1;
@@ -448,14 +478,17 @@ static int proc_name_worth_resolving(const char *name) {
 // which was presented as root for every process, so "ps" showed root for a user's programs and
 // "ps -u USER" and "pgrep -u USER" found none of them. They are the user the process presents.
 // 1 when uid and gid are set.
-static int proc_present_owner(const char *pathname, uid_t *uid, gid_t *gid) {
+static int proc_present_owner(const char *pathname, int follow, uid_t *uid, gid_t *gid) {
     const char *rest = NULL;
     pid_t pid = proc_path_pid(pathname, &rest);
     if (pid <= 0) return 0;
-    // A link of the process's that stat() follows to another file (fd/N, cwd, root, exe...): that
-    // file's own owner
-    if (strstr(rest, "/fd/") || strstr(rest, "/cwd") || strstr(rest, "/root") || strstr(rest, "/exe") ||
-        strstr(rest, "/map_files/") || strstr(rest, "/ns/")) {
+    // A link of the process's that is followed to another file (fd/N, cwd, root, exe...): that
+    // file's own owner (the link itself, asked for with lstat(), is the process's)
+    const char *last = strrchr(rest, '/');
+    int link_itself = !follow && last && (strcmp(last, "/cwd") == 0 || strcmp(last, "/root") == 0 || strcmp(last, "/exe") == 0 ||
+                                          (last - rest >= 3 && strncmp(last - 3, "/fd/", 4) == 0));
+    if (!link_itself && (strstr(rest, "/fd/") || strstr(rest, "/cwd") || strstr(rest, "/root") || strstr(rest, "/exe") ||
+        strstr(rest, "/map_files/") || strstr(rest, "/ns/"))) {
         return 0;
     }
     ids_load_app();
@@ -1188,7 +1221,7 @@ int stat(const char *pathname, struct stat *statbuf) {
         errno = 0;
         return 0;
     }
-    if (ret == 0 && proc_present_owner(pathname, &statbuf->st_uid, &statbuf->st_gid)) return ret;
+    if (ret == 0 && proc_present_owner(pathname, 1, &statbuf->st_uid, &statbuf->st_gid)) return ret;
     if (ret == 0) apply_stat_emulation_for(statbuf, path_is_home_at(AT_FDCWD, target));
     return ret;
 }
@@ -1319,7 +1352,7 @@ int lstat(const char *pathname, struct stat *statbuf) {
         errno = 0;
         return 0;
     }
-    if (ret == 0 && proc_present_owner(pathname, &statbuf->st_uid, &statbuf->st_gid)) return ret;
+    if (ret == 0 && proc_present_owner(pathname, 0, &statbuf->st_uid, &statbuf->st_gid)) return ret;
     if (ret == 0) apply_stat_emulation_for(statbuf, path_is_home_at(AT_FDCWD, target));
     return ret;
 }
@@ -1353,7 +1386,7 @@ int fstatat(int dirfd, const char *pathname, struct stat *statbuf, int flags) {
         char pbuf[PATH_MAX];
         const char *pp = proc_name_worth_resolving(pathname)
                              ? proc_at_path(dirfd, pathname, pbuf, sizeof(pbuf)) : NULL;
-        if (pp && proc_present_owner(pp, &statbuf->st_uid, &statbuf->st_gid)) return ret;
+        if (pp && proc_present_owner(pp, !(flags & AT_SYMLINK_NOFOLLOW), &statbuf->st_uid, &statbuf->st_gid)) return ret;
     }
     if (ret == 0) apply_stat_emulation_for(statbuf, path_is_home_at(dirfd, target));
     return ret;
@@ -1498,7 +1531,7 @@ int statx(int dirfd, const char *pathname, int flags, unsigned int mask, struct 
         gid_t pg = (gid_t)statxbuf->stx_gid;
         const char *pp = proc_name_worth_resolving(pathname)
                              ? proc_at_path(dirfd, pathname, pbuf, sizeof(pbuf)) : NULL;
-        if (pp && proc_present_owner(pp, &pu, &pg)) {
+        if (pp && proc_present_owner(pp, !(flags & AT_SYMLINK_NOFOLLOW), &pu, &pg)) {
             statxbuf->stx_uid = (uint32_t)pu;
             if (statxbuf->stx_mask & STATX_GID) statxbuf->stx_gid = (uint32_t)pg;
             return ret;
