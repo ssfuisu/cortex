@@ -309,20 +309,21 @@ static void synth_fd_refresh(int fd) {
     if (!buf) return;
     int saved = errno;
     size_t len = synth_proc_content(kind, buf, SYNTH_PROC_CAP);
-    if (len > 0 && pwrite(fd, buf, len, 0) == (ssize_t)len) (void)ftruncate(fd, (off_t)len);
+    if (len > 0 && pwrite(fd, buf, len, 0) == (ssize_t)len) { if (ftruncate(fd, (off_t)len) != 0) { /* the old tail stays: the length is what was read */ } }
     errno = saved;
     free(buf);
 }
 
 off_t lseek(int fd, off_t offset, int whence) {
     static off_t (*orig)(int, off_t, int) = NULL;
-    if (!orig) orig = (off_t (*)(int, off_t, int))dlsym(RTLD_NEXT, "lseek");
+    if (!orig) orig = (off_t (*)(int, off_t, int))cortex_next((void *)lseek, "lseek");
     if (offset == 0 && whence == SEEK_SET) synth_fd_refresh(fd);
     if (!orig) return (off_t)syscall(SYS_lseek, fd, (long)offset, whence);
     return orig(fd, offset, whence);
 }
 
-#if !defined(__LP64__)
+// (32-bit ARM: Ubuntu builds with a 64-bit off_t, so lseek() above is lseek64 already, see cortex_next)
+#if !defined(__LP64__) && !defined(__USE_FILE_OFFSET64)
 off64_t lseek64(int fd, off64_t offset, int whence) {
     static off64_t (*orig)(int, off64_t, int) = NULL;
     if (!orig) orig = (off64_t (*)(int, off64_t, int))dlsym(RTLD_NEXT, "lseek64");
