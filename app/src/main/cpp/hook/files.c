@@ -515,6 +515,17 @@ static int is_proc_status_path(const char *pathname) {
     return strcmp(rest, "/status") == 0;
 }
 
+#ifndef MFD_ALLOW_SEALING
+#define MFD_ALLOW_SEALING 0x0002U
+#endif
+#ifndef F_ADD_SEALS
+#define F_ADD_SEALS 1033
+#define F_SEAL_SEAL 0x0001
+#define F_SEAL_SHRINK 0x0002
+#define F_SEAL_GROW 0x0004
+#define F_SEAL_WRITE 0x0008
+#endif
+
 // An opened /proc/PID/status, with the ids the process presents on its Uid:, Gid: and Groups: lines
 // in place of the app's (what "ps", "top" and "pgrep" read a process's user from): a copy in memory,
 // or fd itself when there is nothing to change.
@@ -570,22 +581,26 @@ static int proc_status_presented(const char *pathname, int fd, int flags) {
     if (!changed) goto keep;
 #ifdef __NR_memfd_create
     {
-        int mfd = (int)syscall(__NR_memfd_create, "status", MFD_CLOEXEC);
+        int mfd = (int)syscall(__NR_memfd_create, "status", MFD_CLOEXEC | MFD_ALLOW_SEALING);
         if (mfd >= 0) {
             if (pwrite(mfd, out, o, 0) == (ssize_t)o) {
-                // a read-only descriptor of it, as the open asked for
+                // a read-only descriptor of it, as the open asked for; where Android refuses to open
+                // a memfd again (API 35), the memfd itself, sealed against writes
                 char self[64];
                 snprintf(self, sizeof(self), "/proc/self/fd/%d", mfd);
                 int ro = (int)syscall(SYS_openat, AT_FDCWD, self, O_RDONLY | ((flags & O_CLOEXEC) ? O_CLOEXEC : 0), 0);
-                syscall(SYS_close, mfd);
                 if (ro >= 0) {
-                    syscall(SYS_close, fd);
-                    free(in);
-                    free(out);
-                    errno = saved;
-                    return ro;
+                    syscall(SYS_close, mfd);
+                } else {
+                    syscall(SYS_fcntl, mfd, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL);
+                    if ((flags & O_CLOEXEC) == 0) syscall(SYS_fcntl, mfd, F_SETFD, 0);
+                    ro = mfd;
                 }
-                goto keep;
+                syscall(SYS_close, fd);
+                free(in);
+                free(out);
+                errno = saved;
+                return ro;
             }
             syscall(SYS_close, mfd);
         }
