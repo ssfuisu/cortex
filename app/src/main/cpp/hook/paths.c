@@ -306,6 +306,69 @@ static void normalize_path(char *path) {
     *dst = '\0';
 }
 
+// Whether this program was made with Bun (bun itself, and the single executables of opencode, Kilo,
+// Claude Code...). Bun opens files and directories with system calls of its own, which the hook does
+// not see, while it asks the C library (and so the hook) for the working directory: "/home/cortex",
+// the path the hook shows for $CORTEX_ROOT/home/cortex, is a directory that does not exist for those
+// calls ("LocationNotFoundError: Location not found: /home" in opencode 2). Such a program is given
+// the real path of its working directory instead, which exists for both. Bun's programs are known by
+// the versions of the symbols they export, "BUN_1.2" and the like, in the program's own dynamic
+// section (in memory, no file is read). The answer is found once per process.
+#include <link.h>
+static int bun_program_cb(struct dl_phdr_info *info, size_t size, void *data) {
+    (void)size;
+    int *found = (int *)data;
+    const ElfW(Dyn) *dyn = NULL;
+    for (int i = 0; i < info->dlpi_phnum; i++) {
+        // The type is the first field of an entry. It is not read by its name: <resolv.h> defines
+        // p_type as a name of its own (__p_type), which renames the field when <elf.h> comes later.
+        uint32_t type;
+        memcpy(&type, &info->dlpi_phdr[i], sizeof(type));
+        if (type == PT_DYNAMIC) {
+            dyn = (const ElfW(Dyn) *)(info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
+            break;
+        }
+    }
+    if (!dyn) return 1;
+    uintptr_t strtab = 0, verdef = 0;
+    size_t verdefnum = 0;
+    for (const ElfW(Dyn) *d = dyn; d->d_tag != DT_NULL; d++) {
+        if (d->d_tag == DT_STRTAB) strtab = d->d_un.d_ptr;
+        else if (d->d_tag == DT_VERDEF) verdef = d->d_un.d_ptr;
+        else if (d->d_tag == DT_VERDEFNUM) verdefnum = d->d_un.d_val;
+    }
+    if (!strtab || !verdef || verdefnum == 0 || verdefnum > 64) return 1;
+    // ld.so relocates these entries of the dynamic section in place, but not on every architecture
+    if (strtab < info->dlpi_addr) strtab += info->dlpi_addr;
+    if (verdef < info->dlpi_addr) verdef += info->dlpi_addr;
+    const char *vd = (const char *)verdef;
+    for (size_t i = 0; i < verdefnum; i++) {
+        const ElfW(Verdef) *v = (const ElfW(Verdef) *)vd;
+        if (v->vd_version != 1) break;
+        if (v->vd_cnt > 0) {
+            const ElfW(Verdaux) *a = (const ElfW(Verdaux) *)(vd + v->vd_aux);
+            const char *name = (const char *)strtab + a->vda_name;
+            if (name[0] == 'B' && name[1] == 'U' && name[2] == 'N' && name[3] == '_') {
+                *found = 1;
+                break;
+            }
+        }
+        if (v->vd_next == 0) break;
+        vd += v->vd_next;
+    }
+    return 1; // the first object is the program; the libraries do not matter
+}
+
+static int cortex_is_bun_program(void) {
+    static int cached = -1;
+    int c = __atomic_load_n(&cached, __ATOMIC_RELAXED);
+    if (c >= 0) return c;
+    int found = 0;
+    dl_iterate_phdr(bun_program_cb, &found);
+    __atomic_store_n(&cached, found, __ATOMIC_RELAXED);
+    return found;
+}
+
 // /proc/self/fd/N, /proc/thread-self/fd/N and /proc/PID/fd/N: the real path of an open file. A program
 // that finds a path this way (Bun and Zig programs do: their realpath() is an open and a readlink of
 // this) goes on with system calls of its own, which the hook does not see, so a path inside the rootfs
@@ -324,6 +387,8 @@ static int is_proc_fd_link(const char *path) {
         if (*p != '/') return 0;
         p++;
     }
+    // cwd, the working directory, in a program made with Bun (see cortex_is_bun_program())
+    if (strcmp(p, "cwd") == 0) return cortex_is_bun_program();
     // fd/N and nothing after it: a path beneath the link goes through it to somewhere else
     if (strncmp(p, "fd/", 3) != 0) return 0;
     p += 3;

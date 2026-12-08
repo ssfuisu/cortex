@@ -1271,6 +1271,38 @@ want="0:/usr/local/bin/argdump
 check "shebang script execution through relative symlink or backing path keeps Ubuntu-visible path (#81)" test "$out" = "$want"
 [ "$out" = "$want" ] || echo "$out" | sed 's/^/        /'
 
+# A program made with Bun (opencode, Kilo, Claude Code) opens directories with system calls of its own:
+# the working directory the hook gives it must be the real one, which exists for those calls ("Location
+# not found: /home" in opencode 2). Bun's programs are known by the versions of their exported symbols
+# ("BUN_1.2"); any other program keeps seeing the Ubuntu path, from getcwd() and /proc/self/cwd alike.
+cat > "$work/cwd_check.c" <<'EOC'
+#include <stdio.h>
+#include <unistd.h>
+void bun_marker(void) {}
+int main(void) {
+    char cwd[4096], link[4096];
+    ssize_t n = readlink("/proc/self/cwd", link, sizeof(link) - 1);
+    link[n > 0 ? n : 0] = '\0';
+    printf("%s %s\n", getcwd(cwd, sizeof(cwd)) ? cwd : "-", link);
+    return 0;
+}
+EOC
+printf 'BUN_1.2 { global: bun_marker; local: *; };\n' > "$work/bun.map"
+aarch64-linux-gnu-gcc -std=gnu11 -O2 -w -o "$work/cwd_plain" "$work/cwd_check.c" || { echo "cwd_plain did not build"; exit 1; }
+aarch64-linux-gnu-gcc -std=gnu11 -O2 -w -rdynamic -Wl,--version-script="$work/bun.map" -o "$work/cwd_bun" "$work/cwd_check.c" ||
+  { echo "cwd_bun did not build"; exit 1; }
+mkdir -p "$work/root/home/cortex/proj"
+cwd_of() {
+  (cd "$work/root/home/cortex/proj" && env -i CORTEX_ROOT="$work/root" HOME="$work" timeout 60 qemu-aarch64 "$cross/ld-linux-aarch64.so.1" \
+    --preload "$work/hook.so" --library-path "$cross" "$work/$1" 2>&1 | grep -v "cannot be preloaded")
+}
+out=$(cwd_of cwd_plain)
+check "a program sees its working directory in the rootfs as Ubuntu's path" test "$out" = "/home/cortex/proj /home/cortex/proj"
+out=$(cwd_of cwd_bun)
+want="$work/root/home/cortex/proj $work/root/home/cortex/proj"
+check "a program made with Bun gets the real path, from getcwd() and /proc/self/cwd" test "$out" = "$want"
+[ "$out" = "$want" ] || echo "$out" | sed 's/^/        /'
+
 echo
 echo "$passed passed, $failed failed"
 [ "$failed" = 0 ]
