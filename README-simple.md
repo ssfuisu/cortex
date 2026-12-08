@@ -32,6 +32,20 @@ same commands and programs as on a Linux computer.
 - Programs run at the full speed of your phone.
 - You do **not** need root. You do **not** need a computer.
 
+## How is it different from other Linux apps?
+
+Most apps that put Linux on a phone use a tool called **PRoot**. PRoot stands between every
+program and Android and checks each thing the program does. That works, but it makes programs
+slow.
+
+**Cortex does not use PRoot.** It also does not use a virtual machine or an emulator. Ubuntu's
+programs run directly on your phone's processor, like Android's own apps. A small library inside
+Cortex only fixes the few things that are different on Android, such as where files are kept.
+That is why programs start fast and run at almost the full speed of your phone.
+
+So Cortex is not a plain Ubuntu terminal: it is real Ubuntu 26.04, made to run on Android
+**without root, without PRoot and without a virtual machine**.
+
 ## Install
 
 1. Download **`Cortex-arm64-v8a-signed.apk`** from the
