@@ -99,13 +99,26 @@ static size_t cortex_copy_cstr(char *out, size_t outsz, const char *src) {
     return len;
 }
 
+// Whether s starts with the n characters of lit (a short literal), as strncmp(s, lit, n) == 0.
+// Inline: these checks run in every call that takes a path, mostly against paths that differ in
+// their first characters, where a call into libc's strncmp() cost more than the comparison. It
+// stops at the first difference, so a shorter s (its '\0' differs) is never read past.
+static inline __attribute__((always_inline)) int cortex_has_prefix(const char *s, const char *lit, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        if (s[i] != lit[i]) return 0;
+    }
+    return 1;
+}
+
 static inline int is_path_prefix(const char *path, const char *prefix, size_t prefix_len) {
-    if (strncmp(path, prefix, prefix_len) != 0) return 0;
+    if (!cortex_has_prefix(path, prefix, prefix_len)) return 0;
     return path[prefix_len] == '/' || path[prefix_len] == '\0';
 }
 
 static inline const char *get_rootfs_subpath(const char *target) {
     if (!target || g_cortex_root_len == 0) return NULL;
+    // The rootfs is an absolute path: a target that differs in its first two characters cannot be in it
+    if (g_cortex_root_len >= 2 && (target[0] != g_cortex_root[0] || target[1] != g_cortex_root[1])) return NULL;
     if (strncmp(target, g_cortex_root, g_cortex_root_len) == 0 &&
         (target[g_cortex_root_len] == '/' || target[g_cortex_root_len] == '\0')) {
         return target + g_cortex_root_len;
@@ -194,7 +207,7 @@ static const char *rewrite_path_in_root(const char *path, char *buffer, size_t b
     }
 
     // POSIX shared memory (/dev/shm) redirection to Cortex rootfs tmp/shm
-    if (strncmp(path, "/dev/shm", 8) == 0 && (path[8] == '/' || path[8] == '\0')) {
+    if (path[1] == 'd' && cortex_has_prefix(path, "/dev/shm", 8) && (path[8] == '/' || path[8] == '\0')) {
         if (g_cortex_root_len + 8 + strlen(path + 8) >= bufsize) return cortex_too_long_path();
         size_t n = cortex_append(buffer, bufsize, 0, g_cortex_root, g_cortex_root_len);
         n = cortex_append(buffer, bufsize, n, "/tmp/shm", 8);
@@ -208,9 +221,10 @@ static const char *rewrite_path_in_root(const char *path, char *buffer, size_t b
     }
 
     // Any other absolute path belongs to Cortex rootfs (/boot, /media, /snap, /etc, /usr, ...)
-    if (g_cortex_root_len + strlen(path) >= bufsize) return cortex_too_long_path();
+    size_t path_len = strlen(path);
+    if (g_cortex_root_len + path_len >= bufsize) return cortex_too_long_path();
     size_t n = cortex_append(buffer, bufsize, 0, g_cortex_root, g_cortex_root_len);
-    cortex_append(buffer, bufsize, n, path, strlen(path));
+    cortex_append(buffer, bufsize, n, path, path_len);
     return buffer;
 }
 
@@ -223,13 +237,13 @@ static int usrmerge_alt_path(const char *sub, char *alt, size_t altsz) {
     const char *dir;
     const char *rest;
     int pair;
-    if (strncmp(sub, "/usr/bin/", 9) == 0) {
+    if (cortex_has_prefix(sub, "/usr/bin/", 9)) {
         dir = "/bin/"; rest = sub + 9; pair = CORTEX_USRMERGE_BIN;
-    } else if (strncmp(sub, "/bin/", 5) == 0) {
+    } else if (cortex_has_prefix(sub, "/bin/", 5)) {
         dir = "/usr/bin/"; rest = sub + 5; pair = CORTEX_USRMERGE_BIN;
-    } else if (strncmp(sub, "/usr/sbin/", 10) == 0) {
+    } else if (cortex_has_prefix(sub, "/usr/sbin/", 10)) {
         dir = "/sbin/"; rest = sub + 10; pair = CORTEX_USRMERGE_SBIN;
-    } else if (strncmp(sub, "/sbin/", 6) == 0) {
+    } else if (cortex_has_prefix(sub, "/sbin/", 6)) {
         dir = "/usr/sbin/"; rest = sub + 6; pair = CORTEX_USRMERGE_SBIN;
     } else {
         return 0;
@@ -440,15 +454,45 @@ static int lib_dir_list_has(const char *list, const char *dir, size_t dir_len) {
 // caller's LD_LIBRARY_PATH is usually this very list, and ld.so spends time on every directory of
 // the list it is given, in every program that is started, and tries it again for each library that
 // is not found. Returns the new length.
-static size_t append_rootfs_lib_dirs_missing_from(char *out, size_t outsz, size_t used, int separate, const char *have) {
-    for (size_t i = 0; i < sizeof(k_rootfs_lib_dirs) / sizeof(k_rootfs_lib_dirs[0]); i++) {
-        size_t dir_len = strlen(k_rootfs_lib_dirs[i]);
-        if (have && have[0] != '\0') {
-            char full[PATH_MAX];
-            size_t n = cortex_append(full, sizeof(full), 0, g_cortex_root, g_cortex_root_len);
-            n = cortex_append(full, sizeof(full), n, k_rootfs_lib_dirs[i], dir_len);
-            if (lib_dir_list_has(have, full, n)) continue;
+#define CORTEX_N_ROOTFS_LIB_DIRS (sizeof(k_rootfs_lib_dirs) / sizeof(k_rootfs_lib_dirs[0]))
+_Static_assert(CORTEX_N_ROOTFS_LIB_DIRS <= 32, "rootfs_lib_dirs_in_list() keeps one bit per directory");
+
+// Which rootfs library directories the ':'-separated list names (bit i for k_rootfs_lib_dirs[i]),
+// read in one pass. It runs before every exec of a rootfs program, where the caller's
+// LD_LIBRARY_PATH is usually all of them: looking each one up in the whole list was 13 passes over
+// it, a directory string built for each, about a quarter of what the hook did for a posix_spawn().
+static unsigned rootfs_lib_dirs_in_list(const char *list) {
+    unsigned mask = 0;
+    if (!list) return 0;
+    const size_t rl = g_cortex_root_len;
+    for (const char *p = list; *p;) {
+        const char *end = strchr(p, ':');
+        size_t len = end ? (size_t)(end - p) : strlen(p);
+        if (len > rl && memcmp(p, g_cortex_root, rl) == 0 && p[rl] == '/') {
+            const char *rel = p + rl;
+            size_t rel_len = len - rl;
+            for (size_t i = 0; i < CORTEX_N_ROOTFS_LIB_DIRS; i++) {
+                const char *d = k_rootfs_lib_dirs[i];
+                // strncmp() stops at the end of d, so a shorter d is never read past
+                if (!(mask & (1u << i)) && strncmp(d, rel, rel_len) == 0 && d[rel_len] == '\0') {
+                    mask |= 1u << i;
+                    break;
+                }
+            }
         }
+        if (!end) break;
+        p = end + 1;
+    }
+    return mask;
+}
+
+static size_t append_rootfs_lib_dirs_missing_from(char *out, size_t outsz, size_t used, int separate, const char *have) {
+    // Read before anything is appended: `have` may be `out` itself, and the directories appended
+    // here are all different, so none of them could make a later one count as present.
+    const unsigned present = (have && have[0] != '\0') ? rootfs_lib_dirs_in_list(have) : 0;
+    for (size_t i = 0; i < CORTEX_N_ROOTFS_LIB_DIRS; i++) {
+        if (present & (1u << i)) continue;
+        size_t dir_len = strlen(k_rootfs_lib_dirs[i]);
         if (separate) used = cortex_append(out, outsz, used, ":", 1);
         separate = 1;
         used = cortex_append(out, outsz, used, g_cortex_root, g_cortex_root_len);
