@@ -131,6 +131,10 @@ object Environment {
             "TERMINFO=$terminfo",
             "TERMINFO_DIRS=$terminfoDirs",
             "GODEBUG=netdns=cgo",
+            // glibc's character set converters, for the architecture of the app (and so of the
+            // rootfs). The hook sets this same value in every program started without it
+            // (hook/setup.c), which was one setenv() and a new environment block at each start.
+            "GCONV_PATH=$root/usr/lib/${gconvTriplet()}/gconv",
             "BROWSER=/usr/local/bin/xdg-open"
         )
 
@@ -145,4 +149,8 @@ object Environment {
 
         return envList.toTypedArray()
     }
+
+    /** The multiarch directory name of the rootfs: the app's own architecture is the rootfs's. */
+    internal fun gconvTriplet(is64Bit: Boolean = android.os.Process.is64Bit()): String =
+        if (is64Bit) "aarch64-linux-gnu" else "arm-linux-gnueabihf"
 }
