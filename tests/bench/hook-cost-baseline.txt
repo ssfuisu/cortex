@@ -1,0 +1,14 @@
+# Instructions per call that libcortex-hook.so adds (tests/bench/hook-cost.sh --write).
+# Regenerate after a change that is meant to cost more, and say why in its commit.
+stat 542
+stat_miss 352
+stat_miss_usrbin 494
+lstat_alt_link 891
+access 709
+open 538
+openat_rel 395
+readlink 398
+readdir 163
+getcwd 168
+write_null 15
+spawn_true 21687

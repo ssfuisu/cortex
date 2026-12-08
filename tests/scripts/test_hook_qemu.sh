@@ -35,7 +35,7 @@ check() { # name, then a command that succeeds when the check does
 echo "== building"
 # Without -fno-delete-null-pointer-checks: the hook is meant to be right without that flag too
 [ -e "$here/app/src/main/cpp/gosys/gosys_blob.h" ] || "$here/scripts/build-gosys.sh" >/dev/null 2>&1
-aarch64-linux-gnu-gcc -std=gnu11 -shared -fPIC -O3 -w -Wl,-z,max-page-size=16384 -o "$work/hook.so" \
+aarch64-linux-gnu-gcc -std=gnu11 -shared -fPIC -O3 -w -Wl,-z,max-page-size=16384 -Wl,-Bsymbolic-functions -o "$work/hook.so" \
   "$here/app/src/main/cpp/cortex-hook.c" -ldl || { echo "the hook did not build"; exit 1; }
 mkdir -p "$work/root/tmp" "$work/root/etc" "$work/root/lib/aarch64-linux-gnu"
 # The C library inside the rootfs too, for the programs that start others (the hook maps absolute paths into it)
