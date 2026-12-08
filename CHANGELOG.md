@@ -4,6 +4,28 @@ What changed in each version of Cortex Terminal, newest first. The release workf
 of a GitHub release from the section of its version here. Older versions are described on the
 [GitHub releases](https://github.com/ssfuisu/cortex/releases) page.
 
+## 1.29.4.2 (2026-12-08)
+
+### Fixed
+
+- **opencode 2 did not start: "LocationNotFoundError: Location not found: /home".** Programs made
+  with Bun (opencode, Claude Code, Kilo, and `bun` itself) ask the C library for their working
+  directory, but open it with system calls of their own, which Cortex's library does not see. The
+  library answered with the Ubuntu path (`/home`), a directory that does not exist for those calls.
+  A program made with Bun now gets the real path of its working directory, from `getcwd()` and from
+  `/proc/self/cwd`; every other program sees the Ubuntu path as before. The same fix makes
+  **Claude Code** start ("Error: Can't access working directory") and removes Kilo's **"Code
+  Indexing Error: ENOENT"**.
+
+Checked once on this build, in the rootfs of the app on arm64: opencode 2.4.6, Claude Code 2.1.337,
+Kilo 7.8.40 and Antigravity CLI (`agy`) 1.5.26 each print their version and open their full-screen
+interface (signing in is the next step, which needs an account).
+
+### For developers
+
+- `tests/scripts/test_hook_qemu.sh` checks that a program exporting Bun's symbol versions gets the
+  real working directory and that another program keeps the Ubuntu one.
+
 ## 1.29.4.1 (2026-12-08)
 
 A release about speed: the same programs, with less work in Cortex's library around them. Measured

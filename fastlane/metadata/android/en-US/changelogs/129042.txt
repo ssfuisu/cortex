@@ -1,0 +1,4 @@
+- Fixed: opencode 2 failed with "Location not found: /home"
+- Fixed: Claude Code "Can't access working directory"
+- Fixed: Kilo "Code Indexing Error: ENOENT"
+- Programs made with Bun now get the real working directory

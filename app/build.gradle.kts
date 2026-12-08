@@ -19,8 +19,8 @@ android {
         // versionCode = MAJOR * 100000 + MINOR * 1000 + PATCH * 10 + FIX, so that a fix release
         // (1.29.4.1 = 129041) fits between two patch releases (1.29.4 was 12904, 1.29.5 is 129050).
         // Every code is larger than every one before the change, so updates install as before.
-        versionCode = 129041
-        versionName = "1.29.4.1"
+        versionCode = 129042
+        versionName = "1.29.4.2"
         // UbuntuOnDeviceTest (app/src/androidTest), on Firebase Test Lab
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
