@@ -108,7 +108,11 @@ class DesktopView(context: Context) : View(context), RfbClient.Listener {
 
     override fun onResize(width: Int, height: Int) {
         post {
-            bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
+                // Every pixel the client gives is opaque (RfbClient sets the alpha byte): drawn as an
+                // opaque bitmap, the screen is copied instead of blended with what is under it
+                setHasAlpha(false)
+            }
             synchronized(dirtyLock) { dirty.set(0, 0, width, height) }
             pointerX = pointerX.coerceIn(0f, width - 1f)
             pointerY = pointerY.coerceIn(0f, height - 1f)

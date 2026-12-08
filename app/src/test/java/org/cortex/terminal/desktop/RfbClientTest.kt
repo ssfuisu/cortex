@@ -147,6 +147,39 @@ class RfbClientTest {
     }
 
     @Test
+    fun rawPaddingIsIgnoredAndARectPastTheRightEdgeIsCut() {
+        val p = connect()
+        readSetup(p)
+        p.recorder.next()
+        startReader(p.client)
+        // Raw 3x2 at (2,0) on a 4-wide screen: the third column is past the edge; the padding byte
+        // (the fourth of each pixel) is set, and must not change the colour
+        p.toClient.writeByte(RfbClient.MSG_FRAMEBUFFER_UPDATE)
+        p.toClient.writeByte(0)
+        p.toClient.writeShort(1)
+        p.toClient.rect(2, 0, 3, 2, RfbClient.ENCODING_RAW)
+        p.toClient.write(byteArrayOf(
+            0x11, 0x22, 0x33, 0x7f, 0x44, 0x55, 0x66, 0x01, 0x77, 0x77, 0x77, 0x77,
+            0x01, 0x02, 0x03, 0xff.toByte(), 0x0a, 0x0b, 0x0c, 0x00, 0x55, 0x55, 0x55, 0x55
+        ))
+        p.toClient.flush()
+        assertEquals("update 2 0 3 2", p.recorder.next())
+        assertEquals("end", p.recorder.next())
+        readUpdateRequest(p, incremental = false)
+        synchronized(p.client.lock) {
+            val px = p.client.pixels
+            val w = p.client.width
+            assertEquals(4, w)
+            assertEquals(0xff332211.toInt(), px[2])
+            assertEquals(0xff665544.toInt(), px[3])
+            assertEquals(0xff030201.toInt(), px[w + 2])
+            assertEquals(0xff0c0b0a.toInt(), px[w + 3])
+            assertEquals(0, px[0])
+            assertEquals(0, px[w + 1])
+        }
+    }
+
+    @Test
     fun cursorShapeUsesItsMask() {
         val p = connect()
         readSetup(p)
