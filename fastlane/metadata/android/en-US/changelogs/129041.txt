@@ -1,0 +1,4 @@
+- Starting programs costs Cortex's library about a fifth less work
+- stat, open, access and other path calls: 25-35% less work
+- The desktop copies pixels in bulk and draws its screen opaque
+- New version code scheme (129041); updates install as before

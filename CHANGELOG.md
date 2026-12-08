@@ -4,6 +4,41 @@ What changed in each version of Cortex Terminal, newest first. The release workf
 of a GitHub release from the section of its version here. Older versions are described on the
 [GitHub releases](https://github.com/ssfuisu/cortex/releases) page.
 
+## 1.29.4.1 (2026-12-08)
+
+A release about speed: the same programs, with less work in Cortex's library around them. Measured
+in instructions of the library itself (`tests/bench/hook-cost.sh`), so on a phone the gain is
+smaller than these numbers, as most of a call's time is spent in the kernel.
+
+### Faster
+
+- **Starting a program** costs the library about 22% less work. The library directories a started
+  program gets are now worked out in one pass over `LD_LIBRARY_PATH` instead of one pass per
+  directory, and the environment block is freed in one pass instead of comparing every variable
+  with every other. Sessions now also set `GCONV_PATH` themselves, so a program no longer changes
+  its environment as it starts.
+- **Calls that take a path** (`stat`, `open`, `access`, `readlink`, `opendir`...) cost the library
+  25-35% less work: the short prefixes it checks on every path (`/proc`, `/dev/shm`, `/home`, the
+  `/bin` and `/usr/bin` retry) are compared in place instead of through the C library, a path that
+  cannot be in the rootfs is not compared with it in full, and `..` is only looked for in paths
+  under `/home`.
+- **The desktop** copies each row of pixels it receives in one piece, and its screen is drawn as an
+  opaque image, which Android copies instead of blending.
+
+### Changed
+
+- **Version numbers**: the Android version code is now MAJOR·100000 + MINOR·1000 + PATCH·10 + FIX
+  (this release is 129041), so that a fix release fits between two versions. Updates install
+  as before.
+
+### For developers
+
+- `tests/bench/hook-cost.sh` counts what the library adds to each call with valgrind on a computer,
+  no phone needed, and pull requests fail when a call costs more than 10% over
+  `tests/bench/hook-cost-baseline.txt`.
+- The library is linked with `-Bsymbolic-functions`: its calls to its own functions go straight to
+  them, never to a function of the same name in the program.
+
 ## 1.29.4 (2026-12-06)
 
 ### Fixed
