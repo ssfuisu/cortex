@@ -8,6 +8,9 @@ import java.io.DataOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.IntBuffer
 import java.util.zip.Deflater
 import java.util.zip.Inflater
 
@@ -79,6 +82,8 @@ class RfbClient(input: InputStream, output: OutputStream, private val listener: 
     private var fullUpdateNext = false
     private var awaitingPixels = false
     private var rowBuffer = ByteArray(0)
+    /** [rowBuffer] read as little-endian ints: a pixel as the server sends it is 0x??RRGGBB. */
+    private var rowInts: IntBuffer = IntBuffer.allocate(0)
 
     /** Version, security ("None"), the server's description, then our pixel format and encodings. */
     fun handshake() {
@@ -251,23 +256,25 @@ class RfbClient(input: InputStream, output: OutputStream, private val listener: 
 
     private fun readRaw(x: Int, y: Int, w: Int, h: Int) {
         val rowBytes = w * 4
-        if (rowBuffer.size < rowBytes) rowBuffer = ByteArray(rowBytes)
+        if (rowBuffer.size < rowBytes) {
+            rowBuffer = ByteArray(rowBytes)
+            rowInts = ByteBuffer.wrap(rowBuffer).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer()
+        }
         val row = rowBuffer
+        val ints = rowInts
         for (r in 0 until h) {
             ins.readFully(row, 0, rowBytes)
             synchronized(lock) {
                 val py = y + r
-                if (py < height) {
-                    val cols = minOf(w, width - x)
-                    var at = py * width + x
-                    var b = 0
-                    for (c in 0 until cols) {
-                        pixels[at++] = OPAQUE or
-                            (row[b].toInt() and 0xff) or
-                            ((row[b + 1].toInt() and 0xff) shl 8) or
-                            ((row[b + 2].toInt() and 0xff) shl 16)
-                        b += 4
-                    }
+                val cols = minOf(w, width - x)
+                if (py < height && cols > 0) {
+                    // One bulk copy of the row (a memcpy on a little-endian phone), then the alpha
+                    // byte, which the server leaves as padding, set: the same ints as assembling each
+                    // pixel from its bytes, with a quarter of the work per pixel
+                    val at = py * width + x
+                    ints.position(0)
+                    ints.get(pixels, at, cols)
+                    for (i in at until at + cols) pixels[i] = pixels[i] or OPAQUE
                 }
             }
         }

@@ -408,7 +408,7 @@ off64_t lseek64(int fd, off64_t offset, int whence) {
 // The process a /proc path is of ("/proc/123", "/proc/self/status", "/proc/thread-self/..."), with
 // the rest of the path after it in *rest; 0 for another path
 static pid_t proc_path_pid(const char *path, const char **rest) {
-    if (!path || strncmp(path, "/proc/", 6) != 0) return 0;
+    if (!path || !cortex_has_prefix(path, "/proc/", 6)) return 0;
     const char *p = path + 6;
     pid_t pid = 0;
     if (strncmp(p, "self", 4) == 0 && (p[4] == '/' || p[4] == '\0')) {

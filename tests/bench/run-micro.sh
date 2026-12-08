@@ -7,7 +7,7 @@
 # installed hook with no hook at all; give NAME=path pairs to compare other builds of the hook, for
 # example one built from an older commit:
 #
-#   gcc -std=gnu11 -shared -fPIC -O3 -o /tmp/hook-old.so old/cortex-hook.c -ldl
+#   gcc -std=gnu11 -shared -fPIC -O3 -Wl,-Bsymbolic-functions -o /tmp/hook-old.so old/cortex-hook.c -ldl
 #   tests/bench/run-micro.sh old=/tmp/hook-old.so new=$CORTEX_ROOT/usr/lib/libcortex-hook.so
 #
 # Every test runs REPS times per configuration (default 7), interleaved so that drift in the phone's

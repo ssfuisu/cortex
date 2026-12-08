@@ -135,8 +135,8 @@ jobs:
           mkdir -p hook-libs
           # The code that is added to static Go programs (gosys/gosys.c), which the 64-bit hook carries
           scripts/build-gosys.sh
-          aarch64-linux-gnu-gcc -std=gnu11 -shared -fPIC -O3 -fno-delete-null-pointer-checks -Wall -Wno-nonnull-compare -Wl,-z,max-page-size=16384 -o hook-libs/libcortex-hook-arm64.so app/src/main/cpp/cortex-hook.c -ldl
-          arm-linux-gnueabihf-gcc -std=gnu11 -shared -fPIC -O3 -fno-delete-null-pointer-checks -Wall -Wno-nonnull-compare -Wl,-z,max-page-size=16384 -o hook-libs/libcortex-hook-arm.so app/src/main/cpp/cortex-hook.c -ldl
+          aarch64-linux-gnu-gcc -std=gnu11 -shared -fPIC -O3 -fno-delete-null-pointer-checks -Wall -Wno-nonnull-compare -Wl,-z,max-page-size=16384 -Wl,-Bsymbolic-functions -o hook-libs/libcortex-hook-arm64.so app/src/main/cpp/cortex-hook.c -ldl
+          arm-linux-gnueabihf-gcc -std=gnu11 -shared -fPIC -O3 -fno-delete-null-pointer-checks -Wall -Wno-nonnull-compare -Wl,-z,max-page-size=16384 -Wl,-Bsymbolic-functions -o hook-libs/libcortex-hook-arm.so app/src/main/cpp/cortex-hook.c -ldl
 
           echo "Verifying 16 KB page alignment of LOAD segments in libcortex-hook-arm64.so..."
           python3 - << 'EOF'
@@ -360,6 +360,16 @@ jobs:
           scripts/ci-apt-install.sh qemu-user gcc-aarch64-linux-gnu libc6-dev-arm64-cross binutils-aarch64-linux-gnu
           bash tests/scripts/test_go_programs.sh
           CORTEX_REQUIRE_QEMU_TESTS=1 bash tests/scripts/test_hook_qemu.sh
+
+      # The hook's own work per call (stat, open, starting a program...), counted in instructions with
+      # valgrind on this runner, against tests/bench/hook-cost-baseline.txt: a change that makes a call
+      # more than 10% more expensive fails here. The table is also in the run's summary.
+      - name: Check the hook's cost per call
+        if: github.event_name == 'pull_request'
+        run: |
+          scripts/ci-apt-install.sh valgrind
+          set -o pipefail
+          bash tests/bench/hook-cost.sh --check tests/bench/hook-cost-baseline.txt | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Run Native & Shell Script Tests and Verify PR Debug Build
         if: github.event_name == 'pull_request'

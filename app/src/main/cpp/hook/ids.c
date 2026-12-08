@@ -560,7 +560,7 @@ static int is_in_cortex_home(const char *path) {
     size_t rlen = rootfs_prefix_len(path); // /proc/self/cwd may give the other spelling
     if (rlen == 0) return 0;
     const char *sub = path + rlen;
-    return strncmp(sub, "/home", 5) == 0 && (sub[5] == '/' || sub[5] == '\0');
+    return cortex_has_prefix(sub, "/home", 5) && (sub[5] == '/' || sub[5] == '\0');
 }
 
 static void home_fd_set(int fd, int in_home) {
@@ -608,8 +608,8 @@ static void cwd_update_fchdir(int fd) {
 static int path_is_home_at(int dirfd, const char *path) {
     if (g_cortex_root_len == 0) return 0;
     if (path && path[0] == '/') {
-        if (!strstr(path, "..")) return is_in_cortex_home(path);
-        return 0;
+        // The cheap test first: most paths are not in /home, and need no search for ".."
+        return is_in_cortex_home(path) && !strstr(path, "..");
     }
     if (path && strstr(path, "..")) return 0;
     return dirfd == AT_FDCWD ? cwd_is_home() : home_fd_is(dirfd);
