@@ -3,25 +3,22 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cortex Terminal: Ubuntu 26.04 on Android without root or PRoot</title>
-<meta name="description" content="Free open-source Android terminal that runs Ubuntu 26.04's own programs (glibc 2.43, apt) through an LD_PRELOAD library, like fakechroot rewritten for Android. No root, no ptrace, no VM.">
+<title>Cortex Terminal: real Ubuntu on your Android phone, no root needed</title>
+<meta name="description" content="Cortex is a free Android terminal app that puts Ubuntu 26.04 on your phone. Install programs with apt, no root, no PRoot, no virtual machine.">
 <link rel="canonical" href="https://ssfuisu.github.io/cortex/">
 <meta name="theme-color" content="#ffffff">
-<!-- Google Search Console: paste the verification tag here, e.g.
-<meta name="google-site-verification" content="XXXXXXXX">
--->
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Cortex Terminal">
-<meta property="og:title" content="Cortex Terminal: Ubuntu 26.04 on Android without root or PRoot">
-<meta property="og:description" content="Ubuntu 26.04 LTS (glibc 2.43, apt) on Android through an LD_PRELOAD library. No root, no ptrace, no VM.">
+<meta property="og:title" content="Cortex Terminal: real Ubuntu on your Android phone">
+<meta property="og:description" content="Ubuntu 26.04 on your phone. Install programs with apt. No root, no PRoot, no virtual machine.">
 <meta property="og:url" content="https://ssfuisu.github.io/cortex/">
 <meta property="og:image" content="https://ssfuisu.github.io/cortex/social-preview.png">
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
-<meta property="og:image:alt" content="Cortex Terminal: Ubuntu 26.04 on Android. No root, no ptrace, no VM.">
+<meta property="og:image:alt" content="Cortex Terminal: Ubuntu 26.04 on Android. No root, no PRoot, no VM.">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Cortex Terminal: Ubuntu 26.04 on Android">
-<meta name="twitter:description" content="Ubuntu 26.04 LTS with glibc and apt on Android, through an LD_PRELOAD library. No root, no ptrace, no VM.">
+<meta name="twitter:title" content="Cortex Terminal: real Ubuntu on your Android phone">
+<meta name="twitter:description" content="Ubuntu 26.04 on your phone. Install programs with apt. No root, no PRoot, no virtual machine.">
 <meta name="twitter:image" content="https://ssfuisu.github.io/cortex/social-preview.png">
 <link rel="icon" type="image/png" href="icon.png">
 <link rel="apple-touch-icon" href="icon.png">
@@ -44,20 +41,6 @@
   "codeRepository": "https://github.com/ssfuisu/cortex",
   "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
   "inLanguage": ["en", "ar", "az", "bn", "bg", "ca", "zh", "hr", "cs", "da", "nl", "fil", "fi", "fr", "de", "el", "gu", "he", "hi", "hu", "id", "it", "ja", "kn", "kk", "ko", "ms", "ml", "mr", "ne", "nb", "fa", "pl", "pt", "pa", "ro", "ru", "sr", "sk", "es", "sw", "sv", "ta", "te", "th", "tr", "uk", "ur", "vi"]
-}
-</script>
-<script type="application/ld+json">
-{
-  "@context": "https://schema.org",
-  "@type": "FAQPage",
-  "mainEntity": [
-    { "@type": "Question", "name": "Does Cortex need root?", "acceptedAnswer": { "@type": "Answer", "text": "No. Cortex runs on unrooted Android devices. On a rooted phone, an optional root mode runs sessions as real root." } },
-    { "@type": "Question", "name": "Is Cortex just PRoot or fakechroot?", "acceptedAnswer": { "@type": "Answer", "text": "Not PRoot: nothing traces the programs. Close to fakechroot: in normal mode an LD_PRELOAD library, the same technique as fakechroot and fakeroot, maps paths such as /usr and /etc into the app's private storage and covers for what Android forbids an app. The system calls go straight to Android's kernel. The optional root mode on rooted phones uses a real chroot, without the library." } },
-    { "@type": "Question", "name": "Which Android versions and CPUs does Cortex support?", "acceptedAnswer": { "@type": "Answer", "text": "Android 7.0 and newer, with separate APKs for 64-bit (arm64-v8a) and 32-bit (armeabi-v7a) ARM devices." } },
-    { "@type": "Question", "name": "How do I install software in Cortex?", "acceptedAnswer": { "@type": "Answer", "text": "Use apt like on any Ubuntu system, for example: apt install git python3 build-essential." } },
-    { "@type": "Question", "name": "A tool refuses to run as root. What now?", "acceptedAnswer": { "@type": "Answer", "text": "Run cortex-api no-fakeroot: a shell where programs see an ordinary user instead of root, until you exit. sudo still works in it." } },
-    { "@type": "Question", "name": "Is there a desktop or GUI in Cortex?", "acceptedAnswer": { "@type": "Answer", "text": "Yes, as an add-on. The menu's Desktop button installs XFCE and Firefox and shows it inside the app. It is X11 drawn by the CPU, with no GPU and no Wayland." } }
-  ]
 }
 </script>
 <style>
@@ -306,6 +289,16 @@ footer a{color:var(--muted);text-decoration:none}
 footer a:hover{color:var(--ink)}
 
 @media (prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+
+/* simple page */
+.plain{max-width:760px}
+.plain p{color:var(--ink-2);font-size:18px;margin:0 0 16px}
+.plain ul{color:var(--ink-2);font-size:17px;margin:0 0 16px;padding-left:22px}
+.plain li{margin:6px 0}
+.callout{border:1px solid var(--accent);box-shadow:0 0 0 3px var(--accent-bg);border-radius:var(--radius);padding:20px 22px;margin:24px 0 0;background:#fffaf6}
+.callout p{margin:0;font-size:17px}
+.more{display:inline-flex;align-items:center;gap:8px;margin-top:22px;font-weight:500;text-decoration:none;border-bottom:1px solid var(--line-2)}
+.more:hover{border-bottom-color:var(--ink)}
 </style>
 </head>
 <body>
@@ -315,11 +308,11 @@ footer a:hover{color:var(--ink)}
   <div class="wrap">
     <a class="brand" href="#top"><img src="icon.png" width="26" height="26" alt="">Cortex Terminal</a>
     <ul>
-      <li><a href="#how">How it works</a></li>
-      <li><a href="#honest">Real vs emulated</a></li>
-      <li><a href="#speed">Speed</a></li>
-      <li><a href="compat.html">Packages</a></li>
-      <li><a href="#faq">FAQ</a></li>
+      <li><a href="#what">What is it?</a></li>
+      <li><a href="#proot">No PRoot</a></li>
+      <li><a href="#install">Install</a></li>
+      <li><a href="#help">Help</a></li>
+      <li><a href="technical.html">Technical details</a></li>
     </ul>
     <div class="right">
       <a class="gh" href="https://github.com/ssfuisu/cortex">GitHub <b id="stars"></b></a>
@@ -333,24 +326,23 @@ footer a:hover{color:var(--ink)}
     <div class="hero-grid">
       <div>
         <a class="eyebrow" id="release-pill" href="https://github.com/ssfuisu/cortex/blob/main/CHANGELOG.md"><span class="dot"></span><span id="release-text">Latest release on GitHub</span></a>
-        <h1>Ubuntu on your phone. <span class="soft">Its own packages, on the phone's own CPU.</span></h1>
-        <p class="lead">Cortex runs Ubuntu 26.04's arm64 programs, installed with <code>apt</code>, as ordinary processes of an Android app. A small <code>LD_PRELOAD</code> library maps the paths and covers for what Android forbids. No root, no <code>ptrace</code>, no virtual machine.</p>
+        <h1>Real Ubuntu on your Android phone. <span class="soft">No root needed.</span></h1>
+        <p class="lead">Cortex is a terminal app for Android. It puts Ubuntu 26.04 on your phone, so you can use the same commands and programs as on a Linux computer.</p>
         <div class="cta">
           <a class="btn dark" href="https://github.com/ssfuisu/cortex/releases/latest">Download the APK <span class="v" id="btn-version"></span></a>
-          <a class="btn light" href="#how">How it works</a>
+          <a class="btn light" href="#install">How to install</a>
         </div>
-        <div class="fine"><span>Android 7.0+</span><span>arm64 and 32-bit ARM</span><span>Apache 2.0</span><span>No ads, no trackers</span></div>
+        <div class="fine"><span>Android 7.0+</span><span>Free and open source</span><span>No ads, no trackers</span></div>
       </div>
       <div class="device">
-        <div class="frame"><img src="screenshots/cortex-neofetch.jpg" width="1080" height="2400" alt="Cortex Terminal on a phone running Ubuntu LTS"></div>
-        <div class="note"><b>~ $ neofetch</b>Ubuntu LTS, straight from Ubuntu's archive. Not rebuilt for Android.</div>
+        <div class="frame"><img src="screenshots/cortex-neofetch.jpg" width="1080" height="2400" alt="Cortex Terminal on a phone running Ubuntu"></div>
       </div>
     </div>
 
     <div class="facts">
-      <div class="fact"><div class="n">+39<small>ns</small></div><div class="t">what the library adds to a <code>stat()</code>, measured on a phone</div></div>
-      <div class="fact"><div class="n">0</div><div class="t">tracer stops: system calls go straight to the kernel</div></div>
-      <div class="fact"><div class="n" id="fact-pkgs">31<small>/34</small></div><div class="t">common packages that pass the <a href="compat.html">nightly test</a></div></div>
+      <div class="fact"><div class="n">26.04</div><div class="t">the real Ubuntu, with <code>apt</code></div></div>
+      <div class="fact"><div class="n">0</div><div class="t">root, PRoot or virtual machines needed</div></div>
+      <div class="fact"><div class="n">Direct</div><div class="t">programs run on your phone's processor, nothing in between</div></div>
       <div class="fact"><div class="n">50</div><div class="t">languages in the app</div></div>
     </div>
   </div>
@@ -358,181 +350,27 @@ footer a:hover{color:var(--ink)}
 
 <main id="main" class="wrap">
 
-  <section id="how">
-    <p class="kicker">How it works</p>
-    <h2>One thin library inside each program. Nothing in between.</h2>
-    <p class="intro">It is the same family as fakechroot and fakeroot, written for what Android does differently. That is the honest name for it, and it is why it is fast.</p>
-    <div class="how">
-      <div class="path" role="img" aria-label="A program calls glibc. Calls that take a path go through libcortex-hook.so, which maps /usr to the app's storage, then to Android's kernel. Everything else goes straight to the kernel.">
-        <div class="layer"><div class="tag">Program</div><div class="name">bash, gcc, python3, apt</div><div class="sub">Ubuntu's own arm64 binaries, unchanged</div></div>
-        <div class="arrow">calls into</div>
-        <div class="layer"><div class="tag">C library</div><div class="name">glibc 2.43</div><div class="sub">Ubuntu's build, three system call sites patched</div></div>
-        <div class="split">
-          <div class="arrow">open, stat, exec, connect</div>
-          <div class="arrow">read, write, mmap, fork</div>
-        </div>
-        <div class="split">
-          <div class="layer hook"><div class="tag">LD_PRELOAD</div><div class="name">libcortex-hook.so</div><div class="mapping"><span class="from">/usr/lib/x</span> → /data/…/cortex/usr/lib/x</div></div>
-          <div class="layer"><div class="tag">Direct</div><div class="name">No detour</div><div class="sub">Most calls never touch the library</div></div>
-        </div>
-        <div class="arrow">the same call, path mapped</div>
-        <div class="layer kernel"><div class="tag">Kernel</div><div class="name">Android's Linux kernel</div><div class="sub">on the phone's CPU, at full speed</div></div>
-      </div>
-      <ol class="points">
-        <li><h3>A function wrapper, not a trap</h3><p><code>libcortex-hook.so</code> defines <code>open</code>, <code>stat</code>, <code>execve</code> and about 200 other libc functions. A call goes through it like through any shared library. There is no <code>ptrace</code> and no second process.</p></li>
-        <li><h3>Every program starts through Ubuntu's loader</h3><p>Android has no <code>/lib/ld-linux-aarch64.so.1</code>, so <code>execve</code> starts Ubuntu's <code>ld.so</code> from the app's storage, with the library preloaded.</p></li>
-        <li><h3>Android's limits, one by one</h3><p>The seccomp filter, hard links, System V shared memory, memfd locks, other users, ports below 1024: each has its own code in the library.</p></li>
-        <li><h3>Static programs are patched, not traced</h3><p>A program that makes its own system calls never passes through libc. Static C programs get their forbidden calls patched once, Go 1.19+ programs get a small piece of path-mapping code.</p></li>
-      </ol>
-    </div>
-
-    <div style="margin-top:56px">
-      <div class="table-scroll">
-        <table class="compare">
-          <thead><tr><th></th><th class="us">Cortex</th><th>fakechroot + fakeroot</th><th>PRoot (proot-distro)</th><th>Linux Terminal (VM)</th></tr></thead>
-          <tbody>
-            <tr><th>Technique</th><td class="us"><code>LD_PRELOAD</code> library</td><td><code>LD_PRELOAD</code> library</td><td><code>ptrace</code> tracer</td><td>Virtual machine</td></tr>
-            <tr><th>System calls</th><td class="us"><span class="yes">Straight to the kernel</span></td><td>Straight to the kernel</td><td><span class="no">Stopped by the tracer</span> when they take a path</td><td>To a guest kernel</td></tr>
-            <tr><th>Static programs</th><td class="us">Patched before their first start</td><td><span class="no">Not covered</span></td><td>Covered</td><td>Covered</td></tr>
-            <tr><th>Android's seccomp, hard links, SysV shm</th><td class="us"><span class="yes">Handled</span></td><td><span class="no">Not handled</span></td><td>Partly</td><td>Not an issue</td></tr>
-            <tr><th>Root needed</th><td class="us">No</td><td>No</td><td>No</td><td>No, supported phones only</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <p class="tblnote">Cortex contains no fakechroot or PRoot code. Don't take the speed for granted: <a href="https://github.com/ssfuisu/cortex/blob/main/tests/bench/compare.sh">compare.sh</a> runs the same tests in Cortex and in proot-distro on your phone.</p>
+  <section id="what">
+    <p class="kicker">What is Cortex?</p>
+    <h2>A Linux computer in your pocket.</h2>
+    <div class="plain">
+      <ul>
+        <li>You install programs with <code>apt</code>, just like on Ubuntu.</li>
+        <li>Programs run at the full speed of your phone.</li>
+        <li>You do <b>not</b> need root. You do <b>not</b> need a computer.</li>
+      </ul>
     </div>
   </section>
 
-  <section id="honest">
-    <p class="kicker">Real vs emulated</p>
-    <h2>What is real, and what the library pretends.</h2>
-    <p class="intro">"Native" here means the binaries are Ubuntu's, they run on the phone's CPU, and the kernel executes their system calls. It does not mean Android turned into Ubuntu.</p>
-    <div class="table-scroll">
-      <table class="status">
-        <tbody>
-          <tr><td>CPU</td><td>Programs run on it directly, no translation</td><td><span class="pill real">Real</span></td></tr>
-          <tr><td>Kernel</td><td>Android's Linux kernel: processes, threads, signals, pipes, sockets, <code>mmap</code>, <code>futex</code></td><td><span class="pill real">Real</span></td></tr>
-          <tr><td>Programs and packages</td><td>The binaries from Ubuntu's archive, installed by <code>apt</code> and <code>dpkg</code> with Ubuntu's signatures</td><td><span class="pill real">Real</span></td></tr>
-          <tr><td>Network</td><td>Sockets and DNS, IPv4 and IPv6</td><td><span class="pill real">Real</span></td></tr>
-          <tr><td>glibc</td><td>Ubuntu's 2.43 build with three system call sites patched for Android's filter</td><td><span class="pill adapted">Adapted</span></td></tr>
-          <tr><td>Static programs</td><td>Patched once in their file before their first start</td><td><span class="pill adapted">Adapted</span></td></tr>
-          <tr><td>Paths</td><td><code>/</code> is the app's private directory, mapped in the libc calls</td><td><span class="pill emulated">Emulated</span></td></tr>
-          <tr><td>Root and other users</td><td>Programs see root, and <code>su</code>, <code>runuser</code> and servers that drop privileges become that user. The kernel sees one user, the app's</td><td><span class="pill emulated">Emulated</span></td></tr>
-          <tr><td>Forbidden calls</td><td><code>setuid</code> and the other calls Android's seccomp filter refuses are answered by a signal handler</td><td><span class="pill emulated">Emulated</span></td></tr>
-          <tr><td>Hard links, SysV shm</td><td>Copies with a real link count, shared memory in files of Cortex's own</td><td><span class="pill emulated">Emulated</span></td></tr>
-        </tbody>
-      </table>
+  <section id="proot">
+    <p class="kicker">How is it different from other Linux apps?</p>
+    <h2>No PRoot. No virtual machine.</h2>
+    <div class="plain">
+      <p>Most apps that put Linux on a phone use a tool called <b>PRoot</b>. PRoot stands between every program and Android and checks each thing the program does. That works, but it makes programs slow.</p>
+      <p><b>Cortex does not use PRoot.</b> It also does not use a virtual machine or an emulator. Ubuntu's programs run directly on your phone's processor, like Android's own apps. A small library inside Cortex only fixes the few things that are different on Android, such as where files are kept. That is why programs start fast and run at almost the full speed of your phone.</p>
+      <div class="callout"><p>So Cortex is not a plain Ubuntu terminal: it is real Ubuntu 26.04, made to run on Android <b>without root, without PRoot and without a virtual machine</b>.</p></div>
+      <a class="more" href="technical.html">How it works, in technical detail →</a>
     </div>
-    <div class="cannot">
-      <div>
-        <h3>Works without root</h3>
-        <ul>
-          <li>apt, compilers, Python, Node.js, Go, Rust, Java</li>
-          <li>PostgreSQL, MariaDB, Redis, nginx, sshd</li>
-          <li>su, sudo, runuser and other users</li>
-          <li>Servers on ports below 1024, moved 8000 up (80 is 8080)</li>
-          <li>An X11 desktop with sound</li>
-        </ul>
-      </div>
-      <div>
-        <h3>Unsupported in Android sandbox</h3>
-        <ul>
-          <li>systemd as the init system</li>
-          <li><code>mount</code>, kernel modules, containers</li>
-          <li>Reading the kernel's network tables (<code>ss</code>, <code>netstat</code>)</li>
-          <li>The GPU</li>
-        </ul>
-      </div>
-    </div>
-  </section>
-
-  <section id="speed">
-    <p class="kicker">Speed</p>
-    <div class="perf">
-      <div>
-        <h2>The library costs nanoseconds, only where a path is involved.</h2>
-        <p class="intro" style="margin-bottom:0">Code that doesn't call the kernel runs exactly as fast as it would anywhere. Measured on one 8-core phone (Linux 4.14, one big core, median of 9 runs). Run the same on yours:</p>
-        <div class="code">
-          <div class="bar-top"><span>bash</span><button type="button" class="copy" data-copy="curl -fsSL https://raw.githubusercontent.com/ssfuisu/cortex/main/tests/bench/compare.sh | bash">Copy</button></div>
-          <pre><span class="p">$ </span>curl -fsSL https://raw.githubusercontent.com/ssfuisu/cortex/main/tests/bench/compare.sh | bash</pre>
-        </div>
-      </div>
-      <div class="bars" aria-label="Time the library adds per call">
-        <div class="bar"><div class="l"><code>stat()</code> of a file</div><div class="v">+39 ns <small>+3%</small></div><div class="track"><i style="width:9%"></i></div></div>
-        <div class="bar"><div class="l"><code>open</code> + <code>read</code> + <code>close</code></div><div class="v">+226 ns <small>+8%</small></div><div class="track"><i style="width:53%"></i></div></div>
-        <div class="bar"><div class="l"><code>opendir</code> + <code>readdir</code> + <code>closedir</code></div><div class="v">+426 ns <small>+7%</small></div><div class="track"><i style="width:100%"></i></div></div>
-        <div class="bar"><div class="l"><code>write</code>, <code>dup</code>, <code>getcwd</code></div><div class="v">≤ +21 ns</div><div class="track"><i style="width:5%"></i></div></div>
-        <div class="bar zero"><div class="l">Code without system calls</div><div class="v">0</div><div class="track"><i style="width:1%"></i></div></div>
-        <div class="bar"><div class="l">Starting a program <small style="color:var(--muted)">(Ubuntu's ld.so alone: 491 µs)</small></div><div class="v">769 µs</div><div class="track"><i style="width:100%;background:var(--line-2)"></i></div></div>
-      </div>
-    </div>
-  </section>
-
-  <section id="features">
-    <p class="kicker">What you get</p>
-    <h2>A real Ubuntu, and a terminal built for a phone.</h2>
-    <p class="intro">Everything below is in the app today.</p>
-    <div class="feature-cols">
-      <div>
-        <h3>Ubuntu</h3>
-        <ul>
-          <li><b>apt, the real one</b>Ubuntu's archive and signatures, the fastest mirror picked once.</li>
-          <li><b>Everything you build with</b>build-essential, Python, Node.js, Go, Rust, Java, static linking.</li>
-          <li><b>Users and servers</b>su and runuser work, PostgreSQL runs its own cluster.</li>
-          <li><b>Backups</b><code>cortex-backup</code> saves your home and the package list.</li>
-        </ul>
-      </div>
-      <div>
-        <h3>Terminal</h3>
-        <ul>
-          <li><b>Sessions that come back</b>Tabs you can name, restored after Android ends the app.</li>
-          <li><b>Keys your way</b>Extra keys in <code>~/.cortex/keys</code>, pinch to zoom, hardware keyboards.</li>
-          <li><b>Modern protocol support</b>True color, OSC 52 clipboard, OSC 133, bracketed paste.</li>
-          <li><b>14 color schemes</b>And CJK and emoji widths done right.</li>
-        </ul>
-      </div>
-      <div>
-        <h3>Android</h3>
-        <ul>
-          <li><b>cortex-api</b>Notifications, clipboard, sharing, battery, vibration, speech.</li>
-          <li><b>Your files</b><code>/sdcard</code> in the shell, your home in Android's Files app.</li>
-          <li><b>Local servers</b>A notification opens <code>npm run dev</code> in the browser.</li>
-          <li><b>no-fakeroot</b>A shell as an ordinary user, for tools that refuse root.</li>
-        </ul>
-      </div>
-      <div>
-        <h3>Desktop and remote</h3>
-        <ul>
-          <li><b>X11 desktop</b>XFCE and Firefox, inside the app, with sound.</li>
-          <li><b>su &amp; sudo</b>Passwordless <code>sudo</code> for <code>cortex@localhost</code>; <code>tsu</code> invokes Android phone root separately.</li>
-          <li><b>50 languages</b>The app follows your system language.</li>
-        </ul>
-      </div>
-    </div>
-
-    <div style="margin-top:56px" class="shots" tabindex="0" aria-label="Screenshots, scroll sideways">
-      <figure><div class="shot"><img src="screenshots/cortex-keyboard.jpg" width="1080" height="2400" loading="lazy" alt="Cortex Terminal with session tabs and two rows of extra keys: ESC, TAB, CTRL, ALT and arrows"></div><figcaption><b>Tabs and extra keys</b>Two rows you can redefine</figcaption></figure>
-      <figure><div class="shot"><img src="screenshots/cortex-api.jpg" width="1080" height="2400" loading="lazy" alt="cortex-api printing the battery state as JSON, the Android clipboard and sending a notification"></div><figcaption><b>cortex-api</b>The phone, from the shell</figcaption></figure>
-      <figure><div class="shot"><img src="screenshots/cortex-sessions.jpg" width="1080" height="2400" loading="lazy" alt="The drawer of Cortex Terminal with one card per session"></div><figcaption><b>Sessions</b>Each in its own directory</figcaption></figure>
-      <figure><div class="shot"><img src="screenshots/cortex-themes.jpg" width="1080" height="2400" loading="lazy" alt="The color scheme picker with a preview of every scheme"></div><figcaption><b>Color schemes</b>Fourteen, the whole app follows</figcaption></figure>
-      <figure class="wide"><div class="shot"><img src="screenshots/cortex-notification.jpg" width="1080" height="960" loading="lazy" alt="An Android notification sent from the terminal with notify-send"></div><figcaption><b>Notifications</b>notify-send and long commands</figcaption></figure>
-    </div>
-  </section>
-
-  <section id="packages">
-    <p class="kicker">Tested every night</p>
-    <div class="pkg-head">
-      <div>
-        <h2 style="margin-bottom:10px">Common packages, installed and used on an emulator.</h2>
-        <p class="intro" style="margin:0">Each one gets a short test of what it is for: a script, a compile, a server answering. Failures are published too.</p>
-      </div>
-      <div>
-        <div class="pkg-score" id="pkg-score">31<small> of 34</small></div>
-        <div class="pkg-meta" id="pkg-meta">work in the latest run</div>
-      </div>
-    </div>
-    <div class="pkgs" id="pkgs" aria-live="polite"></div>
-    <p class="tblnote"><a href="compat.html">Every result with its details</a></p>
   </section>
 
   <section id="install">
@@ -541,41 +379,63 @@ footer a:hover{color:var(--ink)}
       <div>
         <h2>Running in a few minutes.</h2>
         <ol class="steps">
-          <li><b>Download the APK</b><p><code>Cortex-arm64-v8a-signed.apk</code> from the <a href="https://github.com/ssfuisu/cortex/releases/latest">latest release</a>, or <code>armeabi-v7a</code> for 32-bit phones.</p></li>
-          <li><b>Install and open it</b><p>Ubuntu's base system is unpacked once. Allow storage access if you want <code>/sdcard</code>.</p></li>
-          <li><b>Use apt</b><p>The first install fetches the package lists itself.</p></li>
+          <li><b>Download the app</b><p><code>Cortex-arm64-v8a-signed.apk</code> from the <a href="https://github.com/ssfuisu/cortex/releases/latest">latest release</a>. Very old 32-bit phones: take <code>Cortex-armeabi-v7a-signed.apk</code> instead.</p></li>
+          <li><b>Install it</b><p>Open the file on your phone and allow the install.</p></li>
+          <li><b>Open Cortex</b><p>The first start takes a minute while Ubuntu is set up. You need Android 7.0 or newer.</p></li>
         </ol>
       </div>
       <div>
         <div class="code">
-          <div class="bar-top"><span>first commands</span><button type="button" class="copy" data-copy="sudo apt install build-essential git python3 nodejs">Copy</button></div>
-          <pre><span class="p">$ </span>sudo apt install build-essential git python3 nodejs
-<span class="p">$ </span>cd /sdcard/Download          <span class="c"># the phone's shared storage</span>
-<span class="p">$ </span>cortex-desktop install xfce  <span class="c"># optional desktop</span></pre>
+          <div class="bar-top"><span>first steps: type a command and press Enter</span><button type="button" class="copy" data-copy="sudo apt update">Copy</button></div>
+          <pre><span class="p">$ </span>sudo apt update               <span class="c"># get the list of programs</span>
+<span class="p">$ </span>sudo apt install python3 git  <span class="c"># install programs</span>
+<span class="p">$ </span>python3                       <span class="c"># start Python</span>
+<span class="p">$ </span>cd /sdcard/Download           <span class="c"># your phone's Download folder</span></pre>
         </div>
-        <div class="code">
-          <div class="bar-top"><span>verify a download</span><button type="button" class="copy" data-copy="gh attestation verify Cortex-arm64-v8a-signed.apk --repo ssfuisu/cortex">Copy</button></div>
-          <pre><span class="c"># built by GitHub Actions from the tagged source</span>
-<span class="p">$ </span>gh attestation verify Cortex-arm64-v8a-signed.apk --repo ssfuisu/cortex
-<span class="p">$ </span>sha256sum -c SHA256SUMS.txt --ignore-missing</pre>
-        </div>
+        <p class="tblnote">Want a desktop with windows and a web browser? Open the menu and tap <b>Desktop</b>.</p>
       </div>
     </div>
   </section>
 
-  <section id="faq">
-    <p class="kicker">Questions</p>
-    <h2>Asked often, answered plainly.</h2>
+  <section id="use">
+    <p class="kicker">What can I do with it?</p>
+    <h2>The things you do on a Linux computer.</h2>
+    <div class="feature-cols">
+      <div><h3>Code</h3><ul><li><b>Write code</b>Python, Node.js, C, C++, Rust, Go, Java</li><li><b>git</b>Work on your projects</li></ul></div>
+      <div><h3>Servers</h3><ul><li><b>Small servers and bots</b>nginx, Redis, a Telegram bot</li></ul></div>
+      <div><h3>Remote</h3><ul><li><b>SSH</b>Connect from your computer with <code>cortex-sshd</code></li></ul></div>
+      <div><h3>Your phone</h3><ul><li><b>cortex-api</b>Notifications, clipboard, battery, vibration, from your scripts</li></ul></div>
+    </div>
+    <div style="margin-top:40px" class="shots" tabindex="0" aria-label="Screenshots, scroll sideways">
+      <figure><div class="shot"><img src="screenshots/cortex-keyboard.jpg" width="1080" height="2400" loading="lazy" alt="The terminal with tabs and extra keys"></div><figcaption><b>Tabs and extra keys</b>ESC, CTRL, ALT and arrows</figcaption></figure>
+      <figure><div class="shot"><img src="screenshots/cortex-api.jpg" width="1080" height="2400" loading="lazy" alt="cortex-api on the phone"></div><figcaption><b>cortex-api</b>The phone, from the shell</figcaption></figure>
+      <figure><div class="shot"><img src="screenshots/cortex-themes.jpg" width="1080" height="2400" loading="lazy" alt="Color themes"></div><figcaption><b>Color themes</b>Pick the one you like</figcaption></figure>
+    </div>
+  </section>
+
+  <section id="good">
+    <p class="kicker">Good to know</p>
+    <h2>Before you start.</h2>
     <div class="faq">
-      <details><summary>Is this just PRoot or fakechroot?</summary><div class="ans"><p>Not PRoot: nothing traces the programs. Close to fakechroot: an <code>LD_PRELOAD</code> library maps <code>/usr</code> and <code>/etc</code> into the app's storage and emulates userspace privileges, which is fakechroot's and fakeroot's technique. Cortex doesn't contain their code. It was written for what Android adds: the seccomp filter, no hard links, no SysV shared memory, execution under targetSdk 35 SELinux policies, and static programs.</p></div></details>
-      <details><summary>Can it break my phone?</summary><div class="ans"><p>No. Everything runs as the app's own Android user, inside the app sandbox, so it cannot touch Android, the system or other apps' private data. If you allow storage access, programs can change your files in <code>/sdcard</code> like a file manager could. Use <code>tsu</code> only when you intentionally want Android host root on a rooted device. See <a href="https://github.com/ssfuisu/cortex/blob/main/SECURITY.md">SECURITY.md</a>.</p></div></details>
-      <details><summary>How do I know the APK is the code on GitHub?</summary><div class="ans"><p>Releases are built and signed by GitHub Actions from the tagged source, and each APK has a build attestation: <code>gh attestation verify</code> shows the workflow and commit it came from. Checksums and the signing key are in <a href="https://github.com/ssfuisu/cortex/blob/main/signing/README.md">signing/README.md</a>.</p></div></details>
-      <details><summary>How do sudo, su, and tsu work?</summary><div class="ans"><p>Sessions start as normal user <code>cortex@localhost</code> with passwordless <code>sudo</code>. <code>sudo</code> and <code>su</code> stay strictly inside Ubuntu; <code>tsu</code> (or <code>su --android</code>) invokes real Android host <code>su</code> on rooted phones without colliding with Ubuntu commands.</p></div></details>
-      <details><summary>Can I run Docker or Podman?</summary><div class="ans"><p>No. Containers need Linux namespaces, mounts and cgroups, which Android does not give ordinary apps.</p></div></details>
-      <details><summary>Why does Go need special code?</summary><div class="ans"><p>Go programs don't use the C library, they make their system calls themselves, so a preloaded library never sees them. Cortex adds a small piece of code to Go 1.19+ programs before their first start that does the same path mapping.</p></div></details>
-      <details><summary>Is there a desktop or GUI?</summary><div class="ans"><p>Yes, as an add-on. The menu's <em>Desktop</em> button installs XFCE and Firefox and shows it inside the app with touch or touchpad control, a shared clipboard and sound. It is X11 drawn by the CPU, so it suits editors and browsing more than games.</p></div></details>
-      <details><summary>Which phones are supported?</summary><div class="ans"><p>Android 7.0 and newer (<code>targetSdk 35</code>), with APKs for 64-bit (arm64-v8a) and 32-bit (armeabi-v7a) ARM.</p></div></details>
-      <details><summary>Where do I report problems?</summary><div class="ans"><p><em>Settings › Send a bug report</em> writes a file with the versions and logs. Attach it to a <a href="https://github.com/ssfuisu/cortex/issues">GitHub issue</a> or send it on <a href="https://t.me/ratzgn">Telegram</a>.</p></div></details>
+      <details><summary>Is it safe?</summary><div class="ans"><p>Yes. Cortex is a normal app. It cannot change Android or other apps. Uninstalling it removes everything it installed.</p></div></details>
+      <details><summary>Where are my phone's files?</summary><div class="ans"><p>In <code>/sdcard</code>, after you allow storage access. Be careful: commands can delete files there.</p></div></details>
+      <details><summary>What does not work?</summary><div class="ans"><p>Docker, <code>systemd</code>, and anything that needs real root access to the phone's system.</p></div></details>
+      <details><summary><code>pip install</code> refuses?</summary><div class="ans"><p>That is Ubuntu's rule. Use <code>sudo apt install python3-NAME</code> or <code>python3 -m venv</code>.</p></div></details>
+    </div>
+  </section>
+
+  <section id="help">
+    <p class="kicker">Help</p>
+    <h2>Something not working?</h2>
+    <div class="plain">
+      <ul>
+        <li>Found a problem? Go to <b>Settings › Send a bug report</b> in the app, then open an <a href="https://github.com/ssfuisu/cortex/issues">issue</a> and attach the file.</li>
+        <li>Questions: <a href="https://t.me/ratzgn">Telegram</a></li>
+        <li>How it works inside, in detail: <a href="technical.html">technical page</a></li>
+        <li>Which programs are tested every night: <a href="compat.html">package results</a></li>
+        <li>What changed in each version: <a href="https://github.com/ssfuisu/cortex/blob/main/CHANGELOG.md">changelog</a></li>
+      </ul>
+      <p style="font-size:15px;color:var(--muted)">App icon by <a href="https://github.com/hasanelfalakiy">@hasanelfalakiy</a>.</p>
     </div>
   </section>
 
@@ -583,11 +443,11 @@ footer a:hover{color:var(--ink)}
     <div class="end-grid">
       <div>
         <h2>Ubuntu in your pocket.</h2>
-        <p>Free and open source. Download the APK, run <code>apt</code>, get to work.</p>
+        <p>Free and open source. Download the app, run <code>apt</code>, get to work.</p>
       </div>
       <div class="cta">
         <a class="btn dark" href="https://github.com/ssfuisu/cortex/releases/latest">Download the APK</a>
-        <a class="btn light" href="https://github.com/ssfuisu/cortex">Source code</a>
+        <a class="btn light" href="technical.html">Technical details</a>
       </div>
     </div>
   </div>
@@ -597,6 +457,7 @@ footer a:hover{color:var(--ink)}
   <div class="wrap">
     <span>Cortex Terminal · <a href="https://www.apache.org/licenses/LICENSE-2.0">Apache License 2.0</a></span>
     <nav aria-label="Footer">
+      <a href="technical.html">Technical details</a>
       <a href="https://github.com/ssfuisu/cortex">Source</a>
       <a href="https://github.com/ssfuisu/cortex/releases">Releases</a>
       <a href="https://github.com/ssfuisu/cortex/blob/main/CHANGELOG.md">Changelog</a>
@@ -613,17 +474,13 @@ footer a:hover{color:var(--ink)}
   var onScroll = function () { nav.classList.toggle('scrolled', window.scrollY > 4); };
   window.addEventListener('scroll', onScroll, { passive: true });
   onScroll();
-
   document.querySelectorAll('.copy').forEach(function (b) {
     b.addEventListener('click', function () {
       var text = b.getAttribute('data-copy');
       var done = function () { b.textContent = 'Copied'; b.classList.add('done'); setTimeout(function () { b.textContent = 'Copy'; b.classList.remove('done'); }, 1500); };
       if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, function () {});
-      else { var t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select(); try { if (document.execCommand('copy')) done(); } catch (e) {} t.remove(); }
     });
   });
-
-  // The latest release and the star count, from GitHub (the page works without them)
   fetch('https://api.github.com/repos/ssfuisu/cortex/releases/latest').then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
     if (!j || !j.tag_name) return;
     document.getElementById('release-text').textContent = j.tag_name + ' is out: see what changed';
@@ -632,30 +489,6 @@ footer a:hover{color:var(--ink)}
   fetch('https://api.github.com/repos/ssfuisu/cortex').then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
     if (j && typeof j.stargazers_count === 'number') document.getElementById('stars').textContent = '★ ' + j.stargazers_count;
   }).catch(function () {});
-
-  // The nightly package results (docs/compat.json, current on GitHub before Pages rebuilds)
-  function showPackages(d) {
-    if (!d || !d.packages || !d.packages.length) return;
-    var ok = d.packages.filter(function (p) { return p.ok; }).length;
-    var total = d.packages.length;
-    document.getElementById('pkg-score').innerHTML = ok + '<small> of ' + total + '</small>';
-    document.getElementById('fact-pkgs').innerHTML = ok + '<small>/' + total + '</small>';
-    document.getElementById('pkg-meta').textContent = 'work in the run of ' + (d.version || 'the latest release') + (d.date ? ', ' + d.date : '');
-    var box = document.getElementById('pkgs');
-    box.textContent = '';
-    d.packages.forEach(function (p) {
-      var s = document.createElement('span');
-      s.textContent = p.name;
-      if (!p.ok) { s.className = 'bad'; s.title = 'Fails in the latest run'; }
-      box.appendChild(s);
-    });
-  }
-  function load(urls) {
-    if (!urls.length) return;
-    fetch(urls[0], { cache: 'no-cache' }).then(function (r) { if (!r.ok) throw 0; return r.json(); })
-      .then(showPackages).catch(function () { load(urls.slice(1)); });
-  }
-  load(['https://raw.githubusercontent.com/ssfuisu/cortex/main/docs/compat.json', 'compat.json']);
 })();
 </script>
 </body>

@@ -7,7 +7,8 @@ Cortex runs Ubuntu's unmodified binaries directly on the Android kernel. A prelo
 ## Links
 - [Source code](https://github.com/ssfuisu/cortex): repository, issues and README
 - [Latest APK](https://github.com/ssfuisu/cortex/releases/latest): Cortex-arm64-v8a-signed.apk and Cortex-armeabi-v7a-signed.apk
-- [Website](https://ssfuisu.github.io/cortex/): overview, comparison with Termux and proot-distro, FAQ
+- [Website](https://ssfuisu.github.io/cortex/): simple overview, install, first steps
+- [Technical details](https://ssfuisu.github.io/cortex/technical.html): how it works, real vs emulated, speed, comparison with PRoot and fakechroot, FAQ
 - [Package compatibility](https://ssfuisu.github.io/cortex/compat.html): nightly results of installing and testing common packages
 - [Security](https://github.com/ssfuisu/cortex/blob/main/SECURITY.md): sandbox, permissions, verifying a download
 - [Telegram](https://t.me/ratzgn): contact the developer
