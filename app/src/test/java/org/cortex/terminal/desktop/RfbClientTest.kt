@@ -227,7 +227,7 @@ class RfbClientTest {
     }
 
     @Test
-    fun pseudoOnlyUpdateAfterResizeStillRequestsFullFramebuffer() {
+    fun layoutOnlyAnswerToAFullRequestIsNotAskedForAgain() {
         val p = connect()
         readSetup(p)
         p.recorder.next()
@@ -247,8 +247,9 @@ class RfbClientTest {
         assertEquals("end", p.recorder.next())
         readUpdateRequest(p, incremental = false)
 
-        // Server answers with another pseudo-only ExtendedDesktopSize at the same 8x6 size:
-        // client still has zero pixels for 8x6, so it must keep asking for a non-incremental frame.
+        // Xvnc answers a full request with the layout alone (an ExtendedDesktopSize of the same 8x6):
+        // asking for a full one again would get the layout again, forever (a black desktop). The
+        // next request is incremental: the server keeps the whole screen as changed and sends it.
         p.toClient.writeByte(RfbClient.MSG_FRAMEBUFFER_UPDATE)
         p.toClient.writeByte(0)
         p.toClient.writeShort(1)
@@ -260,9 +261,9 @@ class RfbClientTest {
         p.toClient.writeInt(0)
         p.toClient.flush()
         assertEquals("end", p.recorder.next())
-        readUpdateRequest(p, incremental = false)
+        readUpdateRequest(p, incremental = true)
 
-        // Once actual raw pixels arrive, subsequent requests switch to incremental
+        // The pixels then come, and requests stay incremental
         p.toClient.writeByte(RfbClient.MSG_FRAMEBUFFER_UPDATE)
         p.toClient.writeByte(0)
         p.toClient.writeShort(1)

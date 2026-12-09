@@ -4,6 +4,35 @@ What changed in each version of Cortex Terminal, newest first. The release workf
 of a GitHub release from the section of its version here. Older versions are described on the
 [GitHub releases](https://github.com/ssfuisu/cortex/releases) page.
 
+## 1.30.0 (2026-12-09)
+
+### Fixed
+
+- **The desktop stayed black (only the pointer showed).** When the size of the X screen changed
+  after the app connected to it (the desktop was opened while the keyboard was up, or the phone was
+  turned), the app and Xvnc went round in a loop: the app asked again and again for the whole screen,
+  and Xvnc answered every such request with the screen's layout alone, never with its pixels. Tens of
+  thousands of these messages a second, no picture, and a busy CPU. The app now asks for the whole
+  screen once after a change of size and then for what changed, as Xvnc expects; the picture comes at
+  once. This came with 1.29.1.
+- **The lower part of the desktop stayed black when it was opened with the keyboard up.** Its size
+  was measured with the keyboard taking part of the screen, and it was not made larger when the
+  keyboard went down. The desktop now has the size of the screen without the keyboard; with the
+  keyboard up, the view follows the pointer as before.
+- **The screen turned off while the desktop showed** (watching a video, reading a page). It stays
+  on again while the desktop is on the screen, as before 1.29.1.
+
+Checked against Ubuntu 26.04's Xvnc with XFCE (arm64): opened with the keyboard up, then made
+larger, the app's client got the whole desktop (panel, icons, dock) at once, where 1.29.4.3 got
+none of it.
+
+### For developers
+
+- RfbClient: one non-incremental FramebufferUpdateRequest after a resize, then incremental ones
+  (Xvnc answers a non-incremental request with an ExtendedDesktopSize-only update)
+- DesktopActivity: the desktop size leaves out the IME inset; a resize is asked only when it differs
+- DesktopActivity: FLAG_KEEP_SCREEN_ON again
+
 ## 1.29.4.3 (2026-12-09)
 
 ### Changed
