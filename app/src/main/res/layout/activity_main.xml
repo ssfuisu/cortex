@@ -31,6 +31,12 @@
             android:layout_height="0dp"
             android:layout_weight="1" />
 
+        <View
+            android:id="@+id/keysDivider"
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="@color/cortex_outline_variant" />
+
         <!-- Bottom Bar: Virtual Keys Toolbar & Terminal Search Bar with Slide Animation -->
         <FrameLayout
             android:id="@+id/bottomBarContainer"
@@ -55,7 +61,8 @@
 
     </LinearLayout>
 
-    <!-- Left drawer: the sessions and the app's actions -->
+    <!-- Left drawer: the sessions and the app's actions (its width is set from the screen's, see
+         MainActivity.applyChrome) -->
     <LinearLayout
         android:id="@+id/navDrawer"
         android:layout_width="300dp"
@@ -64,7 +71,7 @@
         android:orientation="vertical"
         android:background="@drawable/drawer_background"
         android:paddingTop="8dp"
-        android:paddingBottom="8dp">
+        android:paddingBottom="16dp">
 
         <!-- Header: the name of the app, the desktop, the update check and the settings -->
         <LinearLayout
@@ -73,7 +80,7 @@
             android:orientation="horizontal"
             android:gravity="center_vertical"
             android:paddingStart="20dp"
-            android:paddingEnd="10dp">
+            android:paddingEnd="14dp">
 
             <TextView
                 android:id="@+id/drawerTitle"
@@ -82,41 +89,42 @@
                 android:layout_weight="1"
                 android:text="@string/app_name"
                 android:textColor="@color/cortex_text_primary"
-                android:textStyle="bold"
-                android:textSize="20sp" />
+                android:fontFamily="@font/alata"
+                android:letterSpacing="-0.01"
+                android:textSize="22sp" />
 
             <!-- The desktop (X11) -->
             <ImageView
                 android:id="@+id/btnDrawerDesktop"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
-                android:layout_marginEnd="4dp"
-                android:padding="11dp"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_marginStart="4dp"
+                android:padding="10dp"
                 android:src="@drawable/ic_desktop"
                 android:contentDescription="@string/drawer_desktop"
                 android:background="@drawable/icon_circle_bg" />
 
             <FrameLayout
                 android:id="@+id/layoutUpdateBadge"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
-                android:layout_marginEnd="4dp"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_marginStart="4dp"
                 android:background="@drawable/icon_circle_bg"
                 android:clickable="true"
                 android:focusable="true">
 
                 <ImageView
                     android:id="@+id/btnUpdateCheck"
-                    android:layout_width="22dp"
-                    android:layout_height="22dp"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
                     android:layout_gravity="center"
                     android:src="@drawable/ic_update"
                     android:contentDescription="@string/check_for_updates" />
 
                 <View
                     android:id="@+id/updateRedDot"
-                    android:layout_width="9dp"
-                    android:layout_height="9dp"
+                    android:layout_width="8dp"
+                    android:layout_height="8dp"
                     android:layout_gravity="top|end"
                     android:layout_marginTop="7dp"
                     android:layout_marginEnd="7dp"
@@ -126,9 +134,10 @@
 
             <ImageView
                 android:id="@+id/btnDrawerSettings"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
-                android:padding="11dp"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_marginStart="4dp"
+                android:padding="10dp"
                 android:src="@drawable/ic_settings"
                 android:contentDescription="@string/settings"
                 android:background="@drawable/icon_circle_bg" />
@@ -138,24 +147,24 @@
             android:id="@+id/drawerDivider"
             android:layout_width="match_parent"
             android:layout_height="1dp"
-            android:layout_marginStart="16dp"
-            android:layout_marginEnd="16dp"
+            android:layout_marginStart="20dp"
+            android:layout_marginEnd="20dp"
             android:background="@color/cortex_outline_variant" />
 
         <TextView
             android:id="@+id/drawerSessionsLabel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:paddingStart="22dp"
-            android:paddingEnd="16dp"
-            android:paddingTop="16dp"
-            android:paddingBottom="4dp"
+            android:paddingStart="24dp"
+            android:paddingEnd="20dp"
+            android:paddingTop="24dp"
+            android:paddingBottom="8dp"
             android:text="@string/drawer_sessions"
             android:textAllCaps="true"
             android:textColor="@color/cortex_text_muted"
             android:textSize="11sp"
-            android:textStyle="bold"
-            android:letterSpacing="0.14" />
+            android:fontFamily="@font/instrument_sans_semibold"
+            android:letterSpacing="0.07" />
 
         <!-- Active Sessions List -->
         <androidx.recyclerview.widget.RecyclerView
@@ -163,7 +172,6 @@
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
-            android:paddingTop="4dp"
             android:paddingBottom="8dp"
             android:clipToPadding="false" />
 
@@ -173,35 +181,40 @@
             android:layout_height="wrap_content"
             android:orientation="horizontal"
             android:gravity="center_vertical"
-            android:paddingStart="12dp"
-            android:paddingEnd="12dp"
-            android:paddingTop="8dp"
-            android:paddingBottom="6dp">
+            android:paddingStart="20dp"
+            android:paddingEnd="20dp"
+            android:paddingTop="16dp">
 
             <TextView
                 android:id="@+id/btnDrawerKeyboard"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_weight="1"
-                android:layout_marginEnd="6dp"
+                android:layout_width="wrap_content"
+                android:layout_height="44dp"
+                android:layout_marginEnd="8dp"
                 android:gravity="center"
+                android:paddingStart="24dp"
+                android:paddingEnd="24dp"
                 android:text="@string/drawer_keyboard"
                 android:textColor="@color/cortex_text_primary"
-                android:textSize="13sp"
-                android:textStyle="bold"
+                android:textSize="14sp"
+                android:fontFamily="@font/instrument_sans_medium"
+                android:letterSpacing="0.007"
                 android:background="@drawable/icon_circle_bg" />
 
             <TextView
                 android:id="@+id/btnDrawerNewSession"
                 android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_weight="1.25"
-                android:layout_marginStart="6dp"
+                android:layout_height="44dp"
+                android:layout_weight="1"
                 android:gravity="center"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:maxLines="1"
+                android:ellipsize="end"
                 android:text="@string/drawer_new_session"
                 android:textColor="@color/cortex_bg"
-                android:textSize="13sp"
-                android:textStyle="bold"
+                android:textSize="14sp"
+                android:fontFamily="@font/instrument_sans_medium"
+                android:letterSpacing="0.007"
                 android:background="@drawable/icon_circle_bg" />
         </LinearLayout>
 

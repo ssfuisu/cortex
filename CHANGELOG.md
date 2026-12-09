@@ -4,6 +4,31 @@ What changed in each version of Cortex Terminal, newest first. The release workf
 of a GitHub release from the section of its version here. Older versions are described on the
 [GitHub releases](https://github.com/ssfuisu/cortex/releases) page.
 
+## 1.30.1 (2026-12-09)
+
+### Changed
+
+- **A new app icon:** a white `C` with a `>` and an orange cursor, on a dark background. The
+  notification icon and the launcher's themed (monochrome) icon are the same mark.
+- **The prompt is as in Termux: `~ $`.** The directory you are in, in green (`~` at home), then `$`.
+  The `cortex@localhost:~$` line that earlier releases wrote in `~/.bashrc` is changed to it; a prompt
+  you wrote yourself is left as it is.
+- **The desktop asks before it downloads.** "Download the desktop?" with what it takes: about
+  390 MB to download and about 1.5 GB on the phone (XFCE, its everyday apps and Firefox). The
+  download starts only when you say so, from the drawer, the settings or the desktop screen.
+- **A new look for the drawer, the tabs and the settings.**
+  - The drawer: "Cortex" in a headline font, the desktop, update and settings buttons beside it, a
+    line under them; each session in a rounded row with a dot (the accent on the one in use);
+    "Keyboard" and "+ New session" as two round buttons at the bottom.
+  - The tabs above the terminal: small rounded chips with a dot and the session's number or name;
+    the one in use is lighter and has its close button.
+  - The extra keys have the terminal's monospace font and a line above them; they stay flush, with
+    no gaps between them.
+  - The settings: "Cortex Settings" in the headline font with a line under it, the section names in
+    small capitals, and every row starting at the page's margin.
+  - The app's text is in Instrument Sans, the headlines in Alata (both under the SIL Open Font
+    License, in `assets/licenses`).
+
 ## 1.30.0 (2026-12-09)
 
 ### Fixed

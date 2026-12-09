@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">Среден</string>
     <string name="desktop_scale_large">Голям</string>
     <string name="desktop_install_button">Инсталиране</string>
+    <string name="desktop_install_title">Изтегляне на работния плот?</string>
+    <string name="desktop_install_message">XFCE, ежедневните му приложения и Firefox.\nИзтегляне: ~%1$s\nМясто на телефона: ~%2$s</string>
     <string name="desktop_remove_confirm">Да се премахнат ли работният плот и пакетите, които е инсталирал?</string>
     <string name="desktop_remove_button">Премахване</string>
     <string name="desktop_not_installed">Работният плот още не е инсталиран.</string>

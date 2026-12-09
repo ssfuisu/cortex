@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">Közepes</string>
     <string name="desktop_scale_large">Nagy</string>
     <string name="desktop_install_button">Telepítés</string>
+    <string name="desktop_install_title">Letöltöd az asztali környezetet?</string>
+    <string name="desktop_install_message">Az XFCE, a mindennapi alkalmazásai és a Firefox.\nLetöltés: ~%1$s\nHely a telefonon: ~%2$s</string>
     <string name="desktop_remove_confirm">Eltávolítod az asztalt és az általa telepített csomagokat?</string>
     <string name="desktop_remove_button">Eltávolítás</string>
     <string name="desktop_not_installed">Az asztal még nincs telepítve.</string>

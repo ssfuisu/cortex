@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">நடுத்தரம்</string>
     <string name="desktop_scale_large">பெரியது</string>
     <string name="desktop_install_button">நிறுவு</string>
+    <string name="desktop_install_title">டெஸ்க்டாப்பைப் பதிவிறக்கவா?</string>
+    <string name="desktop_install_message">XFCE, அதன் தினசரி ஆப்ஸ் மற்றும் Firefox.\nபதிவிறக்கம்: ~%1$s\nமொபைலில் இடம்: ~%2$s</string>
     <string name="desktop_remove_confirm">டெஸ்க்டாப்பையும் அது நிறுவிய தொகுப்புகளையும் அகற்றவா?</string>
     <string name="desktop_remove_button">அகற்று</string>
     <string name="desktop_not_installed">டெஸ்க்டாப் இன்னும் நிறுவப்படவில்லை.</string>

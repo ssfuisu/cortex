@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">Vừa</string>
     <string name="desktop_scale_large">Lớn</string>
     <string name="desktop_install_button">Cài đặt</string>
+    <string name="desktop_install_title">Tải xuống màn hình nền?</string>
+    <string name="desktop_install_message">XFCE, các ứng dụng hằng ngày và Firefox.\nTải xuống: ~%1$s\nDung lượng trên điện thoại: ~%2$s</string>
     <string name="desktop_remove_confirm">Gỡ màn hình nền và các gói nó đã cài?</string>
     <string name="desktop_remove_button">Gỡ</string>
     <string name="desktop_not_installed">Màn hình nền chưa được cài đặt.</string>

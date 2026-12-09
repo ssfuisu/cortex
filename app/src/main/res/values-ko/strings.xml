@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">보통</string>
     <string name="desktop_scale_large">크게</string>
     <string name="desktop_install_button">설치</string>
+    <string name="desktop_install_title">데스크톱을 다운로드할까요?</string>
+    <string name="desktop_install_message">XFCE, 일상 앱, Firefox.\n다운로드: 약 %1$s\n휴대전화 공간: 약 %2$s</string>
     <string name="desktop_remove_confirm">데스크톱과 함께 설치된 패키지를 제거할까요?</string>
     <string name="desktop_remove_button">제거</string>
     <string name="desktop_not_installed">데스크톱이 아직 설치되지 않았습니다.</string>

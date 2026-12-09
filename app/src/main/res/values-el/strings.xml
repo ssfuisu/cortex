@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">Μεσαίο</string>
     <string name="desktop_scale_large">Μεγάλο</string>
     <string name="desktop_install_button">Εγκατάσταση</string>
+    <string name="desktop_install_title">Λήψη της επιφάνειας εργασίας;</string>
+    <string name="desktop_install_message">XFCE, οι καθημερινές εφαρμογές του και Firefox.\nΛήψη: ~%1$s\nΧώρος στο τηλέφωνο: ~%2$s</string>
     <string name="desktop_remove_confirm">Αφαίρεση της επιφάνειας εργασίας και των πακέτων που εγκατέστησε;</string>
     <string name="desktop_remove_button">Αφαίρεση</string>
     <string name="desktop_not_installed">Η επιφάνεια εργασίας δεν έχει εγκατασταθεί ακόμα.</string>

@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">Mediano</string>
     <string name="desktop_scale_large">Grande</string>
     <string name="desktop_install_button">Instalar</string>
+    <string name="desktop_install_title">¿Descargar el escritorio?</string>
+    <string name="desktop_install_message">XFCE, sus aplicaciones habituales y Firefox.\nDescarga: ~%1$s\nEspacio en el teléfono: ~%2$s</string>
     <string name="desktop_remove_confirm">¿Quitar el escritorio y los paquetes que instaló?</string>
     <string name="desktop_remove_button">Quitar</string>
     <string name="desktop_not_installed">El escritorio aún no está instalado.</string>

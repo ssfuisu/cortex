@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">Sederhana</string>
     <string name="desktop_scale_large">Besar</string>
     <string name="desktop_install_button">Pasang</string>
+    <string name="desktop_install_title">Muat turun desktop?</string>
+    <string name="desktop_install_message">XFCE, apl hariannya dan Firefox.\nMuat turun: ~%1$s\nRuang pada telefon: ~%2$s</string>
     <string name="desktop_remove_confirm">Buang desktop dan pakej yang dipasangnya?</string>
     <string name="desktop_remove_button">Buang</string>
     <string name="desktop_not_installed">Desktop belum dipasang.</string>

@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">ਦਰਮਿਆਨਾ</string>
     <string name="desktop_scale_large">ਵੱਡਾ</string>
     <string name="desktop_install_button">ਇੰਸਟਾਲ ਕਰੋ</string>
+    <string name="desktop_install_title">ਡੈਸਕਟਾਪ ਡਾਊਨਲੋਡ ਕਰੀਏ?</string>
+    <string name="desktop_install_message">XFCE, ਇਸ ਦੀਆਂ ਰੋਜ਼ਾਨਾ ਐਪਾਂ ਅਤੇ Firefox।\nਡਾਊਨਲੋਡ: ~%1$s\nਫ਼ੋਨ ਵਿੱਚ ਥਾਂ: ~%2$s</string>
     <string name="desktop_remove_confirm">ਡੈਸਕਟਾਪ ਅਤੇ ਇਸ ਦੇ ਇੰਸਟਾਲ ਕੀਤੇ ਪੈਕੇਜ ਹਟਾਉਣੇ ਹਨ?</string>
     <string name="desktop_remove_button">ਹਟਾਓ</string>
     <string name="desktop_not_installed">ਡੈਸਕਟਾਪ ਅਜੇ ਇੰਸਟਾਲ ਨਹੀਂ ਹੈ।</string>

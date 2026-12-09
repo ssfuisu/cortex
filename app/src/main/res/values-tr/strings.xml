@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">Orta</string>
     <string name="desktop_scale_large">Büyük</string>
     <string name="desktop_install_button">Kur</string>
+    <string name="desktop_install_title">Masaüstü indirilsin mi?</string>
+    <string name="desktop_install_message">XFCE, günlük uygulamaları ve Firefox.\nİndirme: ~%1$s\nTelefonda yer: ~%2$s</string>
     <string name="desktop_remove_confirm">Masaüstü ve kurduğu paketler kaldırılsın mı?</string>
     <string name="desktop_remove_button">Kaldır</string>
     <string name="desktop_not_installed">Masaüstü henüz kurulmadı.</string>

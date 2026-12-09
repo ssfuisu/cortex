@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">Orta</string>
     <string name="desktop_scale_large">Böyük</string>
     <string name="desktop_install_button">Quraşdır</string>
+    <string name="desktop_install_title">Masaüstü endirilsin?</string>
+    <string name="desktop_install_message">XFCE, gündəlik tətbiqləri və Firefox.\nEndirmə: ~%1$s\nTelefonda yer: ~%2$s</string>
     <string name="desktop_remove_confirm">İş masası və onun quraşdırdığı paketlər silinsin?</string>
     <string name="desktop_remove_button">Sil</string>
     <string name="desktop_not_installed">İş masası hələ quraşdırılmayıb.</string>

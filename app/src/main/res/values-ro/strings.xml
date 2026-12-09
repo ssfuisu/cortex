@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">Medie</string>
     <string name="desktop_scale_large">Mare</string>
     <string name="desktop_install_button">Instalează</string>
+    <string name="desktop_install_title">Descărcați desktopul?</string>
+    <string name="desktop_install_message">XFCE, aplicațiile sale de zi cu zi și Firefox.\nDescărcare: ~%1$s\nSpațiu pe telefon: ~%2$s</string>
     <string name="desktop_remove_confirm">Elimini desktopul și pachetele pe care le-a instalat?</string>
     <string name="desktop_remove_button">Elimină</string>
     <string name="desktop_not_installed">Desktopul încă nu e instalat.</string>

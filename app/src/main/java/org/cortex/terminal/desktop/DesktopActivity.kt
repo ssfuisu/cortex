@@ -249,7 +249,7 @@ class DesktopActivity : AppCompatActivity() {
     private fun connectOrStart() {
         if (DesktopAddon.installedKind(this) == null) {
             showStatus(getString(R.string.desktop_not_installed), getString(R.string.desktop_install_button)) {
-                DesktopUi.startInstall { finish() }
+                DesktopUi.startInstall(this) { finish() }
             }
             return
         }

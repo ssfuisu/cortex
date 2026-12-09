@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">মাঝারি</string>
     <string name="desktop_scale_large">বড়</string>
     <string name="desktop_install_button">ইনস্টল</string>
+    <string name="desktop_install_title">ডেস্কটপ ডাউনলোড করবেন?</string>
+    <string name="desktop_install_message">XFCE, এর দৈনন্দিন অ্যাপ এবং Firefox।\nডাউনলোড: ~%1$s\nফোনে জায়গা: ~%2$s</string>
     <string name="desktop_remove_confirm">ডেস্কটপ আর এর ইনস্টল করা প্যাকেজগুলো সরাবেন?</string>
     <string name="desktop_remove_button">সরান</string>
     <string name="desktop_not_installed">ডেস্কটপ এখনও ইনস্টল হয়নি।</string>

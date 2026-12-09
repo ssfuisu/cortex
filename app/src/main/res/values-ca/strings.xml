@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">Mitjana</string>
     <string name="desktop_scale_large">Gran</string>
     <string name="desktop_install_button">Instal·la</string>
+    <string name="desktop_install_title">Voleu baixar l\'escriptori?</string>
+    <string name="desktop_install_message">XFCE, les seves aplicacions habituals i Firefox.\nBaixada: ~%1$s\nEspai al telèfon: ~%2$s</string>
     <string name="desktop_remove_confirm">Vols eliminar l\'escriptori i els paquets que va instal·lar?</string>
     <string name="desktop_remove_button">Elimina</string>
     <string name="desktop_not_installed">L\'escriptori encara no està instal·lat.</string>

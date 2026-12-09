@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">متوسط</string>
     <string name="desktop_scale_large">بزرگ</string>
     <string name="desktop_install_button">نصب</string>
+    <string name="desktop_install_title">میزکار دانلود شود؟</string>
+    <string name="desktop_install_message">XFCE، برنامه‌های روزمره‌اش و Firefox.\nدانلود: ~%1$s\nفضا در گوشی: ~%2$s</string>
     <string name="desktop_remove_confirm">دسکتاپ و بسته‌هایی که نصب کرده حذف شوند؟</string>
     <string name="desktop_remove_button">حذف</string>
     <string name="desktop_not_installed">دسکتاپ هنوز نصب نشده است.</string>

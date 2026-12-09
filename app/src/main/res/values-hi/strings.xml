@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">मध्यम</string>
     <string name="desktop_scale_large">बड़ा</string>
     <string name="desktop_install_button">इंस्टॉल करें</string>
+    <string name="desktop_install_title">डेस्कटॉप डाउनलोड करें?</string>
+    <string name="desktop_install_message">XFCE, इसके रोज़मर्रा के ऐप और Firefox।\nडाउनलोड: ~%1$s\nफ़ोन पर जगह: ~%2$s</string>
     <string name="desktop_remove_confirm">डेस्कटॉप और उसके इंस्टॉल किए पैकेज हटाएं?</string>
     <string name="desktop_remove_button">हटाएं</string>
     <string name="desktop_not_installed">डेस्कटॉप अभी इंस्टॉल नहीं है।</string>

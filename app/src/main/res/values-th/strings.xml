@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">กลาง</string>
     <string name="desktop_scale_large">ใหญ่</string>
     <string name="desktop_install_button">ติดตั้ง</string>
+    <string name="desktop_install_title">ดาวน์โหลดเดสก์ท็อปไหม</string>
+    <string name="desktop_install_message">XFCE แอปใช้งานประจำวัน และ Firefox\nดาวน์โหลด: ~%1$s\nพื้นที่ในโทรศัพท์: ~%2$s</string>
     <string name="desktop_remove_confirm">ลบเดสก์ท็อปและแพ็กเกจที่มันติดตั้งไว้ไหม?</string>
     <string name="desktop_remove_button">ลบ</string>
     <string name="desktop_not_installed">ยังไม่ได้ติดตั้งเดสก์ท็อป</string>

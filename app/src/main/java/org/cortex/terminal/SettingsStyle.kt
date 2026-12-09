@@ -2,8 +2,10 @@ package org.cortex.terminal
 
 import android.content.res.ColorStateList
 import android.graphics.drawable.ColorDrawable
+import android.util.TypedValue
 import android.view.View
 import android.widget.TextView
+import androidx.core.content.res.ResourcesCompat
 import androidx.appcompat.widget.SwitchCompat
 import androidx.preference.PreferenceFragmentCompat
 import androidx.recyclerview.widget.RecyclerView
@@ -20,6 +22,15 @@ internal class SettingsStyle(private val fragment: PreferenceFragmentCompat) {
 
     fun install() {
         val p = Chrome.palette
+        // Every row starts at the page's margin, as the headings do (no room kept for icons)
+        fun noIcons(group: androidx.preference.PreferenceGroup) {
+            for (i in 0 until group.preferenceCount) {
+                val pref = group.getPreference(i)
+                pref.isIconSpaceReserved = false
+                if (pref is androidx.preference.PreferenceGroup) noIcons(pref)
+            }
+        }
+        fragment.preferenceScreen?.let { noIcons(it) }
         fragment.setDivider(ColorDrawable(p.outline))
         fragment.setDividerHeight(1)
         fragment.listView.addOnChildAttachStateChangeListener(object : RecyclerView.OnChildAttachStateChangeListener {
@@ -34,18 +45,36 @@ internal class SettingsStyle(private val fragment: PreferenceFragmentCompat) {
         intArrayOf(Chrome.withAlpha(color, 110), color)
     )
 
+    private val medium by lazy { ResourcesCompat.getFont(fragment.requireContext(), R.font.instrument_sans_medium) }
+    private val semibold by lazy { ResourcesCompat.getFont(fragment.requireContext(), R.font.instrument_sans_semibold) }
+
     private fun style(view: View) {
         val p = Chrome.palette
+        val density = view.resources.displayMetrics.density
+        val margin = (20 * density).toInt()
+        view.setPaddingRelative(margin, view.paddingTop, margin, view.paddingBottom)
         val title = view.findViewById<TextView>(android.R.id.title)
         val summary = view.findViewById<TextView>(android.R.id.summary)
         val switch = view.findViewById<View>(androidx.preference.R.id.switchWidget) as? SwitchCompat
-        // A heading has a title and no summary (every preference has one, even an empty one)
-        if (summary == null) {
-            title?.setTextColor(p.accent)
+        // A heading is the one row with no widget frame (its layout has a summary too): small
+        // capitals, quiet
+        if (summary == null || view.findViewById<View>(android.R.id.widget_frame) == null) {
+            title?.apply {
+                setTextColor(p.textDim)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                isAllCaps = true
+                letterSpacing = 0.07f
+                typeface = semibold
+            }
             return
         }
-        title?.setTextColor(forState(p.text))
+        title?.apply {
+            setTextColor(forState(p.text))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            typeface = medium
+        }
         summary.setTextColor(forState(p.textDim))
+        summary.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
         if (switch != null) {
             val checked = intArrayOf(android.R.attr.state_checked)
             switch.thumbTintList = ColorStateList(arrayOf(checked, intArrayOf()), intArrayOf(p.accent, p.textFaint))

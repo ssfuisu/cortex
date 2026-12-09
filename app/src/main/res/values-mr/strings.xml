@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">मध्यम</string>
     <string name="desktop_scale_large">मोठा</string>
     <string name="desktop_install_button">इन्स्टॉल करा</string>
+    <string name="desktop_install_title">डेस्कटॉप डाउनलोड करायचा?</string>
+    <string name="desktop_install_message">XFCE, त्याची रोजची ॲप्स आणि Firefox.\nडाउनलोड: ~%1$s\nफोनवरील जागा: ~%2$s</string>
     <string name="desktop_remove_confirm">डेस्कटॉप आणि त्याने इन्स्टॉल केलेली पॅकेजेस काढायची?</string>
     <string name="desktop_remove_button">काढा</string>
     <string name="desktop_not_installed">डेस्कटॉप अजून इन्स्टॉल नाही.</string>

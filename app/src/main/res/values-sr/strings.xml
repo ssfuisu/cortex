@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">Средња</string>
     <string name="desktop_scale_large">Велика</string>
     <string name="desktop_install_button">Инсталирај</string>
+    <string name="desktop_install_title">Преузети радну површину?</string>
+    <string name="desktop_install_message">XFCE, његове свакодневне апликације и Firefox.\nПреузимање: ~%1$s\nПростор на телефону: ~%2$s</string>
     <string name="desktop_remove_confirm">Уклонити радну површину и пакете које је инсталирала?</string>
     <string name="desktop_remove_button">Уклони</string>
     <string name="desktop_not_installed">Радна површина још није инсталирана.</string>

@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">中</string>
     <string name="desktop_scale_large">大</string>
     <string name="desktop_install_button">安裝</string>
+    <string name="desktop_install_title">要下載桌面嗎？</string>
+    <string name="desktop_install_message">XFCE、日常應用程式和 Firefox。\n下載：約 %1$s\n手機佔用空間：約 %2$s</string>
     <string name="desktop_remove_confirm">要移除桌面及其安裝的套件嗎？</string>
     <string name="desktop_remove_button">移除</string>
     <string name="desktop_not_installed">桌面尚未安裝。</string>

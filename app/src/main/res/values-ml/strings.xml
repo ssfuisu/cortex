@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">ഇടത്തരം</string>
     <string name="desktop_scale_large">വലുത്</string>
     <string name="desktop_install_button">ഇൻസ്റ്റാൾ ചെയ്യുക</string>
+    <string name="desktop_install_title">ഡെസ്ക്ടോപ്പ് ഡൗൺലോഡ് ചെയ്യണോ?</string>
+    <string name="desktop_install_message">XFCE, അതിന്റെ ദൈനംദിന ആപ്പുകൾ, Firefox.\nഡൗൺലോഡ്: ~%1$s\nഫോണിലെ ഇടം: ~%2$s</string>
     <string name="desktop_remove_confirm">ഡെസ്ക്ടോപ്പും അത് ഇൻസ്റ്റാൾ ചെയ്ത പാക്കേജുകളും നീക്കം ചെയ്യണോ?</string>
     <string name="desktop_remove_button">നീക്കം ചെയ്യുക</string>
     <string name="desktop_not_installed">ഡെസ്ക്ടോപ്പ് ഇതുവരെ ഇൻസ്റ്റാൾ ചെയ്തിട്ടില്ല.</string>

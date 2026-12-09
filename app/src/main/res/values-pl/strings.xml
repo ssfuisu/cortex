@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">Średni</string>
     <string name="desktop_scale_large">Duży</string>
     <string name="desktop_install_button">Zainstaluj</string>
+    <string name="desktop_install_title">Pobrać pulpit?</string>
+    <string name="desktop_install_message">XFCE, jego codzienne aplikacje i Firefox.\nPobieranie: ~%1$s\nMiejsce w telefonie: ~%2$s</string>
     <string name="desktop_remove_confirm">Usunąć pulpit i zainstalowane przez niego pakiety?</string>
     <string name="desktop_remove_button">Usuń</string>
     <string name="desktop_not_installed">Pulpit nie jest jeszcze zainstalowany.</string>
