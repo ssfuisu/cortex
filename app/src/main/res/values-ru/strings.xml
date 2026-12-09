@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">Средний</string>
     <string name="desktop_scale_large">Большой</string>
     <string name="desktop_install_button">Установить</string>
+    <string name="desktop_install_title">Скачать рабочий стол?</string>
+    <string name="desktop_install_message">XFCE, его повседневные приложения и Firefox.\nЗагрузка: ~%1$s\nМесто на телефоне: ~%2$s</string>
     <string name="desktop_remove_confirm">Удалить рабочий стол и установленные им пакеты?</string>
     <string name="desktop_remove_button">Удалить</string>
     <string name="desktop_not_installed">Рабочий стол ещё не установлен.</string>

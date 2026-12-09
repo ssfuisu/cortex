@@ -211,10 +211,18 @@ object ShellProfile {
         fi
     """.trimIndent() + "\n"
 
-    /** Uses the standard Ubuntu-style `cortex@localhost:~$ ` prompt. */
+    /**
+     * The prompt as in Termux: the directory in green (`~` at home), then `$`: `~ $ `. The `$` is
+     * written out, not bash's `\$`: every program here sees itself as root, for which `\$` is `#`.
+     */
+    internal const val PROMPT = "\\[\\e[0;32m\\]\\w\\[\\e[0m\\] \$ "
+
     internal val CORTEX_PROMPT_LINE =
-        "\n# Cortex prompt (user@host:dir).\n" +
-            "PS1='\\u@\\h:\\w\\$ '\n"
+        "\n# Cortex prompt (the directory in green, then \$, as in Termux).\n" +
+            "PS1='$PROMPT'\n"
+
+    /** The prompt line releases from 1.25.27 to 1.30.0 wrote: `cortex@localhost:~$ `. */
+    private val USER_HOST_PROMPT = "# Cortex prompt (user@host:dir).\nPS1='\\u@\\h:\\w\\$ '"
 
     /**
      * Creates `~/.profile` and `~/.bashrc` if they do not exist and cleans up what releases
@@ -261,9 +269,10 @@ object ShellProfile {
     fun migrateLegacyStartupFile(text: String, isProfile: Boolean): String {
         var out = text
         val compactPrompt = "# Cortex keeps its compact prompt; delete this line to get Ubuntu's user@host:dir prompt.\nPS1='\\w ${D} '"
-        if (out.contains(compactPrompt)) {
-            out = out.replace(compactPrompt, "# Cortex prompt (user@host:dir).\nPS1='\\u@\\h:\\w\\$ '")
-        }
+        val newPrompt = CORTEX_PROMPT_LINE.trim('\n')
+        // Cortex's own earlier prompt lines (a line the user changed is not one of them, and stays)
+        if (out.contains(compactPrompt)) out = out.replace(compactPrompt, newPrompt)
+        if (out.contains(USER_HOST_PROMPT)) out = out.replace(USER_HOST_PROMPT, newPrompt)
         val hasLegacy = LEGACY_MARKERS.any { out.contains(it) }
         if (hasLegacy) {
             out = out.replace(LEGACY_RELOAD_FN, "")

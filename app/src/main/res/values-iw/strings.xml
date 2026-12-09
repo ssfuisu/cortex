@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">בינוני</string>
     <string name="desktop_scale_large">גדול</string>
     <string name="desktop_install_button">התקנה</string>
+    <string name="desktop_install_title">להוריד את שולחן העבודה?</string>
+    <string name="desktop_install_message">XFCE, האפליקציות היומיומיות שלו ו-Firefox.\nהורדה: ~%1$s\nמקום בטלפון: ~%2$s</string>
     <string name="desktop_remove_confirm">להסיר את שולחן העבודה ואת החבילות שהוא התקין?</string>
     <string name="desktop_remove_button">הסרה</string>
     <string name="desktop_not_installed">שולחן העבודה עדיין לא מותקן.</string>

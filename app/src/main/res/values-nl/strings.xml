@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">Middel</string>
     <string name="desktop_scale_large">Groot</string>
     <string name="desktop_install_button">Installeren</string>
+    <string name="desktop_install_title">Het bureaublad downloaden?</string>
+    <string name="desktop_install_message">XFCE, de dagelijkse apps en Firefox.\nDownload: ~%1$s\nRuimte op de telefoon: ~%2$s</string>
     <string name="desktop_remove_confirm">Het bureaublad en de pakketten die het installeerde verwijderen?</string>
     <string name="desktop_remove_button">Verwijderen</string>
     <string name="desktop_not_installed">Het bureaublad is nog niet geïnstalleerd.</string>

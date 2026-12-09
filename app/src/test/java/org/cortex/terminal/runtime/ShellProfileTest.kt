@@ -190,8 +190,28 @@ class ShellProfileTest {
 
         val bashrc = File(home, ".bashrc").readText()
         assertTrue(bashrc.startsWith("# ubuntu skel bashrc\n"))
-        assertTrue(bashrc.endsWith("PS1='\\u@\\h:\\w\\$ '\n"))
+        // As in Termux: the directory in green, then $
+        assertTrue(bashrc.endsWith("PS1='\\[\\e[0;32m\\]\\w\\[\\e[0m\\] \$ '\n"))
         assertEquals("# ubuntu skel profile\n", File(home, ".profile").readText())
+    }
+
+    @Test
+    fun ensure_replacesTheUserAtHostPromptOfEarlierReleasesOnly() {
+        val home = tempFolder.newFolder("home")
+        val bashrc = File(home, ".bashrc")
+        bashrc.writeText("# skel\n\n# Cortex prompt (user@host:dir).\nPS1='\\u@\\h:\\w\\$ '\nexport PATH=\"${'$'}HOME/.bun/bin:${'$'}PATH\"\n")
+
+        ShellProfile.ensureUserStartupFiles(home, null)
+
+        val text = bashrc.readText()
+        assertTrue(text, text.contains("PS1='\\[\\e[0;32m\\]\\w\\[\\e[0m\\] \$ '\n"))
+        assertFalse(text, text.contains("\\u@\\h"))
+        assertTrue(text, text.contains(".bun/bin"))
+
+        // a prompt of the user's own is left alone
+        bashrc.writeText("PS1='my> '\n")
+        ShellProfile.ensureUserStartupFiles(home, null)
+        assertEquals("PS1='my> '\n", bashrc.readText())
     }
 
     @Test

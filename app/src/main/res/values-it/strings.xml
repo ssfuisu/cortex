@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">Media</string>
     <string name="desktop_scale_large">Grande</string>
     <string name="desktop_install_button">Installa</string>
+    <string name="desktop_install_title">Scaricare il desktop?</string>
+    <string name="desktop_install_message">XFCE, le sue app di tutti i giorni e Firefox.\nDownload: ~%1$s\nSpazio sul telefono: ~%2$s</string>
     <string name="desktop_remove_confirm">Rimuovere il desktop e i pacchetti che ha installato?</string>
     <string name="desktop_remove_button">Rimuovi</string>
     <string name="desktop_not_installed">Il desktop non è ancora installato.</string>

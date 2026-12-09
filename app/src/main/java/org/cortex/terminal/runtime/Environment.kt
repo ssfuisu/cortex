@@ -113,7 +113,7 @@ object Environment {
             // read it to decide which rc file to append their PATH setup to.
             "SHELL=/bin/bash",
             "HOSTNAME=localhost",
-            "PS1=\\u@\\h:\\w\\$ ",
+            "PS1=${ShellProfile.PROMPT}",
             "ENV=$home/.profile",
             "DPKG_DEB_THREADS_MAX=1",
             "XZ_OPT=-T1",

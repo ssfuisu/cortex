@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">Moyenne</string>
     <string name="desktop_scale_large">Grande</string>
     <string name="desktop_install_button">Installer</string>
+    <string name="desktop_install_title">Télécharger le bureau ?</string>
+    <string name="desktop_install_message">XFCE, ses applications courantes et Firefox.\nTéléchargement : ~%1$s\nEspace sur le téléphone : ~%2$s</string>
     <string name="desktop_remove_confirm">Supprimer le bureau et les paquets qu\'il a installés ?</string>
     <string name="desktop_remove_button">Supprimer</string>
     <string name="desktop_not_installed">Le bureau n\'est pas encore installé.</string>

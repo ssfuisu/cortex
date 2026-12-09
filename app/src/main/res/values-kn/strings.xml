@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">ಮಧ್ಯಮ</string>
     <string name="desktop_scale_large">ದೊಡ್ಡ</string>
     <string name="desktop_install_button">ಇನ್‌ಸ್ಟಾಲ್ ಮಾಡಿ</string>
+    <string name="desktop_install_title">ಡೆಸ್ಕ್‌ಟಾಪ್ ಡೌನ್‌ಲೋಡ್ ಮಾಡಬೇಕೇ?</string>
+    <string name="desktop_install_message">XFCE, ಅದರ ದೈನಂದಿನ ಆ್ಯಪ್‌ಗಳು ಮತ್ತು Firefox.\nಡೌನ್‌ಲೋಡ್: ~%1$s\nಫೋನ್‌ನಲ್ಲಿ ಸ್ಥಳ: ~%2$s</string>
     <string name="desktop_remove_confirm">ಡೆಸ್ಕ್‌ಟಾಪ್ ಮತ್ತು ಅದು ಇನ್‌ಸ್ಟಾಲ್ ಮಾಡಿದ ಪ್ಯಾಕೇಜ್‌ಗಳನ್ನು ತೆಗೆದುಹಾಕಬೇಕೆ?</string>
     <string name="desktop_remove_button">ತೆಗೆದುಹಾಕಿ</string>
     <string name="desktop_not_installed">ಡೆಸ್ಕ್‌ಟಾಪ್ ಇನ್ನೂ ಇನ್‌ಸ್ಟಾಲ್ ಆಗಿಲ್ಲ.</string>

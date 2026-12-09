@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">Wastani</string>
     <string name="desktop_scale_large">Kubwa</string>
     <string name="desktop_install_button">Sakinisha</string>
+    <string name="desktop_install_title">Pakua eneo-kazi?</string>
+    <string name="desktop_install_message">XFCE, programu zake za kila siku na Firefox.\nUpakuaji: ~%1$s\nNafasi kwenye simu: ~%2$s</string>
     <string name="desktop_remove_confirm">Ondoa eneo-kazi na vifurushi lilivyosakinisha?</string>
     <string name="desktop_remove_button">Ondoa</string>
     <string name="desktop_not_installed">Eneo-kazi bado halijasakinishwa.</string>

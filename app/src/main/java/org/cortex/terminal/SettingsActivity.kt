@@ -7,6 +7,12 @@ import androidx.preference.ListPreference
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
 
+/** Draws its text in [font] (TypefaceSpan takes a Typeface only from Android 9). */
+private class FontSpan(private val font: android.graphics.Typeface) : android.text.style.MetricAffectingSpan() {
+    override fun updateDrawState(paint: android.text.TextPaint) { paint.typeface = font }
+    override fun updateMeasureState(paint: android.text.TextPaint) { paint.typeface = font }
+}
+
 class SettingsActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -35,9 +41,19 @@ class SettingsActivity : AppCompatActivity() {
         val p = org.cortex.terminal.view.Chrome.palette
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(p.bg))
         findViewById<android.view.View>(R.id.settings_root).setBackgroundColor(p.bg)
-        supportActionBar?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(p.bar))
+        // The bar: the app's color with a hairline under it, the title in the headline font (Alata)
+        val hairline = resources.displayMetrics.density.toInt().coerceAtLeast(1)
+        supportActionBar?.setBackgroundDrawable(
+            android.graphics.drawable.LayerDrawable(
+                arrayOf(android.graphics.drawable.ColorDrawable(p.outline), android.graphics.drawable.ColorDrawable(p.bar))
+            ).apply { setLayerInset(1, 0, 0, 0, hairline) }
+        )
+        supportActionBar?.elevation = 0f
+        val headline = androidx.core.content.res.ResourcesCompat.getFont(this, R.font.alata)
         supportActionBar?.title = android.text.SpannableString(getString(R.string.settings_title)).apply {
             setSpan(android.text.style.ForegroundColorSpan(p.text), 0, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(android.text.style.AbsoluteSizeSpan(22, true), 0, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            if (headline != null) setSpan(FontSpan(headline), 0, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         // The back arrow is the theme's own, white: on the light scheme it could not be seen
         androidx.appcompat.content.res.AppCompatResources.getDrawable(this, R.drawable.ic_arrow_back)?.let {
@@ -164,7 +180,7 @@ class SettingsActivity : AppCompatActivity() {
             findPreference<Preference>("desktop_open")?.setOnPreferenceClickListener {
                 val activity = requireActivity()
                 if (org.cortex.terminal.desktop.DesktopAddon.installedKind(activity) == null) {
-                    org.cortex.terminal.desktop.DesktopUi.startInstall { activity.finish() }
+                    org.cortex.terminal.desktop.DesktopUi.startInstall(activity) { activity.finish() }
                 } else {
                     startActivity(android.content.Intent(activity, org.cortex.terminal.desktop.DesktopActivity::class.java))
                 }

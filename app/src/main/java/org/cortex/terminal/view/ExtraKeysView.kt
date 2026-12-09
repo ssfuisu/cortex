@@ -78,6 +78,11 @@ class ExtraKeysView @JvmOverloads constructor(
     private var ctrlButton: Button? = null
     private var altButton: Button? = null
 
+    /** The terminal's monospace font, for the labels of the keys. */
+    private val keyFont: Typeface by lazy {
+        try { Typeface.createFromAsset(context.assets, "fonts/JetBrainsMono.ttf") } catch (e: Exception) { Typeface.MONOSPACE }
+    }
+
     /** Every key shown, to be drawn again when the color scheme changes. */
     private val keyButtons = mutableListOf<Button>()
 
@@ -173,7 +178,7 @@ class ExtraKeysView @JvmOverloads constructor(
                 textSize = if (label.length > 3) 11f else 13f
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
-                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                typeface = keyFont
                 styleKey(this, false)
                 isAllCaps = false
                 gravity = Gravity.CENTER

@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">درمیانہ</string>
     <string name="desktop_scale_large">بڑا</string>
     <string name="desktop_install_button">انسٹال کریں</string>
+    <string name="desktop_install_title">ڈیسک ٹاپ ڈاؤن لوڈ کریں؟</string>
+    <string name="desktop_install_message">XFCE، اس کی روزمرہ ایپس اور Firefox۔\nڈاؤن لوڈ: ~%1$s\nفون پر جگہ: ~%2$s</string>
     <string name="desktop_remove_confirm">ڈیسک ٹاپ اور اس کے انسٹال کردہ پیکجز ہٹا دیں؟</string>
     <string name="desktop_remove_button">ہٹائیں</string>
     <string name="desktop_not_installed">ڈیسک ٹاپ ابھی انسٹال نہیں ہے۔</string>

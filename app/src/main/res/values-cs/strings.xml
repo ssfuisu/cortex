@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">Střední</string>
     <string name="desktop_scale_large">Velká</string>
     <string name="desktop_install_button">Nainstalovat</string>
+    <string name="desktop_install_title">Stáhnout plochu?</string>
+    <string name="desktop_install_message">XFCE, jeho běžné aplikace a Firefox.\nStažení: ~%1$s\nMísto v telefonu: ~%2$s</string>
     <string name="desktop_remove_confirm">Odebrat plochu a balíčky, které nainstalovala?</string>
     <string name="desktop_remove_button">Odebrat</string>
     <string name="desktop_not_installed">Plocha zatím není nainstalovaná.</string>

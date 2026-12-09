@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">Mellan</string>
     <string name="desktop_scale_large">Stor</string>
     <string name="desktop_install_button">Installera</string>
+    <string name="desktop_install_title">Ladda ner skrivbordet?</string>
+    <string name="desktop_install_message">XFCE, dess vardagsappar och Firefox.\nNedladdning: ~%1$s\nUtrymme på telefonen: ~%2$s</string>
     <string name="desktop_remove_confirm">Ta bort skrivbordet och paketen det installerade?</string>
     <string name="desktop_remove_button">Ta bort</string>
     <string name="desktop_not_installed">Skrivbordet är inte installerat än.</string>

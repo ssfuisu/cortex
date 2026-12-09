@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">Keskikokoinen</string>
     <string name="desktop_scale_large">Suuri</string>
     <string name="desktop_install_button">Asenna</string>
+    <string name="desktop_install_title">Ladataanko työpöytä?</string>
+    <string name="desktop_install_message">XFCE, sen arkisovellukset ja Firefox.\nLataus: ~%1$s\nTilaa puhelimessa: ~%2$s</string>
     <string name="desktop_remove_confirm">Poistetaanko työpöytä ja sen asentamat paketit?</string>
     <string name="desktop_remove_button">Poista</string>
     <string name="desktop_not_installed">Työpöytää ei ole vielä asennettu.</string>

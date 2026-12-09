@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">Katamtaman</string>
     <string name="desktop_scale_large">Malaki</string>
     <string name="desktop_install_button">I-install</string>
+    <string name="desktop_install_title">I-download ang desktop?</string>
+    <string name="desktop_install_message">XFCE, ang mga pang-araw-araw na app nito at Firefox.\nDownload: ~%1$s\nEspasyo sa telepono: ~%2$s</string>
     <string name="desktop_remove_confirm">Alisin ang desktop at ang mga package na in-install nito?</string>
     <string name="desktop_remove_button">Alisin</string>
     <string name="desktop_not_installed">Hindi pa naka-install ang desktop.</string>

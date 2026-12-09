@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">Mellem</string>
     <string name="desktop_scale_large">Stor</string>
     <string name="desktop_install_button">Installer</string>
+    <string name="desktop_install_title">Hent skrivebordet?</string>
+    <string name="desktop_install_message">XFCE, dets hverdagsapps og Firefox.\nDownload: ~%1$s\nPlads på telefonen: ~%2$s</string>
     <string name="desktop_remove_confirm">Fjern skrivebordet og de pakker, det installerede?</string>
     <string name="desktop_remove_button">Fjern</string>
     <string name="desktop_not_installed">Skrivebordet er ikke installeret endnu.</string>

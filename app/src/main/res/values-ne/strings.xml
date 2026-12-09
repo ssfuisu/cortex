@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">मध्यम</string>
     <string name="desktop_scale_large">ठूलो</string>
     <string name="desktop_install_button">इन्स्टल गर्नुहोस्</string>
+    <string name="desktop_install_title">डेस्कटप डाउनलोड गर्ने?</string>
+    <string name="desktop_install_message">XFCE, यसका दैनिक एपहरू र Firefox।\nडाउनलोड: ~%1$s\nफोनमा ठाउँ: ~%2$s</string>
     <string name="desktop_remove_confirm">डेस्कटप र यसले इन्स्टल गरेका प्याकेजहरू हटाउने?</string>
     <string name="desktop_remove_button">हटाउनुहोस्</string>
     <string name="desktop_not_installed">डेस्कटप अझै इन्स्टल गरिएको छैन।</string>

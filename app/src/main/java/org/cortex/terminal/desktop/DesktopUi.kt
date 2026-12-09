@@ -1,19 +1,43 @@
 package org.cortex.terminal.desktop
 
 import android.app.Activity
+import android.text.format.Formatter
 import androidx.appcompat.app.AlertDialog
 import org.cortex.terminal.MainActivity
 import org.cortex.terminal.R
 import org.cortex.terminal.view.showInChrome
 
 /**
- * Actions of the desktop add-on: immediate XFCE + Firefox install without prompting, and removal confirmation.
+ * Actions of the desktop add-on: its installation and its removal, each asked first. Both run
+ * cortex-desktop in a new session of the terminal, where apt's progress can be read; [onStarted]
+ * closes the screen they were asked from, so that the terminal shows it.
  */
 object DesktopUi {
 
-    fun startInstall(onStarted: () -> Unit) {
-        MainActivity.pendingSessionCommand = DesktopAddon.installCommand()
-        onStarted()
+    /**
+     * What the installation takes, measured on Ubuntu 26.04 (arm64) from a new system: XFCE with its
+     * everyday apps 306 MB to download and 1.19 GB on disk, Firefox about 80 MB and 300 MB more.
+     */
+    const val INSTALL_DOWNLOAD_BYTES = 390_000_000L
+    const val INSTALL_DISK_BYTES = 1_500_000_000L
+
+    /** Asks whether to download the desktop (with about how much it takes), then installs it. */
+    fun startInstall(activity: Activity, onStarted: () -> Unit) {
+        AlertDialog.Builder(activity)
+            .setTitle(R.string.desktop_install_title)
+            .setMessage(
+                activity.getString(
+                    R.string.desktop_install_message,
+                    Formatter.formatShortFileSize(activity, INSTALL_DOWNLOAD_BYTES),
+                    Formatter.formatShortFileSize(activity, INSTALL_DISK_BYTES)
+                )
+            )
+            .setPositiveButton(R.string.desktop_install_button) { _, _ ->
+                MainActivity.pendingSessionCommand = DesktopAddon.installCommand()
+                onStarted()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .showInChrome()
     }
 
     fun showRemoveDialog(activity: Activity, onStarted: () -> Unit) {

@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">متوسط</string>
     <string name="desktop_scale_large">كبير</string>
     <string name="desktop_install_button">تثبيت</string>
+    <string name="desktop_install_title">تنزيل سطح المكتب؟</string>
+    <string name="desktop_install_message">XFCE وتطبيقاته اليومية وFirefox.\nالتنزيل: ~%1$s\nالمساحة على الهاتف: ~%2$s</string>
     <string name="desktop_remove_confirm">هل تريد إزالة سطح المكتب والحزم التي ثبّتها؟</string>
     <string name="desktop_remove_button">إزالة</string>
     <string name="desktop_not_installed">سطح المكتب غير مثبّت بعد.</string>

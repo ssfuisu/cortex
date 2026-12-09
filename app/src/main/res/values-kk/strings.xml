@@ -119,6 +119,8 @@
     <string name="desktop_scale_medium">Орташа</string>
     <string name="desktop_scale_large">Үлкен</string>
     <string name="desktop_install_button">Орнату</string>
+    <string name="desktop_install_title">Жұмыс үстелін жүктеу керек пе?</string>
+    <string name="desktop_install_message">XFCE, оның күнделікті қолданбалары және Firefox.\nЖүктеу: ~%1$s\nТелефондағы орын: ~%2$s</string>
     <string name="desktop_remove_confirm">Жұмыс үстелі мен ол орнатқан бумалар жойылсын ба?</string>
     <string name="desktop_remove_button">Жою</string>
     <string name="desktop_not_installed">Жұмыс үстелі әлі орнатылмаған.</string>
