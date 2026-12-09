@@ -13,6 +13,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -54,6 +55,8 @@ class DesktopActivity : AppCompatActivity() {
     private var connecting: LocalSocket? = null
     private var lastClipboardFromDesktop: String? = null
     private var started = false
+    /** How much of the view the on-screen keyboard takes now (it does not change the desktop's size). */
+    private var keyboardHeight = 0
     @Volatile
     private var generation = 0
 
@@ -69,6 +72,9 @@ class DesktopActivity : AppCompatActivity() {
         val density = resources.displayMetrics.density
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        // A video or a page being read is not touched for minutes: the screen stays on while this
+        // one shows (as it did before 1.29.1)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.statusBarColor = Color.BLACK
         window.navigationBarColor = p.bar
         WindowInsetsControllerCompat(window, window.decorView).apply {
@@ -81,7 +87,9 @@ class DesktopActivity : AppCompatActivity() {
             .getString(DesktopAddon.PREF_MOUSE_MODE, "touch") == "touchpad"
         desktop.heldModifiers = { held.toIntArray() }
         desktop.onModifiersUsed = { releaseModifiers() }
-        desktop.onViewSizeChanged = { w, h, widthChanged -> if (widthChanged) requestDesktopSize(w, h) }
+        // The keyboard taking part of the view leaves the desktop's size alone (the view follows the
+        // pointer instead): a new size only when the space without it changed (turned, split screen)
+        desktop.onViewSizeChanged = { w, h, _ -> requestDesktopSize(w, h) }
 
         status = TextView(this).apply {
             setTextColor(p.text)
@@ -122,6 +130,7 @@ class DesktopActivity : AppCompatActivity() {
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.displayCutout())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            keyboardHeight = maxOf(0, ime.bottom - bars.bottom)
             v.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
             insets
         }
@@ -378,11 +387,15 @@ class DesktopActivity : AppCompatActivity() {
         }
     }
 
-    /** The size of the X screen for this view, as the settings scale it. */
+    /**
+     * The size of the X screen for this view without the on-screen keyboard, as the settings scale it.
+     * Measured with the keyboard up (the screen opened from the terminal while it was), the desktop
+     * kept the short size, and once the keyboard went down its lower part stayed black.
+     */
     private fun viewDesktopSize(): Pair<Int, Int> {
         val metrics = resources.displayMetrics
         val w = if (desktop.width > 0) desktop.width else metrics.widthPixels
-        val h = if (desktop.height > 0) desktop.height else metrics.heightPixels
+        val h = if (desktop.height > 0) desktop.height + keyboardHeight else metrics.heightPixels
         val scale = PreferenceManager.getDefaultSharedPreferences(this)
             .getString(DesktopAddon.PREF_SCALE, "65")?.toIntOrNull() ?: 65
         return DesktopAddon.desktopSize(w, h, metrics.density, scale)
@@ -392,6 +405,7 @@ class DesktopActivity : AppCompatActivity() {
         val c = client ?: return
         if (w <= 0 || h <= 0) return
         val (dw, dh) = viewDesktopSize()
+        if (dw == c.width && dh == c.height) return
         thread(name = "Cortex-DesktopResize") {
             try {
                 c.requestSize(dw, dh)

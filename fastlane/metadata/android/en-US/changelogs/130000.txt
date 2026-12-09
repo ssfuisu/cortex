@@ -1,0 +1,1 @@
+Fixed: the desktop stayed black with only the pointer on it, when its size changed after the app connected (opened with the keyboard up, or the phone turned). Fixed: the lower part of the desktop stayed black when it was opened with the keyboard up. The screen stays on again while the desktop shows.

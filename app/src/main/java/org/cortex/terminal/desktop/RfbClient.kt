@@ -80,7 +80,6 @@ class RfbClient(input: InputStream, output: OutputStream, private val listener: 
     private var screenId = 0L
     private var screenFlags = 0L
     private var fullUpdateNext = false
-    private var awaitingPixels = false
     private var rowBuffer = ByteArray(0)
     /** [rowBuffer] read as little-endian ints: a pixel as the server sends it is 0x??RRGGBB. */
     private var rowInts: IntBuffer = IntBuffer.allocate(0)
@@ -230,14 +229,8 @@ class RfbClient(input: InputStream, output: OutputStream, private val listener: 
             val w = ins.readUnsignedShort()
             val h = ins.readUnsignedShort()
             when (val encoding = ins.readInt()) {
-                ENCODING_RAW -> {
-                    readRaw(x, y, w, h)
-                    awaitingPixels = false
-                }
-                ENCODING_COPY_RECT -> {
-                    readCopyRect(x, y, w, h)
-                    awaitingPixels = false
-                }
+                ENCODING_RAW -> readRaw(x, y, w, h)
+                ENCODING_COPY_RECT -> readCopyRect(x, y, w, h)
                 PSEUDO_CURSOR -> readCursor(x, y, w, h)
                 PSEUDO_DESKTOP_SIZE -> resize(w, h)
                 PSEUDO_EXTENDED_DESKTOP_SIZE -> readExtendedDesktopSize(x, y, w, h)
@@ -246,10 +239,13 @@ class RfbClient(input: InputStream, output: OutputStream, private val listener: 
             }
         }
         listener.onUpdateEnd()
-        // Keep requesting non-incremental full frames until pixel rectangles actually arrive
-        // for the current size; pseudo-only updates (ExtendedDesktopSize / Cursor) must not
-        // consume the full-frame request and leave a resized framebuffer black.
-        val full = fullUpdateNext || awaitingPixels
+        // One full (non-incremental) request after the size changed, then incremental ones. Xvnc
+        // answers every full request with the screen's layout (an ExtendedDesktopSize) in an update
+        // of its own, without pixels, and the pixels wait for the next request: asking for full ones
+        // until pixels came was an endless loop of layouts, and the desktop stayed black. The pixels
+        // are not lost: a full request, and a new size, mark the whole screen as changed on the
+        // server, so the next incremental request brings all of it.
+        val full = fullUpdateNext
         fullUpdateNext = false
         send { writeUpdateRequest(!full) }
     }
@@ -344,7 +340,6 @@ class RfbClient(input: InputStream, output: OutputStream, private val listener: 
             pixels = IntArray(w * h)
         }
         fullUpdateNext = true
-        awaitingPixels = true
         listener.onResize(w, h)
     }
 
