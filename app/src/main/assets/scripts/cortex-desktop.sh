@@ -1,7 +1,7 @@
 #!/bin/bash
 # cortex-desktop: a graphical Linux desktop (XFCE + Firefox) in Cortex, shown in the app's Desktop screen.
 #
-#   cortex-desktop install                    installs the XFCE desktop and Firefox
+#   cortex-desktop install [--minimal]        installs the XFCE desktop, its everyday apps and Firefox
 #   cortex-desktop start [--size WxH]         starts it (the app opens its screen)
 #   cortex-desktop stop | restart | status
 #   cortex-desktop remove                     removes what install added
@@ -24,6 +24,18 @@ DEFAULT_SIZE="1280x720"
 XFCE_PACKAGES="tigervnc-standalone-server tigervnc-tools dbus-x11 xauth x11-xserver-utils x11-utils
 xfonts-base fonts-dejavu-core xfce4 xfce4-terminal thunar mousepad
 adwaita-icon-theme-full librsvg2-common pulseaudio pulseaudio-utils xdg-utils curl ca-certificates"
+
+# The everyday programs and panel plugins of a full XFCE desktop (an image viewer, a calculator, a
+# PDF viewer, an archive manager, a media player, a task manager, screenshots, notifications, the
+# Whisker menu...). Left out: what needs hardware or system services Android does not give (CD
+# burning, battery, CPU frequency, sensors, Wi-Fi, disk mounting, power management, polkit).
+# --minimal skips them.
+XFCE_APPS="ristretto xfce4-screenshooter xfce4-taskmanager xfce4-notifyd xfce4-whiskermenu-plugin
+xfce4-clipman-plugin xfce4-notes-plugin xfce4-xkb-plugin xfce4-weather-plugin xfce4-systemload-plugin
+xfce4-cpugraph-plugin xfce4-netload-plugin xfce4-places-plugin xfce4-genmon-plugin xfce4-timer-plugin
+xfce4-smartbookmark-plugin xfce4-verve-plugin xfce4-pulseaudio-plugin xfce4-dict
+thunar-archive-plugin thunar-media-tags-plugin xarchiver atril galculator parole pavucontrol
+tango-icon-theme"
 
 die() {
     echo "cortex-desktop: $*" >&2
@@ -135,19 +147,21 @@ installed_kind() {
 }
 
 cmd_install() {
-    local kind="xfce" firefox=1
+    local kind="xfce" firefox=1 apps=1
     for arg in "$@"; do
         case "$arg" in
-            xfce|xfce4|--firefox) ;;
+            xfce|xfce4|--firefox|--full) ;;
             --no-firefox) firefox=0 ;;
+            --minimal) apps=0 ;;
             *) die "unknown option: $arg" ;;
         esac
     done
-    local packages="$XFCE_PACKAGES"
+    local packages="$XFCE_PACKAGES" app_packages=""
+    [ "$apps" = 1 ] && app_packages="$XFCE_APPS"
     # What was there before stays when the desktop is removed: only the packages installed here are listed
     as_root mkdir -p "$(dirname "$CONF")"
     local p pkg_list=""
-    for p in $packages; do
+    for p in $packages $app_packages; do
         dpkg-query -W -f='${Status}\n' "$p" 2>/dev/null | grep -q '^install ok installed' || pkg_list="$pkg_list$p"$'\n'
     done
     if [ -n "$pkg_list" ]; then
@@ -158,11 +172,21 @@ cmd_install() {
     for p in x-www-browser xdg-open; do
         [ "$(readlink "/usr/bin/$p" 2>/dev/null)" = /usr/local/bin/xdg-open ] && as_root rm -f "/usr/bin/$p"
     done
-    echo "Installing the XFCE desktop and Firefox. This downloads packages from Ubuntu's archive."
+    if [ "$apps" = 1 ]; then
+        echo "Installing the XFCE desktop, its everyday apps and Firefox. This downloads packages from Ubuntu's archive."
+    else
+        echo "Installing the XFCE desktop (minimal) and Firefox. This downloads packages from Ubuntu's archive."
+    fi
     as_root apt-get update || die "apt-get update failed"
     # shellcheck disable=SC2086
     as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $packages ||
         die "the packages could not be installed"
+    # The apps are extras: the desktop works without them, so one that fails does not stop it
+    if [ -n "$app_packages" ]; then
+        # shellcheck disable=SC2086
+        as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $app_packages ||
+            echo "cortex-desktop: some of the desktop's apps were not installed (see above)." >&2
+    fi
     if [ "$firefox" = 1 ]; then install_firefox || echo "cortex-desktop: Firefox was not installed (see above)." >&2; fi
     refresh_databases
     set_conf DESKTOP "$kind"
