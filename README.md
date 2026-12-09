@@ -96,10 +96,6 @@ Want a desktop with windows and a web browser? Open the menu and tap **Desktop**
 - How it works inside, in detail: [technical README](docs/TECHNICAL.md)
 - What changed in each version: [CHANGELOG](CHANGELOG.md)
 
-## Thanks
-
-- App icon: [@hasanelfalakiy](https://github.com/hasanelfalakiy)
-
 ---
 
 <p align="center">
