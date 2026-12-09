@@ -4,6 +4,26 @@ What changed in each version of Cortex Terminal, newest first. The release workf
 of a GitHub release from the section of its version here. Older versions are described on the
 [GitHub releases](https://github.com/ssfuisu/cortex/releases) page.
 
+## 1.29.4.3 (2026-12-09)
+
+### Changed
+
+- **The desktop comes with XFCE's everyday apps.** `cortex-desktop install` used to install only
+  the desktop, its terminal, file manager, text editor and Firefox. It now also installs an image
+  viewer (Ristretto), a PDF viewer (Atril), a calculator (Galculator), an archive manager
+  (Xarchiver, also in Thunar's menu), a media player (Parole), volume control (Pavucontrol and a
+  panel icon), a task manager, screenshots, notifications, the Whisker menu, the Tango icons and
+  the usual panel plugins (clipboard, notes, keyboard layout, weather, CPU, network, timer...).
+  This is about 117 MB more to download (458 MB on disk). What needs hardware or services Android
+  does not give (CD burning, battery, sensors, Wi-Fi, disk mounting, power management) is left out.
+  `cortex-desktop install --minimal` installs the desktop without the extra apps. If the desktop is
+  already installed, run `cortex-desktop install` again to add them.
+
+### For developers
+
+- Desktop: XFCE's everyday apps and panel plugins installed by default
+- New option: `cortex-desktop install --minimal`
+
 ## 1.29.4.2 (2026-12-08)
 
 ### Fixed

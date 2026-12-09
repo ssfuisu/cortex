@@ -1,0 +1,1 @@
+The desktop now comes with XFCE's everyday apps: an image viewer, PDF viewer, calculator, archive manager, media player, volume control, task manager, screenshots, notifications, the Whisker menu and the usual panel plugins. If the desktop is already installed, run "cortex-desktop install" again to add them. "cortex-desktop install --minimal" installs the desktop without them.
