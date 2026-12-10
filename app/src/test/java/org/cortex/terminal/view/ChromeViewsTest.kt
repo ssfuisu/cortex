@@ -219,18 +219,20 @@ class ChromeViewsTest {
         val view = TerminalView(activity)
         val info = EditorInfo()
         val ic = view.onCreateInputConnection(info)
-        assertEquals(1, info.initialSelStart)
-        assertEquals(1, info.initialSelEnd)
-        assertEquals(" ", ic.getTextBeforeCursor(100, 0).toString())
+        assertEquals(IME_SPACES, info.initialSelStart)
+        assertEquals(IME_SPACES, info.initialSelEnd)
+        assertEquals(" ".repeat(100), ic.getTextBeforeCursor(100, 0).toString())
         assertEquals("", ic.getTextAfterCursor(100, 0).toString())
-        // Deleting it (nothing to send to without a session) leaves it there for the next repeat
+        // Deleting one (nothing to send to without a session) leaves the rest for the next repeat, and
+        // the cursor one back, where the keyboard counts it (#93)
         assertTrue(ic.beginBatchEdit())
         assertTrue(ic.deleteSurroundingText(1, 0))
         assertFalse(ic.endBatchEdit())
         assertEquals(" ", ic.getTextBeforeCursor(1, 0).toString())
         val around = ic.getSurroundingText(10, 10, 0)!!
-        assertEquals(" ", around.text.toString())
-        assertEquals(1, around.selectionStart)
+        assertEquals(" ".repeat(10), around.text.toString())
+        assertEquals(10, around.selectionStart)
+        assertEquals(IME_SPACES - 1 - 10, around.offset)
     }
 
     @Test

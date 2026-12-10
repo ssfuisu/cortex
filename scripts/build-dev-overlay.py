@@ -14,6 +14,11 @@ Depends become "at least". Headers and static libraries are the same in every 2.
 update, while the runtime stays the patched libc6 that the app ships, so the pairing is sound for
 any 2.43 libc6, which is what lets the same overlay serve fresh installs and old ones.
 
+A second, smaller set ("--set runtime") is built the same way: libatomic1, which programs built by
+GCC for their atomic operations need (the Node.js that nvm installs will not start without it, #94),
+and which the minimal Ubuntu image does not have. Its only change: "gcc-NN-base (= version)" loses
+its version, so that it fits whatever gcc-NN-base the installation has.
+
 The result is a tar.gz with root-relative paths:
   usr/...                                   the package files
   var/lib/dpkg/info/<package>[:arch].*      list, md5sums and maintainer scripts, as dpkg writes them
@@ -23,6 +28,7 @@ Usage:
   build-dev-overlay.py --arch arm64 --out app/src/main/assets/devpkgs-arm64.tar.gz --keyring KEYRING.gpg
   build-dev-overlay.py --arch armhf --out devpkgs-arm.tar.gz --debs-dir DIR       (no download)
   build-dev-overlay.py --verify devpkgs-arm64.tar.gz --arch arm64                  (check an overlay)
+  build-dev-overlay.py --set runtime --arch arm64 --out runtimepkgs-arm64.tar.gz --keyring KEYRING.gpg
 """
 import argparse
 import gzip
@@ -37,12 +43,14 @@ import tarfile
 import tempfile
 
 PACKAGES = ("libc6-dev", "libc-dev-bin", "libcrypt-dev", "linux-libc-dev", "rpcsvc-proto")
+RUNTIME_PACKAGES = ("libatomic1",)
 TRIPLETS = {"arm64": "aarch64-linux-gnu", "armhf": "arm-linux-gnueabihf"}
 GLIBC_SERIES = "2.43"
 DEFAULT_MIRROR = "https://ports.ubuntu.com/ubuntu-ports/"
 DEFAULT_SUITES = ("resolute", "resolute-updates", "resolute-security")
 
 STATUS_PATH = "var/lib/cortex/devpkgs/status"
+RUNTIME_STATUS_PATH = "var/lib/cortex/runtimepkgs/status"
 INFO_DIR = "var/lib/dpkg/info/"
 MAINTAINER_SCRIPTS = ("preinst", "postinst", "prerm", "postrm")
 # Control members dpkg keeps in its info directory next to list and md5sums.
@@ -54,14 +62,19 @@ KNOWN_CONTROL_MEMBERS = ("control",) + KEPT_CONTROL_MEMBERS
 BENIGN_SCRIPT_LINE = re.compile(
     r'^(#.*|set -e|dpkg-maintscript-helper (symlink_to_dir|dir_to_symlink|rm_conffile|mv_conffile) .* -- "\$@")?$'
 )
+# A shared library's triggers only ask for ldconfig, which is a no-op in Cortex (the hook's loader finds
+# libraries without its cache). Any other trigger is not reviewed.
+BENIGN_TRIGGER_LINE = re.compile(r"^(#.*|activate-noawait ldconfig)?$")
 
 
 class OverlayError(Exception):
     pass
 
 
-def required_files(arch):
+def required_files(arch, kind="dev"):
     t = TRIPLETS[arch]
+    if kind == "runtime":
+        return ("usr/lib/%s/libatomic.so.1" % t,)
     return (
         "usr/include/stdio.h",
         "usr/include/limits.h",
@@ -142,13 +155,33 @@ def relax_depends(depends, libc6_floor, libcrypt1_floor):
     return re.sub(r"\b(libc6|libcrypt1) \(= [^)]*\)", repl, depends)
 
 
-def status_stanza(fields, libc6_floor, libcrypt1_floor):
+def relax_gcc_base(depends):
+    """Turn "gcc-NN-base (= V)" into "gcc-NN-base": any installed one fits the library."""
+    return re.sub(r"\b(gcc-\d+-base) \(= [^)]*\)", r"\1", depends)
+
+
+EXACT_PIN = {
+    "dev": re.compile(r"\b(?:libc6|libcrypt1) \(= [^)]*\)"),
+    "runtime": re.compile(r"\bgcc-\d+-base \(= [^)]*\)"),
+}
+
+
+def packages_of(kind):
+    return RUNTIME_PACKAGES if kind == "runtime" else PACKAGES
+
+
+def status_path_of(kind):
+    return RUNTIME_STATUS_PATH if kind == "runtime" else STATUS_PATH
+
+
+def status_stanza(fields, libc6_floor, libcrypt1_floor, kind="dev"):
     """The stanza dpkg would keep in its status file for an installed package."""
     out = []
     for key, lines in fields:
         if key == "Depends":
             value = lines[0].partition(":")[2].strip() + "".join(" " + l.strip() for l in lines[1:])
-            lines = ["Depends: " + relax_depends(value, libc6_floor, libcrypt1_floor)]
+            relaxed = relax_gcc_base(value) if kind == "runtime" else relax_depends(value, libc6_floor, libcrypt1_floor)
+            lines = ["Depends: " + relaxed]
         out.extend(lines)
         if key == "Package":
             out.append("Status: install ok installed")
@@ -192,10 +225,11 @@ def _tarinfo(name, mode, mtime, kind=tarfile.REGTYPE, linkname="", size=0):
     return ti
 
 
-def package_entries(deb, arch):
+def package_entries(deb, arch, kind="dev"):
     """Everything one .deb contributes: files, dpkg info files and the status stanza."""
     control = read_control_members(deb)
-    unknown = sorted(set(control) - set(KNOWN_CONTROL_MEMBERS))
+    known = KNOWN_CONTROL_MEMBERS + (("triggers",) if kind == "runtime" else ())
+    unknown = sorted(set(control) - set(known))
     if unknown:
         raise OverlayError("%s: control members %s are not handled by the overlay installer" % (deb, unknown))
     fields = parse_control(control["control"].decode("utf-8"))
@@ -203,8 +237,12 @@ def package_entries(deb, arch):
     version = field_value(fields, "Version")
     if field_value(fields, "Architecture") != arch:
         raise OverlayError("%s is for %s, not %s" % (deb, field_value(fields, "Architecture"), arch))
-    if name not in PACKAGES:
-        raise OverlayError("%s: %s is not one of %s" % (deb, name, ", ".join(PACKAGES)))
+    if name not in packages_of(kind):
+        raise OverlayError("%s: %s is not one of %s" % (deb, name, ", ".join(packages_of(kind))))
+    if "triggers" in control:
+        for line in control["triggers"].decode("utf-8").split("\n"):
+            if not BENIGN_TRIGGER_LINE.match(line.strip()):
+                raise OverlayError("%s: unreviewed trigger %r" % (name, line))
 
     for script in MAINTAINER_SCRIPTS:
         if script in control:
@@ -249,7 +287,7 @@ def package_entries(deb, arch):
         files.append(Entry(_tarinfo(d, 0o755, 0, tarfile.DIRTYPE)))
 
     info = [("list", ("\n".join(listing) + "\n").encode("utf-8"), 0o644)]
-    for member in KEPT_CONTROL_MEMBERS:
+    for member in KEPT_CONTROL_MEMBERS + ("triggers",):
         if member in control:
             info.append((member, control[member], 0o755 if member in MAINTAINER_SCRIPTS else 0o644))
     return {
@@ -262,34 +300,36 @@ def package_entries(deb, arch):
     }
 
 
-def build_overlay(deb_paths, arch, out_path, log=print):
+def build_overlay(deb_paths, arch, out_path, log=print, kind="dev"):
     if arch not in TRIPLETS:
         raise OverlayError("unsupported architecture %r" % arch)
+    wanted = packages_of(kind)
     packages = {}
     for deb in deb_paths:
-        pkg = package_entries(deb, arch)
+        pkg = package_entries(deb, arch, kind)
         if pkg["name"] in packages:
             raise OverlayError("two .deb files for %s" % pkg["name"])
         packages[pkg["name"]] = pkg
-    missing = [p for p in PACKAGES if p not in packages]
+    missing = [p for p in wanted if p not in packages]
     if missing:
         raise OverlayError("missing packages: %s" % ", ".join(missing))
 
-    libc = packages["libc6-dev"]["version"]
-    if packages["libc-dev-bin"]["version"] != libc:
-        raise OverlayError("libc6-dev %s and libc-dev-bin %s differ" % (libc, packages["libc-dev-bin"]["version"]))
-    if not libc.startswith(GLIBC_SERIES + "-"):
-        raise OverlayError("libc6-dev %s is not from glibc %s; the app's libc6 is" % (libc, GLIBC_SERIES))
-
-    libcrypt_floor = upstream_version(packages["libcrypt-dev"]["version"])
-    stanzas = [status_stanza(packages[p]["fields"], GLIBC_SERIES, libcrypt_floor) for p in PACKAGES]
+    libcrypt_floor = None
+    if kind == "dev":
+        libc = packages["libc6-dev"]["version"]
+        if packages["libc-dev-bin"]["version"] != libc:
+            raise OverlayError("libc6-dev %s and libc-dev-bin %s differ" % (libc, packages["libc-dev-bin"]["version"]))
+        if not libc.startswith(GLIBC_SERIES + "-"):
+            raise OverlayError("libc6-dev %s is not from glibc %s; the app's libc6 is" % (libc, GLIBC_SERIES))
+        libcrypt_floor = upstream_version(packages["libcrypt-dev"]["version"])
+    stanzas = [status_stanza(packages[p]["fields"], GLIBC_SERIES, libcrypt_floor, kind) for p in wanted]
     for stanza in stanzas:
-        for dep in re.findall(r"\b(?:libc6|libcrypt1) \(= [^)]*\)", stanza):
+        for dep in EXACT_PIN[kind].findall(stanza):
             raise OverlayError("an exact dependency survived the relaxation: %s" % dep)
 
     seen = {}
     entries = []
-    for p in PACKAGES:
+    for p in wanted:
         pkg = packages[p]
         for e in pkg["files"]:
             if e.info.name in seen:
@@ -299,7 +339,7 @@ def build_overlay(deb_paths, arch, out_path, log=print):
         for member, data, mode in pkg["info"]:
             entries.append(Entry(_tarinfo("%s%s.%s" % (INFO_DIR, pkg["prefix"], member), mode, 0, size=len(data)), data))
     status = "\n".join(stanzas).encode("utf-8")
-    entries.append(Entry(_tarinfo(STATUS_PATH, 0o644, 0, size=len(status)), status))
+    entries.append(Entry(_tarinfo(status_path_of(kind), 0o644, 0, size=len(status)), status))
 
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     tmp = out_path + ".tmp"
@@ -309,34 +349,35 @@ def build_overlay(deb_paths, arch, out_path, log=print):
                 for e in entries:
                     tf.addfile(e.info, io.BytesIO(e.data) if e.data is not None else None)
     try:
-        verify_overlay(tmp, arch)
+        verify_overlay(tmp, arch, kind)
     except BaseException:
         os.unlink(tmp)
         raise
     os.replace(tmp, out_path)
     log("overlay for %s: %s (%d files, %d bytes)" % (
-        arch, ", ".join("%s %s" % (p, packages[p]["version"]) for p in PACKAGES),
+        arch, ", ".join("%s %s" % (p, packages[p]["version"]) for p in wanted),
         sum(1 for e in entries if e.info.isfile() or e.info.issym()), os.path.getsize(out_path)))
 
 
 # --- checking an overlay ------------------------------------------------------------------------
 
 
-def verify_overlay(path, arch):
+def verify_overlay(path, arch, kind="dev"):
     """Raise OverlayError unless the overlay is complete and consistent with its own dpkg records."""
+    status_path = status_path_of(kind)
     with tarfile.open(path, "r:gz") as tf:
         members = {m.name: m for m in tf.getmembers()}
 
         def data(name):
             return tf.extractfile(members[name]).read()
 
-        for needed in required_files(arch):
+        for needed in required_files(arch, kind):
             if needed not in members:
                 raise OverlayError("required file %s is missing" % needed)
-        if STATUS_PATH not in members:
-            raise OverlayError("%s is missing" % STATUS_PATH)
+        if status_path not in members:
+            raise OverlayError("%s is missing" % status_path)
 
-        stanzas = [s for s in data(STATUS_PATH).decode("utf-8").split("\n\n") if s.strip()]
+        stanzas = [s for s in data(status_path).decode("utf-8").split("\n\n") if s.strip()]
         names = []
         listed = set()
         for stanza in stanzas:
@@ -348,8 +389,8 @@ def verify_overlay(path, arch):
             if field_value(fields, "Architecture") != arch:
                 raise OverlayError("%s: architecture is not %s" % (name, arch))
             depends = field_value(fields, "Depends") or ""
-            if re.search(r"\b(libc6|libcrypt1) \(= ", depends):
-                raise OverlayError("%s: Depends still pins an exact libc6/libcrypt1: %s" % (name, depends))
+            if EXACT_PIN[kind].search(depends):
+                raise OverlayError("%s: Depends still pins an exact version: %s" % (name, depends))
             prefix = info_prefix(name, arch, field_value(fields, "Multi-Arch"))
             for needed in ("list", "md5sums"):
                 if INFO_DIR + prefix + "." + needed not in members:
@@ -365,8 +406,8 @@ def verify_overlay(path, arch):
                     raise OverlayError("%s: %s is in md5sums but not in the overlay" % (name, rel))
                 if hashlib.md5(data(rel)).hexdigest() != digest:
                     raise OverlayError("%s: checksum of %s differs from md5sums" % (name, rel))
-        if sorted(names) != sorted(PACKAGES):
-            raise OverlayError("status holds %s, expected %s" % (sorted(names), sorted(PACKAGES)))
+        if sorted(names) != sorted(packages_of(kind)):
+            raise OverlayError("status holds %s, expected %s" % (sorted(names), sorted(packages_of(kind))))
         for name in members:
             if name.startswith(("var/lib/dpkg/", "var/lib/cortex/")):
                 continue
@@ -377,7 +418,7 @@ def verify_overlay(path, arch):
 # --- downloading --------------------------------------------------------------------------------
 
 
-def download_debs(arch, dest, keyring, mirror=DEFAULT_MIRROR, suites=DEFAULT_SUITES):
+def download_debs(arch, dest, keyring, mirror=DEFAULT_MIRROR, suites=DEFAULT_SUITES, kind="dev"):
     """apt-get download of the five packages from the Ubuntu archive, with the archive keyring checking
     the signatures, in an apt configuration of its own that ignores the machine's sources."""
     keyring = os.path.abspath(keyring)
@@ -409,7 +450,7 @@ def download_debs(arch, dest, keyring, mirror=DEFAULT_MIRROR, suites=DEFAULT_SUI
         ]
         subprocess.run(["apt-get"] + opts + ["update"], check=True)
         os.makedirs(dest, exist_ok=True)
-        subprocess.run(["apt-get"] + opts + ["download"] + list(PACKAGES), check=True, cwd=dest)
+        subprocess.run(["apt-get"] + opts + ["download"] + list(packages_of(kind)), check=True, cwd=dest)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return sorted(os.path.join(dest, f) for f in os.listdir(dest) if f.endswith(".deb"))
@@ -418,6 +459,8 @@ def download_debs(arch, dest, keyring, mirror=DEFAULT_MIRROR, suites=DEFAULT_SUI
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--arch", required=True, choices=sorted(TRIPLETS))
+    ap.add_argument("--set", default="dev", choices=("dev", "runtime"),
+                    help="dev: libc6-dev and its dependencies (default); runtime: libatomic1")
     ap.add_argument("--out", help="overlay to write (tar.gz)")
     ap.add_argument("--debs-dir", help="use the .deb files in this directory instead of downloading them")
     ap.add_argument("--keyring", help="Ubuntu archive keyring that signs the downloaded indexes")
@@ -427,7 +470,7 @@ def main(argv=None):
     downloaded = None
     try:
         if args.verify:
-            verify_overlay(args.verify, args.arch)
+            verify_overlay(args.verify, args.arch, args.set)
             print("%s is consistent" % args.verify)
             return 0
         if not args.out:
@@ -438,8 +481,8 @@ def main(argv=None):
             if not args.keyring:
                 ap.error("--keyring is required when downloading")
             downloaded = tempfile.mkdtemp(prefix="devpkgs-debs-")
-            debs = download_debs(args.arch, downloaded, args.keyring, args.mirror)
-        build_overlay(debs, args.arch, args.out)
+            debs = download_debs(args.arch, downloaded, args.keyring, args.mirror, kind=args.set)
+        build_overlay(debs, args.arch, args.out, kind=args.set)
         return 0
     except (OverlayError, subprocess.CalledProcessError) as e:
         print("ERROR: %s" % e, file=sys.stderr)

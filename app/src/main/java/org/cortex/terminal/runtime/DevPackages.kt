@@ -67,10 +67,42 @@ object DevPackages {
      * The overlay in the APK. The build stores the .tar.gz assets unpacked (as .tar: the APK compresses them
      * as a whole), so the plain name comes first, the way findBootstrapAsset does it.
      */
-    fun assetNames(is64Bit: Boolean): List<String> {
-        val base = if (is64Bit) "devpkgs-arm64" else "devpkgs-arm"
-        return listOf("$base.tar", "$base.tar.gz")
+    fun assetNames(is64Bit: Boolean): List<String> = DEV.assetNames(is64Bit)
+
+    /**
+     * A set of packages that comes with the app as an overlay (see scripts/build-dev-overlay.py):
+     * unpacked into the root file system and registered in dpkg's database, once.
+     *
+     * @param glibcSeries the glibc the set was built for, or null when any libc6 does
+     */
+    internal class Spec(
+        val label: String,
+        val packages: List<String>,
+        val assetBase: String,
+        val statusResource: String,
+        val doneMarker: String,
+        val glibcSeries: String?
+    ) {
+        /** The overlay in the APK, unpacked (.tar, as the build stores it) or not. */
+        fun assetNames(is64Bit: Boolean): List<String> {
+            val base = "$assetBase-${if (is64Bit) "arm64" else "arm"}"
+            return listOf("$base.tar", "$base.tar.gz")
+        }
     }
+
+    internal val DEV = Spec(
+        "C development packages", PACKAGES, "devpkgs", STATUS_RESOURCE, DONE_MARKER, GLIBC_SERIES
+    )
+
+    /**
+     * libatomic1: GCC's library for atomic operations that the processor cannot do in one instruction.
+     * Programs built by GCC need it, the Node.js that nvm installs among them (#94); the minimal Ubuntu
+     * image has no package that brings it.
+     */
+    internal val RUNTIME = Spec(
+        "Runtime libraries", listOf("libatomic1"), "runtimepkgs",
+        "var/lib/cortex/runtimepkgs/status", "var/lib/cortex/runtimepkgs/installed", null
+    )
 
     private val installing = java.util.concurrent.locks.ReentrantLock()
 
@@ -86,24 +118,34 @@ object DevPackages {
         openOverlay: () -> InputStream?,
         extract: (tar: File, root: File) -> Boolean,
         log: (String) -> Unit = {}
+    ): Outcome = ensureInstalled(DEV, root, tmpDir, openOverlay, extract, log)
+
+    internal fun ensureInstalled(
+        spec: Spec,
+        root: File,
+        tmpDir: File,
+        openOverlay: () -> InputStream?,
+        extract: (tar: File, root: File) -> Boolean,
+        log: (String) -> Unit = {}
     ): Outcome {
         if (!installing.tryLock()) return Outcome(Result.BUSY, "another thread is installing")
         return try {
-            install(root, tmpDir, openOverlay, extract).also { log("C development packages: $it") }
+            install(spec, root, tmpDir, openOverlay, extract).also { log("${spec.label}: $it") }
         } catch (t: Throwable) {
-            Outcome(Result.FAILED, t.toString()).also { log("C development packages: $it") }
+            Outcome(Result.FAILED, t.toString()).also { log("${spec.label}: $it") }
         } finally {
             installing.unlock()
         }
     }
 
     private fun install(
+        spec: Spec,
         root: File,
         tmpDir: File,
         openOverlay: () -> InputStream?,
         extract: (File, File) -> Boolean
     ): Outcome {
-        val marker = File(root, DONE_MARKER)
+        val marker = File(root, spec.doneMarker)
         if (marker.exists()) return Outcome(Result.ALREADY_DONE)
 
         val statusFile = File(root, "var/lib/dpkg/status")
@@ -111,10 +153,10 @@ object DevPackages {
         val status = statusFile.readText()
         val libc = installedVersion(status, "libc6")
             ?: return Outcome(Result.NOT_POSSIBLE, "libc6 is not installed")
-        if (!libc.startsWith("$GLIBC_SERIES-")) {
-            return Outcome(Result.NOT_POSSIBLE, "libc6 $libc is not from glibc $GLIBC_SERIES")
+        if (spec.glibcSeries != null && !libc.startsWith("${spec.glibcSeries}-")) {
+            return Outcome(Result.NOT_POSSIBLE, "libc6 $libc is not from glibc ${spec.glibcSeries}")
         }
-        val present = PACKAGES.filter { isInstalled(status, it) }
+        val present = spec.packages.filter { isInstalled(status, it) }
         if (present.isNotEmpty()) {
             writeMarker(marker, "already registered: ${present.joinToString()}")
             return Outcome(Result.NOT_NEEDED, present.joinToString())
@@ -125,13 +167,13 @@ object DevPackages {
             overlay.close()
             return Outcome(Result.BUSY, "dpkg is in use")
         }
-        val tar = File(tmpDir, "devpkgs.tar")
+        val tar = File(tmpDir, "${spec.assetBase}.tar")
         try {
             tmpDir.mkdirs()
             overlay.use { raw -> unpackedStream(raw).use { plain -> tar.outputStream().use { plain.copyTo(it) } } }
             if (!extract(tar, root)) return Outcome(Result.FAILED, "unpacking failed")
 
-            val additions = File(root, STATUS_RESOURCE)
+            val additions = File(root, spec.statusResource)
             if (!additions.isFile) return Outcome(Result.FAILED, "overlay has no status stanzas")
             val merged = synchronized(DpkgStatus.lock) {
                 val current = statusFile.readText()
@@ -140,9 +182,9 @@ object DevPackages {
                 updated != null
             }
             val after = statusFile.readText()
-            val missing = PACKAGES.filter { !isInstalled(after, it) }
+            val missing = spec.packages.filter { !isInstalled(after, it) }
             if (missing.isNotEmpty()) return Outcome(Result.FAILED, "not registered: ${missing.joinToString()}")
-            writeMarker(marker, "libc6 $libc: ${PACKAGES.joinToString()}")
+            writeMarker(marker, "libc6 $libc: ${spec.packages.joinToString()}")
             return Outcome(Result.INSTALLED, if (merged) "libc6 $libc" else "libc6 $libc, already merged")
         } finally {
             tar.delete()
