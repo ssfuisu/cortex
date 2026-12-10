@@ -15,6 +15,7 @@
 extra-rootfs/
 hook-libs/
 /app/src/main/assets/devpkgs-*.tar.gz
+/app/src/main/assets/runtimepkgs-*.tar.gz
 __pycache__/
 
 *.p12

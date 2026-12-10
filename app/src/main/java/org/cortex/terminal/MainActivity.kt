@@ -618,7 +618,7 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 android.util.Log.e("MainActivity", "Startup ensureUbuntuSources failed", e)
             }
-            // libc6-dev and its dependencies, for older installations that never had them
+            // libc6-dev and its dependencies, and libatomic1, for older installations that never had them
             try {
                 BootstrapManager.ensureDevPackages(app, root)
             } catch (e: Exception) {

@@ -369,4 +369,47 @@ class DevPackagesTest {
             assertTrue("size $size: ${outcome}", outcome.result == DevPackages.Result.INSTALLED || outcome.result == DevPackages.Result.FAILED)
         }
     }
+
+    @Test
+    fun theRuntimeLibrariesAreASetOfTheirOwnForAnyLibc6() {
+        // An older glibc than the C development set needs: libatomic1 only asks for libc6 (>= 2.17)
+        val root = newRoot("${stanza("libc6", "2.42-0ubuntu3", "hold ok installed")}\n$bash\n")
+        var calls = 0
+        val outcome = DevPackages.ensureInstalled(
+            spec = DevPackages.RUNTIME,
+            root = root,
+            tmpDir = File(root, "cache"),
+            openOverlay = { ByteArrayInputStream(gz("fake tar".toByteArray())) },
+            extract = { _, dest ->
+                calls++
+                File(dest, "usr/lib/aarch64-linux-gnu").mkdirs()
+                File(dest, "usr/lib/aarch64-linux-gnu/libatomic.so.1.2.0").writeText("elf")
+                File(dest, DevPackages.RUNTIME.statusResource).apply { parentFile!!.mkdirs() }
+                    .writeText(stanza("libatomic1", "16-20260322-1ubuntu1", extra = "Depends: gcc-16-base, libc6 (>= 2.17)\n"))
+                true
+            }
+        )
+        assertEquals(outcome.toString(), DevPackages.Result.INSTALLED, outcome.result)
+        assertEquals(1, calls)
+        val status = File(root, "var/lib/dpkg/status").readText()
+        assertTrue(DevPackages.isInstalled(status, "libatomic1"))
+        assertTrue(File(root, DevPackages.RUNTIME.doneMarker).exists())
+        // The C development set is another one: its marker is not touched
+        assertFalse(File(root, DevPackages.DONE_MARKER).exists())
+        assertEquals(listOf("runtimepkgs-arm64.tar", "runtimepkgs-arm64.tar.gz"), DevPackages.RUNTIME.assetNames(true))
+        assertEquals(listOf("devpkgs-arm.tar", "devpkgs-arm.tar.gz"), DevPackages.assetNames(false))
+    }
+
+    @Test
+    fun libatomic1InstalledByTheUserIsLeftAlone() {
+        val root = newRoot("$libc\n$bash\n${stanza("libatomic1", "16-20260322-1ubuntu1")}\n")
+        val outcome = DevPackages.ensureInstalled(
+            spec = DevPackages.RUNTIME,
+            root = root,
+            tmpDir = File(root, "cache"),
+            openOverlay = { error("must not be opened") },
+            extract = { _, _ -> error("must not be unpacked") }
+        )
+        assertEquals(DevPackages.Result.NOT_NEEDED, outcome.result)
+    }
 }

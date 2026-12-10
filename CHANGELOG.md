@@ -4,6 +4,26 @@ What changed in each version of Cortex Terminal, newest first. The release workf
 of a GitHub release from the section of its version here. Older versions are described on the
 [GitHub releases](https://github.com/ssfuisu/cortex/releases) page.
 
+## 1.30.2 (2026-12-10)
+
+### Fixed
+
+- **Node.js from nvm did not start: `libatomic.so.1: cannot open shared object file`**
+  ([#94](https://github.com/ssfuisu/cortex/issues/94)). The Node.js builds from nodejs.org (what
+  `nvm install` downloads; v26 LTS among them) need GCC's `libatomic1`, which the minimal Ubuntu image
+  does not have. It now comes with the app, as Ubuntu's own package registered in dpkg (so `apt` sees
+  it as installed and updates it): put in place when the system is set up, and on the first start of
+  this version for an installation that has it already. Checked with Node.js v26.15.0 for arm64: the
+  error before, `node -v` working after.
+- **Korean (Hangul) did not combine after Backspace: `ㅎㅏㄴ한글` instead of `한글`**
+  ([#93](https://github.com/ssfuisu/cortex/issues/93)). The keyboard keeps count of where its cursor
+  is; after a delete it counted one back, while the app said the cursor had stayed where it was. As
+  that was the same as the time before, Android passed nothing on, and the next syllable seemed to the
+  keyboard to begin somewhere else: it gave it up and typed its letters one by one. The keyboard's
+  line is now kept the way an editor keeps it (longer after what it commits, shorter after what it
+  deletes), so the cursor the app reports is always the one the keyboard expects. A held backspace
+  still keeps deleting.
+
 ## 1.30.1 (2026-12-09)
 
 ### Changed

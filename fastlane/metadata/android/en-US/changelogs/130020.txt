@@ -1,0 +1,1 @@
+Fixed: Node.js installed with nvm did not start (libatomic.so.1 missing); the library now comes with the app. Fixed: Korean (Hangul) syllables were broken into letters after Backspace.

@@ -358,5 +358,57 @@ class HelperTest(unittest.TestCase):
         self.assertIsNone(overlay.field_value(fields, "Depends"))
 
 
+@unittest.skipUnless(shutil.which("dpkg-deb"), "dpkg-deb is needed to build the fixtures")
+class RuntimeOverlayTest(unittest.TestCase):
+    """The runtime set: libatomic1 (#94)."""
+
+    GCC = "16-20260322-1ubuntu1"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="runtime-overlay-test-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def deb(self, arch="arm64", triggers="# Triggers added by dh_makeshlibs\nactivate-noawait ldconfig\n"):
+        t = overlay.TRIPLETS[arch]
+        meta = dict(version=self.GCC, multiarch="same",
+                    depends="gcc-16-base (= %s), libc6 (>= 2.17)" % self.GCC,
+                    control_members={"triggers": triggers, "shlibs": "libatomic 1 libatomic1 (>= 4.8)\n"})
+        return make_deb(self.tmp, "libatomic1", arch, {"usr/lib/%s/libatomic.so.1.2.0" % t: b"\x7fELF atomic"}, meta,
+                        symlinks={"usr/lib/%s/libatomic.so.1" % t: "libatomic.so.1.2.0",
+                                  "usr/share/doc/libatomic1": "gcc-16-base"})
+
+    def build(self, arch="arm64", **kwargs):
+        out = os.path.join(self.tmp, "runtime-%s.tar.gz" % arch)
+        overlay.build_overlay([self.deb(arch, **kwargs)], arch, out, log=lambda _: None, kind="runtime")
+        return out
+
+    def test_builds_libatomic1_for_both_architectures(self):
+        for arch in ("arm64", "armhf"):
+            out = self.build(arch)
+            overlay.verify_overlay(out, arch, "runtime")
+            with tarfile.open(out, "r:gz") as tf:
+                names = set(tf.getnames())
+                status = tf.extractfile(overlay.RUNTIME_STATUS_PATH).read().decode()
+            t = overlay.TRIPLETS[arch]
+            self.assertIn("usr/lib/%s/libatomic.so.1" % t, names)
+            self.assertIn("var/lib/dpkg/info/libatomic1:%s.triggers" % arch, names)
+            self.assertIn("var/lib/dpkg/info/libatomic1:%s.shlibs" % arch, names)
+            self.assertIn("Status: install ok installed", status)
+            # Any gcc-16-base fits; libc6's range is left as it is
+            self.assertIn("Depends: gcc-16-base, libc6 (>= 2.17)", status)
+
+    def test_refuses_a_trigger_nobody_reviewed(self):
+        with self.assertRaises(overlay.OverlayError):
+            self.build(triggers="interest-noawait /usr/lib\n")
+
+    def test_the_dev_set_does_not_take_libatomic1(self):
+        with self.assertRaises(overlay.OverlayError):
+            overlay.build_overlay([self.deb()], "arm64", os.path.join(self.tmp, "x.tar.gz"), log=lambda _: None)
+
+    def test_relax_gcc_base_drops_only_the_exact_version(self):
+        self.assertEqual("gcc-16-base, libc6 (>= 2.17)", overlay.relax_gcc_base("gcc-16-base (= 16-1), libc6 (>= 2.17)"))
+        self.assertEqual("gcc-16-base (>= 16)", overlay.relax_gcc_base("gcc-16-base (>= 16)"))
+
+
 if __name__ == "__main__":
     unittest.main()

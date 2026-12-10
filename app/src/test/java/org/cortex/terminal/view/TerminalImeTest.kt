@@ -53,18 +53,97 @@ class TerminalImeTest {
         assertEquals(0, attrs.inputType and InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD)
 
         assertTrue(ic.setComposingText("ㅎ", 1))
-        assertEquals(" ㅎ", ic.getTextBeforeCursor(10, 0).toString())
-        assertEquals(" ㅎ", ic.getSurroundingText(10, 10, 0)?.text.toString())
-        assertEquals(" ㅎ", ic.getExtractedText(ExtractedTextRequest(), 0)?.text.toString())
+        assertEquals("         ㅎ", ic.getTextBeforeCursor(10, 0).toString())
+        assertEquals("         ㅎ", ic.getSurroundingText(10, 10, 0)?.text.toString())
+        assertTrue(ic.getExtractedText(ExtractedTextRequest(), 0)?.text.toString().endsWith(" ㅎ"))
 
         assertTrue(ic.setComposingText("하", 1))
-        assertEquals(" 하", ic.getTextBeforeCursor(10, 0).toString())
+        assertEquals(" 하", ic.getTextBeforeCursor(2, 0).toString())
 
         sent.reset()
         assertTrue(ic.commitText("하", 1))
         // "하" was already pushed while composing, so committing it must not duplicate or delete it
         assertEquals(0, sent.size())
-        assertEquals(" ", ic.getTextBeforeCursor(10, 0).toString())
+        assertEquals("  ", ic.getTextBeforeCursor(2, 0).toString())
+    }
+
+    /** Where the keyboard's cursor is, as the connection tells it. */
+    private fun cursorOf(ic: android.view.inputmethod.InputConnection): Int {
+        val t = ic.getExtractedText(ExtractedTextRequest(), 0)!!
+        assertEquals(t.selectionStart, t.selectionEnd)
+        return t.startOffset + t.selectionStart
+    }
+
+    @Test
+    fun theCursorMovesAsTheKeyboardExpectsAfterCommitsAndDeletes() {
+        val attrs = EditorInfo()
+        val ic = view.onCreateInputConnection(attrs)
+        val start = cursorOf(ic)
+        assertEquals(attrs.initialSelStart, start)
+
+        // 한 composed then committed: the cursor is one further, as in an editor
+        ic.setComposingText("ㅎ", 1)
+        ic.setComposingText("한", 1)
+        ic.commitText("한", 1)
+        assertEquals(start + 1, cursorOf(ic))
+        // A syllable finished in place does not move the cursor
+        ic.setComposingText("글", 1)
+        ic.finishComposingText()
+        assertEquals(start + 2, cursorOf(ic))
+
+        // Backspace, both ways a keyboard sends it: one back each time (#93: it stayed where it was)
+        sent.reset()
+        ic.deleteSurroundingText(1, 0)
+        assertEquals(start + 1, cursorOf(ic))
+        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
+        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
+        assertEquals(start, cursorOf(ic))
+        assertEquals(listOf(0x7f, 0x7f), sent.toByteArray().map { it.toInt() and 0xff })
+
+        // The next syllable is composed where the keyboard's cursor is, and whole
+        sent.reset()
+        ic.setComposingText("ㅎ", 1)
+        ic.setComposingText("하", 1)
+        ic.setComposingText("한", 1)
+        assertEquals(start + 1, cursorOf(ic))
+        ic.beginBatchEdit()
+        ic.commitText("한", 1)
+        ic.setComposingText("ㄱ", 1)
+        ic.endBatchEdit()
+        ic.setComposingText("그", 1)
+        ic.setComposingText("글", 1)
+        ic.commitText("글", 1)
+        assertEquals(start + 2, cursorOf(ic))
+        // What reached the terminal reads 한글 once the deletes are applied
+        assertEquals("한글", applyDeletes(sent.toString(Charsets.UTF_8.name())))
+    }
+
+    @Test
+    fun aHeldBackspaceFindsSpacesForLongAndEnterGivesThemBack() {
+        val attrs = EditorInfo()
+        val ic = view.onCreateInputConnection(attrs)
+        val start = cursorOf(ic)
+        repeat(200) { ic.deleteSurroundingText(1, 0) }
+        assertEquals(start - 200, cursorOf(ic))
+        assertTrue(ic.getTextBeforeCursor(1, 0)!!.isNotEmpty())
+        ic.commitText("\n", 1)
+        assertEquals(start, cursorOf(ic))
+    }
+
+    /** The text a line editor ends up with: each DEL (0x7f) takes the character before it away. */
+    private fun applyDeletes(s: String): String {
+        val out = StringBuilder()
+        var i = 0
+        while (i < s.length) {
+            val cp = s.codePointAt(i)
+            if (cp == 0x7f) {
+                if (out.isNotEmpty()) out.setLength(out.length - Character.charCount(out.codePointBefore(out.length)))
+            } else {
+                out.appendCodePoint(cp)
+            }
+            i += Character.charCount(cp)
+        }
+        return out.toString()
     }
 
     @Test

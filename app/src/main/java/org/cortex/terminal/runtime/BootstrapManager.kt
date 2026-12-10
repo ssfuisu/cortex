@@ -500,26 +500,30 @@ object BootstrapManager {
 
     /**
      * Installs the C development packages (libc6-dev and what it needs) that the pinned glibc keeps apt
-     * from installing, see [DevPackages]. Unpacks about 17 MB, so call it from a background thread.
+     * from installing, and the runtime libraries the minimal image lacks (libatomic1), see [DevPackages].
+     * Unpacks about 17 MB, so call it from a background thread.
      */
     fun ensureDevPackages(context: Context, root: File) {
-        val outcome = DevPackages.ensureInstalled(
-            root = root,
-            tmpDir = context.cacheDir,
-            openOverlay = {
-                DevPackages.assetNames(Process.is64Bit()).firstNotNullOfOrNull { name ->
-                    try {
-                        context.assets.open(name)
-                    } catch (e: java.io.IOException) {
-                        null
+        for (spec in listOf(DevPackages.DEV, DevPackages.RUNTIME)) {
+            val outcome = DevPackages.ensureInstalled(
+                spec = spec,
+                root = root,
+                tmpDir = context.cacheDir,
+                openOverlay = {
+                    spec.assetNames(Process.is64Bit()).firstNotNullOfOrNull { name ->
+                        try {
+                            context.assets.open(name)
+                        } catch (e: java.io.IOException) {
+                            null
+                        }
                     }
-                }
-            },
-            extract = { tar, dest -> extractTarInto(tar, dest) },
-            log = { Log.i(TAG, it) }
-        )
-        if (outcome.result == DevPackages.Result.FAILED) {
-            Log.e(TAG, "C development packages were not installed: $outcome")
+                },
+                extract = { tar, dest -> extractTarInto(tar, dest) },
+                log = { Log.i(TAG, it) }
+            )
+            if (outcome.result == DevPackages.Result.FAILED) {
+                Log.e(TAG, "${spec.label} were not installed: $outcome")
+            }
         }
     }
 

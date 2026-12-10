@@ -345,7 +345,10 @@ jobs:
           # pinned glibc (DevPackages.kt). The indexes are checked against the pinned archive keyring.
           python3 scripts/build-dev-overlay.py --arch arm64 --keyring app/src/main/assets/ubuntu-archive-keyring.gpg --out app/src/main/assets/devpkgs-arm64.tar.gz
           python3 scripts/build-dev-overlay.py --arch armhf --keyring app/src/main/assets/ubuntu-archive-keyring.gpg --out app/src/main/assets/devpkgs-arm.tar.gz
-          ls -lh app/src/main/assets/devpkgs-*
+          # libatomic1 (#94: the Node.js that nvm installs needs it), registered the same way (DevPackages.RUNTIME)
+          python3 scripts/build-dev-overlay.py --set runtime --arch arm64 --keyring app/src/main/assets/ubuntu-archive-keyring.gpg --out app/src/main/assets/runtimepkgs-arm64.tar.gz
+          python3 scripts/build-dev-overlay.py --set runtime --arch armhf --keyring app/src/main/assets/ubuntu-archive-keyring.gpg --out app/src/main/assets/runtimepkgs-arm.tar.gz
+          ls -lh app/src/main/assets/devpkgs-* app/src/main/assets/runtimepkgs-*
 
       # Static Go programs (hook/go_programs.c, gosys/): built for AArch64, patched like the hook does
       # and run with qemu-user on a root file system of Ubuntu's own arm64 packages. It also makes
@@ -504,14 +507,14 @@ jobs:
 
           # 1. Strip opposite arch assets from 64-bit APK to minimize download size
           echo "Optimizing 64-bit APK size: stripping 32-bit assets..."
-          zip -d "$ARM64_RAW" "assets/bootstrap-arm.tar*" "assets/devpkgs-arm.tar*" "assets/libcortex-hook-arm.so" || true
+          zip -d "$ARM64_RAW" "assets/bootstrap-arm.tar*" "assets/devpkgs-arm.tar*" "assets/runtimepkgs-arm.tar*" "assets/libcortex-hook-arm.so" || true
           $ZIPALIGN -f -p 4 "$ARM64_RAW" release-apks/arm64-aligned.apk
           sign_apk release-apks/arm64-aligned.apk release-apks/Cortex-arm64-v8a-signed.apk
           rm -f release-apks/arm64-aligned.apk
 
           # 2. Strip opposite arch assets from 32-bit APK to minimize download size
           echo "Optimizing 32-bit APK size: stripping 64-bit assets..."
-          zip -d "$ARM32_RAW" "assets/bootstrap-arm64.tar*" "assets/devpkgs-arm64.tar*" "assets/libcortex-hook-arm64.so" || true
+          zip -d "$ARM32_RAW" "assets/bootstrap-arm64.tar*" "assets/devpkgs-arm64.tar*" "assets/runtimepkgs-arm64.tar*" "assets/libcortex-hook-arm64.so" || true
           $ZIPALIGN -f -p 4 "$ARM32_RAW" release-apks/arm32-aligned.apk
           sign_apk release-apks/arm32-aligned.apk release-apks/Cortex-armeabi-v7a-signed.apk
           rm -f release-apks/arm32-aligned.apk
@@ -554,13 +557,13 @@ jobs:
             fi
           done
 
-          # Each APK carries the bootstrap, the hook and the C development overlay of its own architecture only
+          # Each APK carries the bootstrap, the hook and the package overlays of its own architecture only
           check_assets() {
             unzip -l "$1" > /tmp/apk-assets.txt
-            for need in "assets/bootstrap-$2.tar.zst" "assets/devpkgs-$2.tar" "assets/libcortex-hook-$2.so"; do
+            for need in "assets/bootstrap-$2.tar.zst" "assets/devpkgs-$2.tar" "assets/runtimepkgs-$2.tar" "assets/libcortex-hook-$2.so"; do
               grep -q "$need" /tmp/apk-assets.txt || { echo "ERROR: $1 has no $need"; exit 1; }
             done
-            for stray in "assets/bootstrap-$3.tar" "assets/devpkgs-$3.tar" "assets/libcortex-hook-$3.so"; do
+            for stray in "assets/bootstrap-$3.tar" "assets/devpkgs-$3.tar" "assets/runtimepkgs-$3.tar" "assets/libcortex-hook-$3.so"; do
               if grep -q "$stray" /tmp/apk-assets.txt; then echo "ERROR: $1 still carries $stray"; exit 1; fi
             done
             # Stored as it is (already compressed), so that the extractor reads it straight from the APK
