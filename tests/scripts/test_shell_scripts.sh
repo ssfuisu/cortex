@@ -122,6 +122,46 @@ else
     fail "systemctl.sh leading option / --user handling failed"
 fi
 
+# 2e. systemctl takes options wherever they are: --now and --quiet after the command
+BASH_EXEC="$(command -v bash)"
+SCTL_STUB="$TEST_TMP/sctl-stub"
+mkdir -p "$SCTL_STUB"
+printf '#!%s\necho "service $*" >> "%s/calls"\n[ "$2" = status ] && [ "$1" = running ] && exit 0\n[ "$2" = status ] && exit 3\nexit 0\n' "$BASH_EXEC" "$SCTL_STUB" > "$SCTL_STUB/service"
+chmod +x "$SCTL_STUB/service"
+rm -f "$SCTL_STUB/calls"
+OUT="$(PATH="$SCTL_STUB:$PATH" bash "$SYSTEMCTL_SH" enable --now nginx.service 2>&1)"
+if [ -f "$CORTEX_AUTOSTART_DIR/nginx" ] && [ ! -e "$CORTEX_AUTOSTART_DIR/--now" ] && grep -q '^service nginx start$' "$SCTL_STUB/calls"; then
+    pass "systemctl enable --now SERVICE enables and starts it"
+else
+    fail "systemctl enable --now: out='$OUT' calls='$(cat "$SCTL_STUB/calls" 2>/dev/null)' autostart='$(ls "$CORTEX_AUTOSTART_DIR")'"
+fi
+OUT="$(PATH="$SCTL_STUB:$PATH" bash "$SYSTEMCTL_SH" is-active --quiet running 2>&1)"; RC=$?
+OUT2="$(PATH="$SCTL_STUB:$PATH" bash "$SYSTEMCTL_SH" is-active -q stopped 2>&1)"; RC2=$?
+if [ "$RC" = 0 ] && [ -z "$OUT" ] && [ "$RC2" = 3 ] && [ -z "$OUT2" ]; then
+    pass "systemctl is-active --quiet answers with its status only"
+else
+    fail "systemctl is-active --quiet: '$OUT'/$RC '$OUT2'/$RC2"
+fi
+rm -f "$SCTL_STUB/calls"
+PATH="$SCTL_STUB:$PATH" bash "$SYSTEMCTL_SH" restart a b >/dev/null 2>&1
+if [ "$(tr '\n' ',' < "$SCTL_STUB/calls")" = "service a restart,service b restart," ]; then
+    pass "systemctl restart takes several units"
+else
+    fail "systemctl restart a b: $(cat "$SCTL_STUB/calls")"
+fi
+PATH="$SCTL_STUB:$PATH" bash "$SYSTEMCTL_SH" disable --now nginx >/dev/null 2>&1
+[ ! -e "$CORTEX_AUTOSTART_DIR/nginx" ] && grep -q '^service nginx stop$' "$SCTL_STUB/calls" \
+    && pass "systemctl disable --now SERVICE disables and stops it" || fail "systemctl disable --now: $(cat "$SCTL_STUB/calls")"
+
+# 2g. service NAME without an action runs the init script without arguments
+printf '#!%s\necho "argc=$# $*"\n' "$BASH_EXEC" > "$CORTEX_INIT_DIR/argsvc"
+chmod +x "$CORTEX_INIT_DIR/argsvc"
+OUT="$(bash "$SERVICE_SH" argsvc 2>&1)"
+[ "$OUT" = "argc=0 " ] && pass "service NAME without an action passes no arguments" || fail "service NAME: got '$OUT'"
+OUT="$(bash "$SERVICE_SH" argsvc start --x 2>&1)"
+[ "$OUT" = "argc=2 start --x" ] && pass "service NAME ACTION ARGS passes the action and its arguments" || fail "service NAME start --x: got '$OUT'"
+rm -f "$CORTEX_INIT_DIR/argsvc"
+
 # 2f. systemd-sysusers.sh creates missing system users/groups from sysusers.d configs
 SYSUSERS_SH="$ASSETS_SCRIPTS/systemd-sysusers.sh"
 SU_SYSROOT="$TEST_TMP/sysusers_root"
@@ -371,6 +411,20 @@ OUT="$(ubuntu_id_stub cortex CORTEX_INVOKED_AS=sudo bash "$SU_SH" -u postgres ps
 [ "$OUT" = "runuser -u postgres -- psql -l" ] && pass "sudo -u USER delegates to runuser" || fail "sudo -u: got '$OUT'"
 OUT="$(ubuntu_id_stub cortex CORTEX_INVOKED_AS=sudo bash "$SU_SH" --user=www-data -i 2>&1)"
 [ "$OUT" = "runuser -l www-data" ] && pass "sudo -i --user=USER starts USER login shell" || fail "sudo -i --user: got '$OUT'"
+OUT="$(ubuntu_id_stub cortex CORTEX_INVOKED_AS=sudo bash "$SU_SH" -iu postgres 2>&1)"
+[ "$OUT" = "runuser -l postgres" ] && pass "sudo -iu USER: the bundled -u takes the next word as the user" || fail "sudo -iu: got '$OUT'"
+OUT="$(ubuntu_id_stub cortex CORTEX_INVOKED_AS=sudo bash "$SU_SH" -Hu www-data id -un 2>&1)"
+[ "$OUT" = "runuser -u www-data -- id -un" ] && pass "sudo -Hu USER CMD runs CMD as USER" || fail "sudo -Hu: got '$OUT'"
+OUT="$(ubuntu_id_stub cortex CORTEX_INVOKED_AS=sudo bash "$SU_SH" -upostgres id 2>&1)"
+[ "$OUT" = "runuser -u postgres -- id" ] && pass "sudo -uUSER (the user in the same word)" || fail "sudo -uUSER: got '$OUT'"
+mkdir -p "$TEST_TMP/keep-me"
+OUT="$(ubuntu_id_stub cortex CORTEX_INVOKED_AS=sudo bash "$SU_SH" -l rm -rf "$TEST_TMP/keep-me" 2>&1)"
+[ -d "$TEST_TMP/keep-me" ] && [[ "$OUT" == */rm\ -rf\ "$TEST_TMP/keep-me" ]] && pass "sudo -l CMD shows the command and does not run it" || fail "sudo -l CMD: got '$OUT'"
+if ubuntu_id_stub cortex CORTEX_INVOKED_AS=sudo bash "$SU_SH" -l no-such-command-zz >/dev/null 2>&1; then
+    fail "sudo -l reported a command that does not exist"
+else
+    pass "sudo -l CMD fails for a command that does not exist"
+fi
 if ubuntu_id_stub nobody CORTEX_INVOKED_AS=sudo bash "$SU_SH" id >/dev/null 2>&1; then
     fail "sudo allowed unauthorized user nobody"
 else
@@ -383,6 +437,10 @@ OUT="$(ubuntu_id_stub cortex CORTEX_INVOKED_AS=su bash "$SU_SH" - postgres 2>&1)
 [ "$OUT" = "runuser -l postgres" ] && pass "su - USER switches Ubuntu users via runuser" || fail "su - USER: got '$OUT'"
 OUT="$(ubuntu_id_stub cortex CORTEX_INVOKED_AS=su bash "$SU_SH" -s "$BASH_EXEC" postgres -c 'psql -l' 2>&1)"
 [ "$OUT" = "runuser -u postgres -- $BASH_EXEC -c psql -l" ] && pass "su USER -c CMD uses runuser with -s shell" || fail "su USER -c: got '$OUT'"
+OUT="$(ubuntu_id_stub cortex CORTEX_INVOKED_AS=su bash "$SU_SH" -lc 'psql -l' postgres 2>&1)"
+[ "$OUT" = "runuser -l postgres -c psql -l" ] && pass "su -lc CMD USER: bundled -l and -c, then the user" || fail "su -lc: got '$OUT'"
+OUT="$(ubuntu_id_stub cortex CORTEX_INVOKED_AS=su bash "$SU_SH" -mc 'printf "%s" "$USER"' 2>&1)"
+[ "$OUT" = "cortex" ] || [ "$OUT" = "${USER:-}" ] && pass "su -mc CMD keeps the environment and runs CMD" || fail "su -mc: got '$OUT'"
 OUT="$(env CORTEX_HOST_SU="$MOCK_SU" CORTEX_ROOT="$SU_TEST_DIR" CORTEX_INVOKED_AS=su bash "$SU_SH" --android -c 'printf "%s" "$1"' _ ok 2>&1)"
 [ "$OUT" = "ok" ] && pass "su --android opts in explicitly to Android phone HOST_SU" || fail "su --android: got '$OUT'"
 
@@ -557,6 +615,17 @@ if [ "$status" = 7 ] && [ "$(cat "$APT_T/calls")" = "apt-get update" ]; then
 else
     fail "failing update: status $status, calls '$(cat "$APT_T/calls" | tr '\n' '|')'"
 fi
+for q in "show nginx" "policy nginx" "list nginx*"; do
+    rm -f "$APT_T/lists/"*_Packages*
+    : > "$APT_T/calls"
+    # shellcheck disable=SC2086
+    apt_auto apt $q >/dev/null 2>&1
+    if [ "$(head -n 1 "$APT_T/calls")" = "apt-get update" ]; then
+        pass "apt $q without package lists updates them first"
+    else
+        fail "apt $q without lists: calls were '$(tr '\n' '|' < "$APT_T/calls")'"
+    fi
+done
 rm -f "$APT_T/lists/"*_Packages*
 FAKE_STATUS=3 apt_auto apt-get remove x >/dev/null 2>&1
 status=$?
@@ -811,7 +880,8 @@ cat > "$SR/usr/sbin/sshd" <<'EOS'
 #!/bin/bash
 [ "$1" = -t ] && exit 0
 pidfile="$(sed -n 's/^PidFile //p' "$SSHD_TEST_CONF")"
-sleep 300 >/dev/null 2>&1 </dev/null &
+# a process that is sshd by its command line, as the real server is (cortex-sshd checks it)
+(exec -a /usr/sbin/sshd sleep 300) >/dev/null 2>&1 </dev/null &
 echo $! > "$SSHD_TEST_ROOT$pidfile"
 EOS
 printf '#!/bin/bash\nexit 0\n' > "$SBIN/ssh-keygen"
@@ -869,6 +939,22 @@ if ! kill -0 "$SSHD_PID" 2>/dev/null && ! sshd_ status >/dev/null 2>&1; then
 else
     fail "cortex-sshd stop left process $SSHD_PID"
     kill "$SSHD_PID" 2>/dev/null
+fi
+sleep 300 >/dev/null 2>&1 </dev/null &
+OTHER_PID=$!
+echo "$OTHER_PID" > "$SR/run/cortex-sshd.pid"
+sshd_ stop >/dev/null 2>&1
+if kill -0 "$OTHER_PID" 2>/dev/null && ! sshd_ status 2>/dev/null | grep -q "process $OTHER_PID"; then
+    pass "cortex-sshd stop leaves alone a process that got the number of a pid file left behind"
+else
+    fail "cortex-sshd stop killed process $OTHER_PID of a stale pid file"
+fi
+kill "$OTHER_PID" 2>/dev/null
+OUT="$(sshd_ --help 2>&1)"
+if echo "$OUT" | grep -q 'cortex-sshd key' && ! echo "$OUT" | grep -q 'set -u'; then
+    pass "cortex-sshd --help shows its comment and no code"
+else
+    fail "cortex-sshd --help: $OUT"
 fi
 
 echo "=== 6c. Testing cortex-desktop.sh against a stand-in X server ==="
@@ -1112,6 +1198,77 @@ if ! audio_ status >/dev/null 2>&1 && [ ! -e "$AR/tmp/.cortex-desktop/pulse.sock
     pass "cortex-audio stop stops PulseAudio and cleans socket"
 else
     fail "cortex-audio stop left audio artifacts behind"
+fi
+
+# 6e. The desktop with a sound server that already runs for the terminal: used, and left running
+# when the desktop stops (stopping the desktop silenced the terminal's programs)
+if audio_ start >/dev/null 2>&1; then
+    TERM_PULSE="$(cat "$AR/tmp/.cortex-desktop/pulse.pid")"
+    mkdir -p "$AR/etc/cortex"
+    echo "DESKTOP=xfce" > "$AR/etc/cortex/desktop.conf"
+    ADBIN="$TEST_TMP/audio_desktop_bin"
+    mkdir -p "$ADBIN"
+    cp "$DBIN/Xvnc" "$ADBIN/Xvnc"
+    printf '#!/bin/bash\nexec -a dbus-launch sleep 300\n' > "$ADBIN/dbus-launch"
+    chmod +x "$ADBIN/Xvnc" "$ADBIN/dbus-launch"
+    CORTEX_DESKTOP_ROOT="$AR" HOME="$TEST_TMP/audio_home" PATH="$ADBIN:$ABIN:$PATH" bash "$DESKTOP_SH" start >/dev/null 2>&1
+    SAME_DURING="$(cat "$AR/tmp/.cortex-desktop/pulse.pid" 2>/dev/null)"
+    CORTEX_DESKTOP_ROOT="$AR" HOME="$TEST_TMP/audio_home" PATH="$ADBIN:$ABIN:$PATH" bash "$DESKTOP_SH" stop >/dev/null 2>&1
+    if [ "$SAME_DURING" = "$TERM_PULSE" ] && kill -0 "$TERM_PULSE" 2>/dev/null && [ -S "$AR/tmp/.cortex-desktop/pulse.sock" ]; then
+        pass "the desktop uses the terminal's sound server and leaves it running when it stops"
+    else
+        fail "desktop and the terminal's PulseAudio: pid $TERM_PULSE, during $SAME_DURING, alive after: $(kill -0 "$TERM_PULSE" 2>/dev/null && echo yes || echo no)"
+    fi
+    audio_ stop >/dev/null 2>&1
+else
+    fail "cortex-audio start for the desktop sound test"
+fi
+
+# 6f. cortex-desktop install: what it really added is listed for remove, an app that cannot be
+# installed does not stop the others
+IR="$TEST_TMP/install_root"
+IBIN="$TEST_TMP/install_bin"
+mkdir -p "$IR/etc/cortex" "$IBIN"
+printf 'xfce4-terminal\n' > "$IR/installed"
+cat > "$IBIN/dpkg-query" <<'EOS'
+#!/bin/bash
+pkg="${!#}"
+grep -qx "$pkg" "$CORTEX_DESKTOP_ROOT/installed" && echo "install ok installed" && exit 0
+exit 1
+EOS
+cat > "$IBIN/apt-get" <<'EOS'
+#!/bin/bash
+echo "apt-get $*" >> "$CORTEX_DESKTOP_ROOT/apt-calls"
+case "$1" in update) exit 0 ;; esac
+if [ "$1" = install ]; then
+    shift
+    pkgs=()
+    for a in "$@"; do case "$a" in -*) ;; *) pkgs+=("$a") ;; esac; done
+    for p in "${pkgs[@]}"; do [ "$p" = 7zip ] && exit 100; done
+    printf '%s\n' "${pkgs[@]}" >> "$CORTEX_DESKTOP_ROOT/installed"
+fi
+exit 0
+EOS
+printf '#!/bin/bash\n[ "$1" = -u ] && echo 0 || echo root\n' > "$IBIN/id"
+printf '#!/bin/bash\nexit 0\n' > "$IBIN/Xvnc"
+chmod +x "$IBIN"/*
+OUT="$(CORTEX_DESKTOP_ROOT="$IR" HOME="$TEST_TMP/desktop_home" PATH="$IBIN:$PATH" bash "$DESKTOP_SH" install --no-firefox 2>&1)"
+if grep -qx xfce4 "$IR/etc/cortex/desktop.packages" && grep -qx ristretto "$IR/etc/cortex/desktop.packages" \
+    && ! grep -qx xfce4-terminal "$IR/etc/cortex/desktop.packages" && ! grep -qx 7zip "$IR/etc/cortex/desktop.packages" \
+    && ! grep -qx xfce4-cpugraph-plugin "$IR/etc/cortex/desktop.packages" && grep -qx unzip "$IR/etc/cortex/desktop.packages" \
+    && echo "$OUT" | grep -q 'could not be installed: 7zip' && ! echo "$OUT" | grep -q 'Firefox'; then
+    pass "cortex-desktop install lists only what it added, installs the apps one by one when one fails, names it"
+else
+    fail "cortex-desktop install: $OUT / packages: $(tr '\n' ' ' < "$IR/etc/cortex/desktop.packages" 2>/dev/null)"
+fi
+echo 7zip >> "$IR/installed" # the user installs it afterwards
+: > "$IR/apt-calls"
+CORTEX_DESKTOP_ROOT="$IR" HOME="$TEST_TMP/desktop_home" PATH="$IBIN:$PATH" bash "$DESKTOP_SH" remove >/dev/null 2>&1
+REMOVE_CALL="$(grep '^apt-get remove' "$IR/apt-calls")"
+if [[ "$REMOVE_CALL" == *" xfce4 "* ]] && [[ "$REMOVE_CALL" != *" 7zip"* ]] && [[ "$REMOVE_CALL" != *"xfce4-terminal"* ]]; then
+    pass "cortex-desktop remove leaves what the user had or installed afterwards"
+else
+    fail "cortex-desktop remove: $REMOVE_CALL"
 fi
 
 echo "=== 7. Checking translations ==="

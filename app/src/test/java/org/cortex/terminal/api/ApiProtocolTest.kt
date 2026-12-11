@@ -113,6 +113,15 @@ class ApiProtocolTest {
         assertEquals(listOf("rest", "-not-an-option"), a.operands)
     }
 
+    @Test
+    fun freeTextMayStartWithADash() {
+        val a = ApiArgs.parse(listOf("-l", "-5", "degrees", "-l"), flagNames = setOf("-l", "--long"), freeText = true)
+        assertTrue(a.flag("-l"))
+        assertEquals(listOf("-5", "degrees", "-l"), a.operands)
+        assertEquals(listOf("-x"), ApiArgs.parse(listOf("-x"), freeText = true).operands)
+        assertEquals(listOf("--", "a"), ApiArgs.parse(listOf("--", "--", "a"), freeText = true).operands)
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun optionWithoutValueIsAnError() {
         ApiArgs.parse(listOf("-t"), withValue = setOf("-t"))

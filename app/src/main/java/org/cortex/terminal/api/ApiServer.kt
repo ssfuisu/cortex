@@ -47,11 +47,18 @@ object ApiServer {
             server = socket
             workers = pool
             thread(name = "Cortex-ApiAccept", isDaemon = true) {
+                var failures = 0
                 while (!socket.isClosed) {
                     val client = try {
-                        socket.accept()
+                        socket.accept().also { failures = 0 }
                     } catch (e: IOException) {
-                        break
+                        // A closed socket ends the loop; anything else (EMFILE: too many open
+                        // files, for a moment) is waited out instead of stopping cortex-api for good.
+                        if (socket.isClosed) break
+                        failures++
+                        Log.w(TAG, "accept failed", e)
+                        try { Thread.sleep(minOf(5000L, 100L * failures)) } catch (_: InterruptedException) { break }
+                        continue
                     }
                     try {
                         pool.execute { handle(app, client, token) }

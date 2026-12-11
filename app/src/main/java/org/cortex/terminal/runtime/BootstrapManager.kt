@@ -204,7 +204,8 @@ object BootstrapManager {
             // again. Not while apt runs.
             FileLocks.tryLock(AptConfigurator.aptLockFiles(root))?.use {
                 File(root, "var/lib/apt/lists").listFiles()?.forEach { f ->
-                    if (f.isFile && f.name.endsWith("_Packages")) {
+                    // Also compressed ones (_Packages.lz4 with Acquire::GzipIndexes)
+                    if (f.isFile && (f.name.endsWith("_Packages") || f.name.contains("_Packages."))) {
                         f.delete()
                     }
                 }
@@ -912,6 +913,19 @@ object BootstrapManager {
         }
     }
 
+    /**
+     * resolv.conf for the network's DNS servers. They come first and are asked in that order (no
+     * "rotate"): only they know the local names ("nas.lan"), and a public server would answer
+     * those with "no such name" on every other lookup. A public resolver follows them, for when
+     * theirs do not answer at all; with no network servers there are two.
+     */
+    internal fun resolvConfFor(networkServers: List<String>): String {
+        val own = networkServers.distinct().take(2)
+        val fallbacks = if (own.isEmpty()) listOf("8.8.8.8", "1.1.1.1") else listOf("8.8.8.8")
+        val servers = own + fallbacks.filter { it !in own }
+        return servers.joinToString("\n") { "nameserver $it" } + "\noptions timeout:1 attempts:2\n"
+    }
+
     fun updateDnsConfiguration(context: Context, root: File) {
         try {
             val ipv4Servers = mutableListOf<String>()
@@ -932,17 +946,12 @@ object BootstrapManager {
                 }
             }
             // IPv6 servers only on networks that have no IPv4 ones (IPv6-only mobile networks): on a
-            // dual-stack network a broken IPv6 path would slow every lookup down, since resolv.conf
-            // rotates through the servers.
-            val dnsServers = (if (ipv4Servers.isNotEmpty()) ipv4Servers else ipv6Servers).toMutableList()
-            if (!dnsServers.contains("8.8.8.8")) dnsServers.add("8.8.8.8")
-            if (!dnsServers.contains("1.1.1.1")) dnsServers.add("1.1.1.1")
-
-            val selectedDns = dnsServers.distinct().take(3)
+            // dual-stack network a broken IPv6 path would slow every lookup down.
+            val networkServers = if (ipv4Servers.isNotEmpty()) ipv4Servers else ipv6Servers
 
             // Replaced in one step (a lookup running meanwhile reads the old or the new file), and
             // only when the servers changed: this runs whenever Cortex comes to the foreground.
-            val resolvConf = selectedDns.joinToString("\n") { "nameserver $it" } + "\noptions timeout:1 attempts:2 rotate\n"
+            val resolvConf = resolvConfFor(networkServers)
             FileInstaller.install(File(root, "etc/resolv.conf"), resolvConf, 384) // 0600
 
             ensureHosts(root)
@@ -1113,10 +1122,10 @@ object BootstrapManager {
                     "cortex:x:1000:1000:Cortex:$homePath:\$1"
                 )
             }
-            if (!passwdText.contains("_ssh:")) {
+            if (!hasEntry(passwdText, "_ssh")) {
                 passwdText += "_ssh:x:100:100:OpenSSH daemon:/run/sshd:/usr/sbin/nologin\n"
             }
-            if (!passwdText.contains("sshd:")) {
+            if (!hasEntry(passwdText, "sshd")) {
                 passwdText += "sshd:x:101:101:Privilege-separated SSH:/run/sshd:/usr/sbin/nologin\n"
             }
             // The system users and groups every Ubuntu has (man, www-data, adm, tty...): packages'
@@ -1146,10 +1155,10 @@ object BootstrapManager {
             } else {
                 groupText = groupText.replace(Regex("^cortex:x:0:([^\n]*)", RegexOption.MULTILINE), "cortex:x:1000:\$1")
             }
-            if (!groupText.contains("_ssh:")) {
+            if (!hasEntry(groupText, "_ssh")) {
                 groupText += "_ssh:x:100:\n"
             }
-            if (!groupText.contains("ssh:")) {
+            if (!hasEntry(groupText, "ssh")) {
                 groupText += "ssh:x:101:\n"
             }
             val baseGroup = BaseUsers.mergeGroup(groupText, master("group.master"))
@@ -1158,20 +1167,20 @@ object BootstrapManager {
 
             val shadowFile = File(etcDir, "shadow")
             var shadowText = if (shadowFile.exists()) shadowFile.readText() else ""
-            if (!shadowText.contains("root:")) shadowText = "root:*:19700:0:99999:7:::\n" + shadowText
-            if (!shadowText.contains("cortex:")) shadowText += "cortex:*:19700:0:99999:7:::\n"
-            if (!shadowText.contains("_ssh:")) shadowText += "_ssh:*:19700:0:99999:7:::\n"
-            if (!shadowText.contains("sshd:")) shadowText += "sshd:*:19700:0:99999:7:::\n"
+            if (!hasEntry(shadowText, "root")) shadowText = "root:*:19700:0:99999:7:::\n" + shadowText
+            if (!hasEntry(shadowText, "cortex")) shadowText += "cortex:*:19700:0:99999:7:::\n"
+            if (!hasEntry(shadowText, "_ssh")) shadowText += "_ssh:*:19700:0:99999:7:::\n"
+            if (!hasEntry(shadowText, "sshd")) shadowText += "sshd:*:19700:0:99999:7:::\n"
             shadowText = BaseUsers.mergeShadow(shadowText, basePasswd.added, BaseUsers::shadowEntry)
             FileInstaller.install(shadowFile, shadowText, 420)
 
             val gshadowFile = File(etcDir, "gshadow")
             var gshadowText = if (gshadowFile.exists()) gshadowFile.readText() else ""
-            if (!gshadowText.contains("root:")) gshadowText = "root:*::\n" + gshadowText
-            if (!gshadowText.contains("sudo:")) gshadowText += "sudo:*::cortex\n"
-            if (!gshadowText.contains("cortex:")) gshadowText += "cortex:*::\n"
-            if (!gshadowText.contains("_ssh:")) gshadowText += "_ssh:*::\n"
-            if (!gshadowText.contains("ssh:")) gshadowText += "ssh:*::\n"
+            if (!hasEntry(gshadowText, "root")) gshadowText = "root:*::\n" + gshadowText
+            if (!hasEntry(gshadowText, "sudo")) gshadowText += "sudo:*::cortex\n"
+            if (!hasEntry(gshadowText, "cortex")) gshadowText += "cortex:*::\n"
+            if (!hasEntry(gshadowText, "_ssh")) gshadowText += "_ssh:*::\n"
+            if (!hasEntry(gshadowText, "ssh")) gshadowText += "ssh:*::\n"
             gshadowText = BaseUsers.mergeShadow(gshadowText, baseGroup.added, BaseUsers::gshadowEntry)
             FileInstaller.install(gshadowFile, gshadowText, 420)
 
@@ -1395,8 +1404,9 @@ object BootstrapManager {
             )
             val currentDivText = if (diversionsFile.exists()) diversionsFile.readText() else ""
             val newDivBuilder = StringBuilder(currentDivText)
+            val diverted = divertedPaths(currentDivText)
             for (p in divEntries) {
-                if (!currentDivText.contains(p)) {
+                if (p !in diverted) {
                     if (newDivBuilder.isNotEmpty() && !newDivBuilder.endsWith("\n")) {
                         newDivBuilder.append("\n")
                     }
@@ -1630,6 +1640,39 @@ object BootstrapManager {
         ShellScriptsInstaller.ensureRootTools(root, context)
     }
 
+    /** Whether a passwd/group/shadow-style [text] has a line for [name] (the whole first field). */
+    internal fun hasEntry(text: String, name: String): Boolean =
+        text.lineSequence().any { it.startsWith("$name:") }
+
+    /**
+     * The paths dpkg's diversions file diverts: the first line of each three-line record (path,
+     * where it went, package), compared whole: "/bin/x" is not diverted because "/usr/bin/x" is.
+     */
+    internal fun divertedPaths(diversions: String): Set<String> {
+        val lines = diversions.lines().dropLastWhile { it.isEmpty() }
+        return if (lines.size % 3 == 0) lines.indices.step(3).map { lines[it] }.toSet()
+        else lines.toSet() // not dpkg's layout: any whole line counts
+    }
+
+    /**
+     * The POSIX TZ string and the abbreviation for a zone with this offset (east of UTC positive)
+     * and display name. A name that is not plain letters ("GMT+05:30") gives a numeric one
+     * ("<+0530>"), never "GMT", which would claim the zone is UTC.
+     */
+    internal fun posixTzFor(offsetMinutes: Int, displayName: String?): Pair<String, String> {
+        val sign = if (offsetMinutes >= 0) "+" else "-"
+        val posixSign = if (offsetMinutes >= 0) "-" else "+"
+        val abs = Math.abs(offsetMinutes)
+        val hours = abs / 60
+        val mins = abs % 60
+        val numeric = if (mins != 0) "%s%02d%02d".format(sign, hours, mins) else "%s%02d".format(sign, hours)
+        val name = displayName?.takeIf { it.length >= 3 && it.all { c -> c in 'A'..'Z' || c in 'a'..'z' } }
+        val stdName = name ?: "<$numeric>"
+        val posix = if (mins != 0) "%s%s%d:%02d".format(stdName, posixSign, hours, mins)
+        else "%s%s%d".format(stdName, posixSign, hours)
+        return posix to (name ?: numeric)
+    }
+
     fun updateTimezone(context: Context, root: File) {
         try {
             val tz = try {
@@ -1645,35 +1688,13 @@ object BootstrapManager {
             val offsetMillis = tz?.getOffset(now) ?: 0
             val offsetSeconds = (offsetMillis / 1000).toInt()
             val totalMinutes = offsetMillis / 60000
-            val posixSign = if (totalMinutes >= 0) "-" else "+"
-            val absMinutes = Math.abs(totalMinutes)
-            val hours = (absMinutes / 60).toInt()
-            val mins = (absMinutes % 60).toInt()
 
             val shortName = try {
-                val name = tz?.getDisplayName(tz.inDaylightTime(java.util.Date(now)), java.util.TimeZone.SHORT, java.util.Locale.US)
-                if (!name.isNullOrEmpty() && name.all { it.isLetter() }) name else "GMT"
+                tz?.getDisplayName(tz.inDaylightTime(java.util.Date(now)), java.util.TimeZone.SHORT, java.util.Locale.US)
             } catch (e: Exception) {
-                "GMT"
+                null
             }
-
-            val stdName = when {
-                shortName.length >= 3 && shortName.all { it.isLetter() } -> shortName
-                totalMinutes >= 0 -> "<+%02d>".format(hours)
-                else -> "<-%02d>".format(hours)
-            }
-
-            val posixTz = if (mins != 0) {
-                "%s%s%d:%02d".format(stdName, posixSign, hours, mins)
-            } else {
-                "%s%s%d".format(stdName, posixSign, hours)
-            }
-
-            val abbr = if (totalMinutes >= 0) {
-                "+%02d".format(hours)
-            } else {
-                "-%02d".format(hours)
-            }
+            val (posixTz, abbr) = posixTzFor(totalMinutes.toInt(), shortName)
 
             val zoneinfoFile = File(root, "usr/share/zoneinfo/$tzId")
             val localTimeFile = File(etcDir, "localtime")

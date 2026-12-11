@@ -239,10 +239,17 @@ static void load_elf(const char *path, uword pagesz, int check_interp, struct lo
     uword prev_seg_end = 0;
 
     for (uint16_t i = 0; i < eh.e_phnum; i++) {
-        if (check_interp && interp_buf && ph[i].p_type == PT_INTERP &&
-            ph[i].p_filesz > 1 && ph[i].p_filesz < interp_cap) {
-            if (pread_all(fd, interp_buf, (size_t)ph[i].p_filesz, (uword)ph[i].p_offset) == (long)ph[i].p_filesz) {
-                interp_buf[ph[i].p_filesz - 1] = '\0';
+        if (check_interp && interp_buf && ph[i].p_type == PT_INTERP) {
+            // The interpreter's path, NUL and all, as the kernel takes it: one cut short or without its
+            // NUL is refused (its last character was overwritten, and another file was looked for), and
+            // so is one too long to hold (the program was then started as a static one)
+            if (ph[i].p_filesz < 2 || ph[i].p_filesz >= interp_cap)
+                die_msg("cortex-exec: invalid PT_INTERP\n", 126);
+            if (pread_all(fd, interp_buf, (size_t)ph[i].p_filesz, (uword)ph[i].p_offset) != (long)ph[i].p_filesz)
+                die_msg("cortex-exec: cannot read PT_INTERP\n", 126);
+            if (interp_buf[ph[i].p_filesz - 1] != '\0') {
+                interp_buf[0] = '\0';
+                die_msg("cortex-exec: invalid PT_INTERP\n", 126);
             }
         }
         if (ph[i].p_type != PT_LOAD || ph[i].p_memsz == 0) continue;
@@ -288,7 +295,9 @@ static void load_elf(const char *path, uword pagesz, int check_interp, struct lo
                 if (zero_tail) {
                     c_memset((void *)file_end, 0, (size_t)(file_map_end - file_end));
                     if (!(prot & PROT_WRITE)) {
-                        sc6(SYS_mprotect, (long)(file_map_end - pagesz), (long)pagesz, prot, 0, 0, 0);
+                        // all of the segment back to its own protection: only its last page was, and
+                        // the rest of a read-only (or executable) one stayed writable
+                        sc6(SYS_mprotect, (long)map_start, (long)(file_map_end - map_start), prot, 0, 0, 0);
                     }
                 }
             }

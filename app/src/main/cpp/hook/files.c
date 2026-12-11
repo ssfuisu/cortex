@@ -773,8 +773,13 @@ int open(const char *pathname, int flags, ...) {
     if (is_proc_self_exe(pathname)) {
         if (g_real_exe[0] != '\0') {
             pathname = g_real_exe;
-        } else if (handle_proc_self_exe(exe_buf, sizeof(exe_buf)) > 0) {
-            pathname = exe_buf;
+        } else {
+            // the path as readlink() gives it, without a NUL at its end
+            ssize_t exe_len = handle_proc_self_exe(exe_buf, sizeof(exe_buf) - 1);
+            if (exe_len > 0) {
+                exe_buf[exe_len] = '\0';
+                pathname = exe_buf;
+            }
         }
     }
     char buf[PATH_MAX];
@@ -816,8 +821,13 @@ int openat(int dirfd, const char *pathname, int flags, ...) {
     if (is_proc_self_exe(pathname)) {
         if (g_real_exe[0] != '\0') {
             pathname = g_real_exe;
-        } else if (handle_proc_self_exe(exe_buf, sizeof(exe_buf)) > 0) {
-            pathname = exe_buf;
+        } else {
+            // the path as readlink() gives it, without a NUL at its end
+            ssize_t exe_len = handle_proc_self_exe(exe_buf, sizeof(exe_buf) - 1);
+            if (exe_len > 0) {
+                exe_buf[exe_len] = '\0';
+                pathname = exe_buf;
+            }
         }
     }
     char buf[PATH_MAX];
@@ -913,8 +923,13 @@ int openat2(int dirfd, const char *pathname, cortex_open_how_arg_t how, size_t u
     if (is_proc_self_exe(pathname)) {
         if (g_real_exe[0] != '\0') {
             pathname = g_real_exe;
-        } else if (handle_proc_self_exe(exe_buf, sizeof(exe_buf)) > 0) {
-            pathname = exe_buf;
+        } else {
+            // the path as readlink() gives it, without a NUL at its end
+            ssize_t exe_len = handle_proc_self_exe(exe_buf, sizeof(exe_buf) - 1);
+            if (exe_len > 0) {
+                exe_buf[exe_len] = '\0';
+                pathname = exe_buf;
+            }
         }
     }
     char buf[PATH_MAX];

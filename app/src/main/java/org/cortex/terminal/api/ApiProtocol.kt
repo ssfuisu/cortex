@@ -108,8 +108,17 @@ class ApiArgs private constructor(private val values: Map<String, String>, priva
         /**
          * [withValue] and [flagNames] list every spelling (e.g. "-t", "--title"). Unknown options
          * are errors; `--` ends the options.
+         *
+         * With [freeText] (commands that take a text: toast, clipboard-set, tts...) the options
+         * end at the first word that is not one of them, and that word and the rest are the text,
+         * dashes and all: "toast -5 degrees" shows "-5 degrees".
          */
-        fun parse(args: List<String>, withValue: Set<String> = emptySet(), flagNames: Set<String> = emptySet()): ApiArgs {
+        fun parse(
+            args: List<String>,
+            withValue: Set<String> = emptySet(),
+            flagNames: Set<String> = emptySet(),
+            freeText: Boolean = false
+        ): ApiArgs {
             val values = HashMap<String, String>()
             val flags = HashSet<String>()
             val operands = ArrayList<String>()
@@ -132,6 +141,10 @@ class ApiArgs private constructor(private val values: Map<String, String>, priva
                         i++
                     }
                     a in flagNames -> flags.add(a)
+                    freeText -> {
+                        operands.addAll(args.subList(i, args.size))
+                        break
+                    }
                     a.length > 1 && a.startsWith("-") -> throw IllegalArgumentException("unknown option $a")
                     else -> operands.add(a)
                 }

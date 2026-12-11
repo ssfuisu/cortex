@@ -186,7 +186,7 @@ int hook_link(const char *oldpath, const char *newpath) {
 int hook_linkat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath, int flags) {
     int ret = linkat(olddirfd, oldpath, newdirfd, newpath, flags);
     if (ret != 0 && (errno == EXDEV || errno == EPERM || errno == EACCES || errno == ENOTSUP || errno == ENOSYS)) {
-        ret = cortex_emulate_hardlinkat(olddirfd, oldpath, newdirfd, newpath);
+        ret = cortex_emulate_hardlinkat_flags(olddirfd, oldpath, newdirfd, newpath, flags);
     }
     return ret;
 }
@@ -210,6 +210,35 @@ int hook_unlink(const char *path) {
 #define CORTEX_SHADOW_SYM(name) name
 #endif
 
+#ifndef CORTEX_HOST_TEST
+// A file's whole text, NUL-terminated, in memory the caller frees (up to 16 MiB); NULL on failure
+static char *read_whole_fd(int fd, size_t *len_out) {
+    size_t cap = 16384, len = 0;
+    char *buf = (char *)malloc(cap + 1);
+    if (!buf) return NULL;
+    for (;;) {
+        if (len == cap) {
+            if (cap >= ((size_t)16 << 20)) break;
+            char *bigger = (char *)realloc(buf, cap * 2 + 1);
+            if (!bigger) break;
+            buf = bigger;
+            cap *= 2;
+        }
+        ssize_t r = read(fd, buf + len, cap - len);
+        if (r < 0 && errno == EINTR) continue;
+        if (r < 0) {
+            free(buf);
+            return NULL;
+        }
+        if (r == 0) break;
+        len += (size_t)r;
+    }
+    buf[len] = '\0';
+    *len_out = len;
+    return buf;
+}
+#endif
+
 // Hook lckpwdf and ulckpwdf (shadow password database locking)
 // In glibc, lckpwdf() attempts to open /etc/.pwd.lock directly using internal syscalls
 // which fails with EROFS on Android because host /etc is mounted read-only.
@@ -231,11 +260,33 @@ int CORTEX_SHADOW_SYM(lckpwdf)(void) {
     if (orig_open && target) {
         g_pwd_lock_fd = orig_open(target, O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
         if (g_pwd_lock_fd >= 0) {
+            // The lock is waited for, up to 15 seconds as glibc waits: it was asked for once and
+            // taken as held either way, so two useradd at once both wrote /etc/passwd and one of
+            // the users was lost
             struct flock fl;
             memset(&fl, 0, sizeof(fl));
             fl.l_type = F_WRLCK;
             fl.l_whence = SEEK_SET;
-            fcntl(g_pwd_lock_fd, F_SETLK, &fl);
+            int locked = 0;
+            for (int tries = 0; tries < 150; tries++) {
+                if (fcntl(g_pwd_lock_fd, F_SETLK, &fl) == 0) {
+                    locked = 1;
+                    break;
+                }
+                if (errno != EACCES && errno != EAGAIN && errno != EINTR) {
+                    locked = -1; // a file system without locks: held in memory, as before
+                    break;
+                }
+                struct timespec ts = {0, 100 * 1000 * 1000};
+                nanosleep(&ts, NULL);
+            }
+            if (locked == 0) {
+                close(g_pwd_lock_fd);
+                g_pwd_lock_fd = -1;
+                pthread_mutex_unlock(&g_pwd_lock_mutex);
+                errno = EAGAIN;
+                return -1;
+            }
         }
     }
     if (g_pwd_lock_fd < 0) {
@@ -280,11 +331,13 @@ static int cortex_lookup_group(const char *search_name, gid_t search_gid, int by
     if (!orig_open) orig_open = (int (*)(const char *, int, ...))cortex_next((void *)open, "open");
     int fd = (orig_open && grp_path) ? orig_open(grp_path, O_RDONLY | O_CLOEXEC) : -1;
     if (fd >= 0) {
-        char file_buf[8192];
-        ssize_t n = read(fd, file_buf, sizeof(file_buf) - 1);
+        // the whole file (it was its first 8 KiB: with many packages' users and groups, the later
+        // ones were not found)
+        size_t file_len = 0;
+        char *file_buf = read_whole_fd(fd, &file_len);
         close(fd);
+        ssize_t n = file_buf ? (ssize_t)file_len : -1;
         if (n > 0) {
-            file_buf[n] = '\0';
             char *line = file_buf;
             while (*line && !found) {
                 char *next_line = strchr(line, '\n');
@@ -329,6 +382,7 @@ static int cortex_lookup_group(const char *search_name, gid_t search_gid, int by
                 line = next_line + 1;
             }
         }
+        free(file_buf);
     }
 #endif
 
@@ -477,11 +531,13 @@ static int cortex_lookup_passwd(const char *search_name, uid_t search_uid, int b
     if (!orig_open) orig_open = (int (*)(const char *, int, ...))cortex_next((void *)open, "open");
     int fd = (orig_open && pwd_path) ? orig_open(pwd_path, O_RDONLY | O_CLOEXEC) : -1;
     if (fd >= 0) {
-        char file_buf[8192];
-        ssize_t n = read(fd, file_buf, sizeof(file_buf) - 1);
+        // the whole file (it was its first 8 KiB: with many packages' users and groups, the later
+        // ones were not found)
+        size_t file_len = 0;
+        char *file_buf = read_whole_fd(fd, &file_len);
         close(fd);
+        ssize_t n = file_buf ? (ssize_t)file_len : -1;
         if (n > 0) {
-            file_buf[n] = '\0';
             char *line = file_buf;
             while (*line && !found) {
                 char *next_line = strchr(line, '\n');
@@ -538,6 +594,7 @@ static int cortex_lookup_passwd(const char *search_name, uid_t search_uid, int b
                 line = next_line + 1;
             }
         }
+        free(file_buf);
     }
 #endif
 

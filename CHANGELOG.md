@@ -4,6 +4,137 @@ What changed in each version of Cortex Terminal, newest first. The release workf
 of a GitHub release from the section of its version here. Older versions are described on the
 [GitHub releases](https://github.com/ssfuisu/cortex/releases) page.
 
+## 1.30.3 (2026-12-11)
+
+A release of fixes only: 113 of them, found in a review of the whole code. The most serious first.
+
+### Fixed: crashes, hangs, lost data and security
+
+- **One escape sequence could kill a session for good.** Huge numbers in a CSI sequence
+  (`printf '\e[2147483647B\e[J'`) moved the cursor off the screen and the reader thread died.
+  Numbers are now capped and the cursor kept inside the screen. Sequences such as `\e[999999999S`
+  and very long `;;;;` lists no longer hang the app (ANR) or fill the memory.
+- **The terminal showed nothing more after a long OSC sequence ended with `ESC \`** (a copy of more
+  than 260 KB from neovim, for one).
+- **Copying from the history after turning the phone crashed the app**, when a full-screen program
+  was open.
+- **Opening the keyboard in a full-screen program deleted the bottom lines of the normal screen**
+  (the last lines were gone after leaving vim). They now go into the history.
+- **Sessions:** closing a session switched the screen to another one than the one you were in (and
+  what you typed went to the wrong shell); a session ending in the background could crash the
+  drawer; Back or the edge swipe ended a running session without asking: it now asks while
+  something runs.
+- **Paste could run commands (pastejacking).** Control characters are taken out of pasted text and
+  every paste of more than one character is sent as a bracketed paste.
+- **`/..` led out of the Ubuntu file system** (`ls /..` showed the app's private folder). Paths are
+  normalized before they are mapped.
+- **Programs that use zstd crashed** with endless recursion (`dpkg-deb -b`, `rsync
+  --compress-choice=zstd`, Python's zstandard).
+- **`ls -l` in the home folder showed root as the owner** (since 1.29.0), which confused ssh's
+  StrictModes and git's safe.directory.
+- **`posix_spawn` reported success when it failed**: redirections and pipes were lost, and Python's
+  `subprocess` raised no error for a program that does not exist.
+- **`link()` replaced an existing target** instead of failing with EEXIST (lock files of git and
+  others could be taken over); `linkat` of an `O_TMPFILE` file works.
+- **Watching a file that did not exist yet (inotify) created a folder of that name.**
+- **apt could stop working after an interrupted upgrade**: holding glibc rewrote the whole `Status:`
+  line of dpkg's database. Only the first word changes now.
+- **The in-app update could replace a 32-bit installation on a 64-bit phone with the 64-bit app**,
+  which cannot run its system. The update now matches the app as it runs.
+- **`libatomic1` (added in 1.30.2) is registered only when its `gcc-NN-base` is installed**, so a
+  later GCC in the archive cannot leave apt with unmet dependencies.
+- **Your own apt sources were removed at every start.** `sources.list` loses only the Ubuntu lines
+  that `ubuntu.sources` has already, and is deleted only when nothing else is left; `ubuntu.sources`
+  keeps a mirror or server you chose, http or not (only the Ubuntu archives move to https).
+- **Local names did not always resolve (`ssh nas.lan` worked one time in three).** The network's DNS
+  servers are asked first and in order; a public server is only the last fallback.
+- **Keyboard:** a held Backspace stopped after about 256 deletes (#32 was back); a word-delete gesture
+  could send hundreds of Backspaces; digits and Enter sent as key events put the keyboard's count of
+  its cursor off, which could break Korean syllables again (#93).
+- **Desktop:** keys or a mouse button held while leaving the desktop stayed pressed in X (every click
+  was a Ctrl-click afterwards); leaving while it was still connecting left a hidden VNC connection
+  open that disturbed the next one.
+
+### Fixed: features that did not work
+
+- **Terminal:** a session in the background kept its old size after the phone was turned; `reset` /
+  `tput reset` and DECSTR (`CSI ! p`) now reset the terminal (scroll region, alternate screen,
+  cursor, colors); ncurses boxes are lines again instead of `lqqqk` (DEC Special Graphics and SO/SI:
+  dialog, whiptail, debconf, nmtui); the underline color (`\e[58;2;R;G;Bm`) no longer spoils the
+  colors and style of the text; moving through search results while output streams stays on the
+  result; a tap on a link after the output scrolled opens the right address; answers to terminal
+  queries at the start of a session are no longer lost; the search counter and highlights are right
+  after returning to the app.
+- **Networking:** `getaddrinfo` gives UDP for datagram sockets (socat UDP, HTTP/3); `sendto` and
+  `sendmsg` to a Unix socket path reach it inside Ubuntu (datagram sockets, `sd_notify`).
+- **Programs:** `execvp` and `posix_spawnp` go on to the next PATH directory when the first match
+  cannot run, take an empty PATH entry as the current directory, and run scripts without a shebang
+  with `/bin/sh`; `/proc/self/exe` and readlink give the whole path in Go programs (GOROOT) and a
+  terminated one everywhere.
+- **Users and locks:** `lckpwdf` now locks, so `useradd` commands running at once do not lose entries
+  in `/etc/passwd`; a child process can no longer hang on a lock held at the moment of `fork`.
+- **sudo and su:** `sudo -iu postgres`, `sudo -Hu user cmd` and `su -lc 'cmd' user` ran the command
+  as root, taking the user name for the command; `sudo -l CMD` ran the command instead of showing
+  whether it may run.
+- **systemctl and service:** `systemctl enable --now nginx` registered a service named `--now`;
+  options are now understood anywhere, with several units at once, and `--quiet` is honored.
+  `service X start|stop|status` now recognizes daemons running under the hook (and no longer hangs
+  in `start`); `service NAME` without an action no longer passes the name to the script.
+- **cortex-sshd stop** could kill an unrelated process through a stale pid file.
+- **Desktop installer:** opening and closing the desktop no longer stops the sound of programs in
+  the terminal; one app that fails to download no longer stops all the others, and the ones that
+  failed are named; `cortex-desktop remove` removes only what it installed (not apps you installed
+  later, not a Mozilla repository you had added); `.zip`, `.7z` and `.tar.xz` open in the archive
+  manager and pictures get thumbnails; the icon theme is removed with the desktop.
+- **cortex-api:** `tts` finds the speech engines on Android 11 and later; `open` and `xdg-open`
+  open `file://` addresses (`cargo doc --open`, Jupyter); `wakelock on|off` sets the lock instead
+  of flipping it; the notification no longer says the lock is held after it timed out; the API
+  server survives a moment with too many open files.
+- **Files app:** a file saved shorter no longer keeps the end of its old content.
+- **Sound:** comes back after Android's audio server restarts; stopping and starting quickly no
+  longer runs two readers that split the sound.
+- **Local server notifications** no longer appear after the service stopped.
+- **dpkg's lock** could be dropped when another thread of the app failed to take it.
+- **Package lists** of an older release are refreshed when apt keeps them compressed
+  (`_Packages.lz4`).
+- **The desktop size** no longer stays at an old size after quick turns of the phone.
+
+### Fixed: smaller things
+
+- Terminal: wide characters (CJK, emoji) are not split when lines rewrap; SGR colon sub-parameters
+  (`38:2::R:G:B`, `4:0`); legacy mouse reports beyond column 95; the volume keys no longer clear the
+  selection or jump to the bottom; dead keys (^ ´ ¨) on a hardware keyboard; Ctrl+/ and Ctrl+? send
+  control codes; link underlines and search highlights stay on their characters after inserts and
+  deletes; the desktop cursor is drawn where it is when the desktop is shown scaled down.
+- Hook: `test -w` is false where writing is not possible (`/proc/cpuinfo`); shebangs with tabs and
+  CRLF scripts; `/proc/self/exe` after a failed exec; long socket paths and `unlink` of mapped
+  sockets; readlink with the short `/data/data` alias; the whole `/proc/PID/environ`, `/etc/passwd`
+  and `/etc/group` are read; `setgroups` checks its count; `mv -n` (RENAME_NOREPLACE) keeps the
+  target; `dup2`/`dup3` change nothing when they fail.
+- DNS: a larger redirect table that handles collisions and only accepts replies from the server
+  asked; NXDOMAIN is no longer answered with a built-in address; EAI_FAMILY for unsupported families;
+  ports must be numbers up to 65535; `/etc/hosts` is read without a 1 MB buffer for every lookup;
+  `res_ninit` no longer leaks.
+- Go programs: ENAMETOOLONG for paths that do not fit, EACCES for files that cannot run, and a
+  relative path without a slash is not looked up in PATH.
+- Shared memory and locks: memfd locks are released by `dup2` and `close_range`, without races, and
+  their clean-up does not depend on the clock; a concurrent `IPC_RMID` no longer removes a SysV
+  segment at once; `sem_open` returns the same mapping for the same name; netlink parsing cannot read
+  past its buffer.
+- Archives and loading: a hole in the tar extractor's symlink guard (`foo/` + `../x`) is closed; a
+  hardlink replaced by a symlink points at the right file with usrmerge; a tar without its end marker
+  is an error; cortex-exec maps read-only segments read-only and rejects a cut PT_INTERP; cortex-pty
+  checks the root prefix at a `/` boundary and checks its arguments.
+- Scripts: the desktop installer's message and `--full` follow the options; the CPU graph panel
+  plugin, which always showed 0% on Android, is no longer installed; `cortex-sshd --help`;
+  `apt show`, `apt policy` and `apt list` fetch the package lists first on a new installation; shells
+  no longer leave `/tmp/.cortex-rcwatch.PID` files behind.
+- App: time zones such as +05:30 are named by their offset instead of "GMT"; users, groups and dpkg
+  diversions are matched by whole entries (`_ssh` is not `ssh`); patching the dynamic linker twice
+  changes nothing more; the sound thread no longer wakes every 5 seconds while the desktop is not
+  used; `cortex-api toast` and `clipboard-set` take text that starts with `-`; the wake lock's state
+  is read from the lock itself.
+
 ## 1.30.2 (2026-12-10)
 
 ### Fixed

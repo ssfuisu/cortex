@@ -390,6 +390,24 @@ static pid_t spawn_in_pty(const struct pty_spawn *s) {
 
 #ifndef CORTEX_HOST_TEST
 
+// The string at `index` of a Java String[] as a C string to free(); "" for a null element, NULL when
+// out of memory
+static char *jstring_array_dup(JNIEnv *env, jobjectArray array, int index) {
+    jstring item = (jstring)(*env)->GetObjectArrayElement(env, array, index);
+    if (!item) return strdup("");
+    const char *chars = (*env)->GetStringUTFChars(env, item, NULL);
+    char *copy = chars ? strdup(chars) : NULL;
+    if (chars) (*env)->ReleaseStringUTFChars(env, item, chars);
+    (*env)->DeleteLocalRef(env, item);
+    return copy;
+}
+
+static void free_str_array(char **array, int count) {
+    if (!array) return;
+    for (int i = 0; i < count; i++) free(array[i]);
+    free(array);
+}
+
 JNIEXPORT jintArray JNICALL
 Java_org_cortex_terminal_pty_PtyNative_createPty(
     JNIEnv *env,
@@ -440,32 +458,43 @@ Java_org_cortex_terminal_pty_PtyNative_createPty(
     ws.ws_ypixel = (unsigned short)heightPx;
     ioctl(masterFd, TIOCSWINSZ, &ws);
 
-    // Prepare command and arguments
-    const char *cmd = (*env)->GetStringUTFChars(env, cmdStr, NULL);
+    // Prepare command and arguments. A string the JVM cannot give (out of memory) or a null element
+    // ends the start here, with nothing left behind: they were used as they came, and a NULL was
+    // read or copied as a string.
+    const char *cmd = cmdStr ? (*env)->GetStringUTFChars(env, cmdStr, NULL) : NULL;
+    if (!cmd) {
+        LOGE("Failed to start the session: no command");
+        close(masterFd);
+        return NULL;
+    }
 
     int argCount = argsArray ? (*env)->GetArrayLength(env, argsArray) : 0;
-    char **argv = malloc(sizeof(char *) * (argCount + 2));
-    argv[0] = strdup(cmd);
-    for (int i = 0; i < argCount; i++) {
-        jstring arg = (jstring)(*env)->GetObjectArrayElement(env, argsArray, i);
-        const char *argChars = (*env)->GetStringUTFChars(env, arg, NULL);
-        argv[i + 1] = strdup(argChars);
-        (*env)->ReleaseStringUTFChars(env, arg, argChars);
-        (*env)->DeleteLocalRef(env, arg);
-    }
-    argv[argCount + 1] = NULL;
-
-    // Prepare environment variables
+    char **argv = calloc((size_t)argCount + 2, sizeof(char *));
     int envCount = envArray ? (*env)->GetArrayLength(env, envArray) : 0;
-    char **envp = malloc(sizeof(char *) * (envCount + 1));
-    for (int i = 0; i < envCount; i++) {
-        jstring envItem = (jstring)(*env)->GetObjectArrayElement(env, envArray, i);
-        const char *envChars = (*env)->GetStringUTFChars(env, envItem, NULL);
-        envp[i] = strdup(envChars);
-        (*env)->ReleaseStringUTFChars(env, envItem, envChars);
-        (*env)->DeleteLocalRef(env, envItem);
+    char **envp = calloc((size_t)envCount + 1, sizeof(char *));
+    int out_of_memory = !argv || !envp;
+    if (argv) {
+        argv[0] = strdup(cmd);
+        if (!argv[0]) out_of_memory = 1;
+        for (int i = 0; i < argCount && !out_of_memory; i++) {
+            argv[i + 1] = jstring_array_dup(env, argsArray, i);
+            if (!argv[i + 1]) out_of_memory = 1;
+        }
     }
-    envp[envCount] = NULL;
+    if (envp) {
+        for (int i = 0; i < envCount && !out_of_memory; i++) {
+            envp[i] = jstring_array_dup(env, envArray, i);
+            if (!envp[i]) out_of_memory = 1;
+        }
+    }
+    if (out_of_memory) {
+        LOGE("Failed to start the session: out of memory");
+        free_str_array(argv, argCount + 1);
+        free_str_array(envp, envCount);
+        (*env)->ReleaseStringUTFChars(env, cmdStr, cmd);
+        close(masterFd);
+        return NULL;
+    }
 
     const char *cwd = cwdStr ? (*env)->GetStringUTFChars(env, cwdStr, NULL) : NULL;
 
@@ -487,7 +516,11 @@ Java_org_cortex_terminal_pty_PtyNative_createPty(
             exec_runner = envp[i] + 19;
         }
     }
-    int in_root = cortex_root && cortex_root[0] != '\0' && strncmp(cmd, cortex_root, strlen(cortex_root)) == 0;
+    // Inside the rootfs: its path and then a '/' (a sibling directory named like it, "rootfs-old" next
+    // to "rootfs", is not inside it)
+    size_t root_len = cortex_root ? strlen(cortex_root) : 0;
+    while (root_len > 1 && cortex_root[root_len - 1] == '/') root_len--;
+    int in_root = root_len > 0 && strncmp(cmd, cortex_root, root_len) == 0 && cmd[root_len] == '/';
 
     static char *const fallback_sh_argv[] = { "/system/bin/sh", NULL };
     char ld_so[PATH_MAX] = {0};
@@ -705,9 +738,16 @@ static int is_symlink_target_safe(const char *rel_entry_path, const char *linkna
     if (!rel_entry_path || !linkname || linkname[0] == '\0') return 0;
     if (linkname[0] == '/') return 0;
 
+    // The directory the link is made in: the entry's name without its last component. Slashes at
+    // the end are not a component ("foo/" is the link foo at the top, whose "../x" leaves the
+    // directory: it was counted as one inside foo)
     int depth = 0;
     const char *p = rel_entry_path;
-    const char *last_slash = strrchr(rel_entry_path, '/');
+    size_t elen = strlen(rel_entry_path);
+    while (elen > 0 && rel_entry_path[elen - 1] == '/') elen--;
+    const char *last_slash = NULL;
+    for (size_t i = 0; i < elen; i++)
+        if (rel_entry_path[i] == '/') last_slash = rel_entry_path + i;
     if (last_slash) {
         while (p < last_slash) {
             while (p < last_slash && *p == '/') p++;
@@ -753,6 +793,30 @@ static int is_within_dir(const char *real_root, const char *candidate) {
     if (rlen > 1 && real_root[rlen - 1] == '/') rlen--;
     if (strncmp(candidate, real_root, rlen) != 0) return 0;
     return (candidate[rlen] == '/' || candidate[rlen] == '\0');
+}
+
+// How many directories below dest_dir the file dest_path is really in (its parent resolved), or -1
+// when that cannot be worked out
+static int tar_link_dir_depth(const char *dest_dir, const char *dest_path) {
+    char parent[PATH_MAX], real_parent[PATH_MAX], real_root[PATH_MAX];
+    size_t n = strlen(dest_path);
+    if (n >= sizeof(parent)) return -1;
+    memcpy(parent, dest_path, n + 1);
+    char *slash = strrchr(parent, '/');
+    if (!slash) return -1;
+    *slash = '\0';
+    if (!realpath(parent, real_parent) || !realpath(dest_dir, real_root)) return -1;
+    if (!is_within_dir(real_root, real_parent)) return -1;
+    size_t rlen = strlen(real_root);
+    if (rlen > 1 && real_root[rlen - 1] == '/') rlen--;
+    int depth = 0;
+    for (const char *p = real_parent + rlen; *p;) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        depth++;
+        while (*p && *p != '/') p++;
+    }
+    return depth;
 }
 
 static int mkdirs_for_path(const char *dest_dir, const char *dest_path) {
@@ -1112,7 +1176,13 @@ static int extract_tar_source(tar_source *src, const char *dest_dir) {
 
     for (;;) {
         ssize_t hdr_n = tar_source_read(src, block, 512);
-        if (hdr_n == 0) break;
+        if (hdr_n == 0) {
+            // The stream ended without the archive's end (its blocks of zeros): it was cut off, at the
+            // end of an entry, and taken as a whole system with files missing
+            LOGE("The archive ends before its end marker: it is incomplete");
+            free(copy_buf);
+            return -1;
+        }
         if (hdr_n != 512) {
             free(copy_buf);
             return -1;
@@ -1325,6 +1395,21 @@ static int extract_tar_source(tar_source *src, const char *dest_dir) {
             if (!linked) {
                 char rel_link[PATH_MAX] = {0};
                 size_t rpos = 0;
+                // One "../" for each directory the link is really in, below dest_dir: counted on the
+                // resolved directory, since a directory of the name can be a symlink (bin is usr/bin
+                // in a usrmerged tree: a link bin/x -> usr/bin/y became "../usr/bin/y" in usr/bin,
+                // which is usr/usr/bin/y)
+                int depth = tar_link_dir_depth(dest_dir, dest_path);
+                if (depth >= 0) {
+                    for (int d = 0; d < depth; d++) {
+                        if (rpos + 3 >= sizeof(rel_link)) {
+                            free(copy_buf);
+                            return -1;
+                        }
+                        memcpy(rel_link + rpos, "../", 3);
+                        rpos += 3;
+                    }
+                } else {
                 const char *rp = rel;
                 const char *last_slash = strrchr(rel, '/');
                 if (last_slash) {
@@ -1343,6 +1428,7 @@ static int extract_tar_source(tar_source *src, const char *dest_dir) {
                         }
                         rp = rend;
                     }
+                }
                 }
                 size_t lrel_len = strlen(lrel);
                 if (rpos + lrel_len >= sizeof(rel_link)) {

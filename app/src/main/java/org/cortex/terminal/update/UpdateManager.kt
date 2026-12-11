@@ -196,22 +196,25 @@ object UpdateManager {
         }
     }
 
-    private fun selectPreferredAsset(assets: List<ReleaseAsset>): ReleaseAsset? {
+    private fun selectPreferredAsset(assets: List<ReleaseAsset>): ReleaseAsset? =
+        selectPreferredAsset(assets, android.os.Process.is64Bit())
+
+    /**
+     * The APK for the app as it runs now, not for the best ABI the phone has: a 32-bit install on a
+     * 64-bit phone has an armhf rootfs, which a 64-bit build cannot run.
+     */
+    internal fun selectPreferredAsset(assets: List<ReleaseAsset>, is64Bit: Boolean): ReleaseAsset? {
         if (assets.isEmpty()) return null
-        val supportedAbis = Build.SUPPORTED_ABIS ?: emptyArray()
-        val is64Bit = supportedAbis.any { it.contains("arm64") || it.contains("aarch64") }
-
-        if (is64Bit) {
-            val arm64Asset = assets.find { it.name.contains("arm64", ignoreCase = true) }
-            if (arm64Asset != null) return arm64Asset
+        val isArm64 = { a: ReleaseAsset -> a.name.contains("arm64", ignoreCase = true) || a.name.contains("aarch64", ignoreCase = true) }
+        val isArm32 = { a: ReleaseAsset ->
+            !isArm64(a) && (a.name.contains("armeabi", ignoreCase = true) || a.name.contains("arm-v7a", ignoreCase = true) ||
+                a.name.contains("armv7", ignoreCase = true))
         }
-
-        val arm32Asset = assets.find {
-            it.name.contains("armeabi", ignoreCase = true) || it.name.contains("arm-v7a", ignoreCase = true)
+        return if (is64Bit) {
+            assets.find(isArm64) ?: assets.find { !isArm32(it) }
+        } else {
+            assets.find(isArm32) ?: assets.find { !isArm64(it) }
         }
-        if (arm32Asset != null) return arm32Asset
-
-        return assets.firstOrNull()
     }
 
     fun openUnknownAppSourcesSettings(activity: Activity) {

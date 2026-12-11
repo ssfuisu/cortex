@@ -25,13 +25,22 @@ die() {
 }
 
 usage() {
-    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+    # the comment at the top, and nothing after it (the line "set -u" was shown)
+    awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
 }
 
+# The server's pid, from its pid file: only while that process is sshd. A pid file left behind (the
+# server ended without removing it) can name a process that got the same number since, which
+# "cortex-sshd stop" then killed.
 running_pid() {
     local pid
     pid="$(cat "$PIDFILE" 2>/dev/null)" || return 1
-    [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null && echo "$pid"
+    [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null || return 1
+    if [ -r "/proc/$pid/cmdline" ]; then
+        # sshd itself, or ld.so running it ("ld-linux-aarch64.so.1 ... --argv0 sshd /usr/sbin/sshd")
+        tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null | grep -qE '(^|/)sshd($|:| )' || return 1
+    fi
+    echo "$pid"
 }
 
 configured_port() {

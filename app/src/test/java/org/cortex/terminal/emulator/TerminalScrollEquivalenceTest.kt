@@ -112,16 +112,19 @@ class TerminalScrollEquivalenceTest {
 
     @Test
     fun scrollingGivesTheSameStateAsCopyingRows() {
-        // Produced by the implementation that copied rows (v1.26.29) for seeds 1..40.
+        // Produced by the implementation that copied rows (v1.26.29) for seeds 1..40, recorded again in
+        // 1.30.3 with the scrolling code unchanged: insert / delete line became limited to the scroll region
+        // (and move the cursor to the first column), and a height change on the alternate screen keeps the
+        // lines of the main screen under it. With those two put back as they were, the old checksums match.
         val expected = longArrayOf(
-            1939414809L, 3951239041L, 3284967844L, 2483182971L, 2554883538L,
-            1821741478L, 4255690817L, 2443082159L, 2459607213L, 478329047L,
-            4182993009L, 1403879736L, 226736260L, 3735506793L, 3858113477L,
-            3954381601L, 3874759089L, 259706699L, 3313534421L, 1726820311L,
-            2330016250L, 1339301400L, 3654485890L, 2343967269L, 1092299266L,
-            673407887L, 2281998965L, 3013775135L, 4067073568L, 2632562140L,
-            2381473936L, 2483308198L, 733293680L, 2590770920L, 1833952475L,
-            3227660632L, 644054287L, 1838870375L, 1756734487L, 1323808280L,
+            559905210L, 2546137769L, 1716708733L, 2579408248L, 1529349756L,
+            625220503L, 1632062635L, 2810106525L, 3636949089L, 1696867103L,
+            2777826832L, 2342691312L, 4133476166L, 3630123367L, 3717312630L,
+            3969213767L, 3300143564L, 1621476442L, 4000551726L, 3327136266L,
+            2672367882L, 605541589L, 3791609143L, 2927320839L, 1307192716L,
+            22829709L, 1302371061L, 34726883L, 2830418303L, 1387399029L,
+            611170574L, 3146266208L, 3543578819L, 42679495L, 2217727390L,
+            1960475918L, 2927304404L, 2474216279L, 668612712L, 2461968604L,
         )
         val actual = LongArray(expected.size) { run(it + 1L) }
         for (i in expected.indices) {

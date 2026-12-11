@@ -162,6 +162,14 @@ object DevPackages {
             return Outcome(Result.NOT_NEEDED, present.joinToString())
         }
 
+        // The stanzas of an earlier unpacking, if any: no need to unpack again to learn that a
+        // dependency is still missing.
+        val earlier = File(root, spec.statusResource)
+        if (earlier.isFile) {
+            val unmet = unmetDepends(status, earlier.readText(), spec.packages)
+            if (unmet.isNotEmpty()) return Outcome(Result.NOT_POSSIBLE, "not installed: ${unmet.joinToString()}")
+        }
+
         val overlay = openOverlay() ?: return Outcome(Result.NOT_POSSIBLE, "this build has no overlay")
         val locks = DpkgStatus.tryLock(root) ?: run {
             overlay.close()
@@ -175,6 +183,10 @@ object DevPackages {
 
             val additions = File(root, spec.statusResource)
             if (!additions.isFile) return Outcome(Result.FAILED, "overlay has no status stanzas")
+            // Registering a package whose dependency is missing (gcc-NN-base for libatomic1)
+            // would leave apt with "unmet dependencies" on every install.
+            val unmet = unmetDepends(statusFile.readText(), additions.readText(), spec.packages)
+            if (unmet.isNotEmpty()) return Outcome(Result.NOT_POSSIBLE, "not installed: ${unmet.joinToString()}")
             val merged = synchronized(DpkgStatus.lock) {
                 val current = statusFile.readText()
                 val updated = mergeStatus(current, additions.readText())
@@ -219,6 +231,44 @@ object DevPackages {
     }
 
     internal fun isInstalled(status: String, name: String) = installedVersion(status, name) != null
+
+    /** Names installed in [status], the packages themselves and what they provide. */
+    private fun installedNames(status: String): Set<String> {
+        val names = HashSet<String>()
+        for (stanza in stanzas(status)) {
+            if (field(stanza, "Status")?.endsWith(" installed") != true) continue
+            field(stanza, "Package")?.let { names.add(it) }
+            field(stanza, "Provides")?.split(',')?.forEach { p ->
+                val n = relationName(p)
+                if (n.isNotEmpty()) names.add(n)
+            }
+        }
+        return names
+    }
+
+    private fun relationName(relation: String): String =
+        relation.trim().substringBefore(' ').substringBefore('(').substringBefore(':').trim()
+
+    /**
+     * The dependencies (Depends and Pre-Depends) of the stanzas in [additions] that neither
+     * [status] has installed nor the overlay itself brings ([overlayPackages]). Versions are not
+     * compared here: the libc6 series is checked on its own.
+     */
+    internal fun unmetDepends(status: String, additions: String, overlayPackages: List<String>): List<String> {
+        val have = installedNames(status) + overlayPackages
+        val unmet = LinkedHashSet<String>()
+        for (stanza in stanzas(additions)) {
+            for (key in listOf("Pre-Depends", "Depends")) {
+                val value = field(stanza, key) ?: continue
+                for (clause in value.split(',')) {
+                    val alternatives = clause.split('|').map { relationName(it) }.filter { it.isNotEmpty() }
+                    if (alternatives.isEmpty()) continue
+                    if (alternatives.none { it in have }) unmet.add(alternatives.joinToString(" | "))
+                }
+            }
+        }
+        return unmet.toList()
+    }
 
     /**
      * [current] plus the stanzas of [additions] for packages that are not installed in [current], or null

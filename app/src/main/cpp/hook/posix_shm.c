@@ -168,6 +168,49 @@ static int sem_make(const char *path, mode_t mode, unsigned int value, sem_t **o
     return r;
 }
 
+// The semaphores this process has open, by file: a second sem_open() of a name gets the address of
+// the first, as POSIX has it and glibc does (each call mapped it anew, and a program that compares
+// the two, or closes one and goes on with the other, saw two semaphores). sem_close() unmaps it
+// when the last of them is closed.
+#define CORTEX_SEM_OPEN_MAX 128
+static struct {
+    dev_t dev;
+    ino_t ino;
+    sem_t *sem;
+    unsigned refs;
+} g_open_sems[CORTEX_SEM_OPEN_MAX];
+static pthread_mutex_t g_open_sems_lock = PTHREAD_MUTEX_INITIALIZER;
+
+// The address to return for `made`, mapped from the file at `path`: one mapped before when there is
+// one (`made` is unmapped), else `made`, now in the table
+static sem_t *sem_opened(const char *path, sem_t *made) {
+    struct stat st;
+    if (stat(path, &st) != 0) return made; // removed meanwhile: not shared, as before
+    pthread_mutex_lock(&g_open_sems_lock);
+    int free_slot = -1;
+    for (int i = 0; i < CORTEX_SEM_OPEN_MAX; i++) {
+        if (g_open_sems[i].refs == 0) {
+            if (free_slot < 0) free_slot = i;
+            continue;
+        }
+        if (g_open_sems[i].dev == st.st_dev && g_open_sems[i].ino == st.st_ino) {
+            g_open_sems[i].refs++;
+            sem_t *old = g_open_sems[i].sem;
+            pthread_mutex_unlock(&g_open_sems_lock);
+            if (old != made) munmap(made, sizeof(sem_t));
+            return old;
+        }
+    }
+    if (free_slot >= 0) {
+        g_open_sems[free_slot].dev = st.st_dev;
+        g_open_sems[free_slot].ino = st.st_ino;
+        g_open_sems[free_slot].sem = made;
+        g_open_sems[free_slot].refs = 1;
+    }
+    pthread_mutex_unlock(&g_open_sems_lock);
+    return made;
+}
+
 sem_t *sem_open(const char *name, int oflag, ...) {
     mode_t mode = 0;
     unsigned int value = 0;
@@ -189,12 +232,12 @@ sem_t *sem_open(const char *name, int oflag, ...) {
         // One that exists is opened first (no new file is needed for it)
         if (!(oflag & O_CREAT) || !(oflag & O_EXCL)) {
             sem_t *s = sem_map_existing(path);
-            if (s) return s;
+            if (s) return sem_opened(path, s);
             if (errno != ENOENT || !(oflag & O_CREAT)) return SEM_FAILED;
         }
         sem_t *made = NULL;
         int r = sem_make(path, mode, value, &made);
-        if (r == 1) return made;
+        if (r == 1) return sem_opened(path, made);
         if (r == -1) return SEM_FAILED;
         if (r == 0) {
             if (oflag & O_EXCL) {
@@ -215,7 +258,7 @@ sem_t *sem_open(const char *name, int oflag, ...) {
         if (p == MAP_FAILED) unlink(path); // the file this call made (only where it cannot be named atomically)
         close(fd);
         errno = e;
-        return p == MAP_FAILED ? SEM_FAILED : (sem_t *)p;
+        return p == MAP_FAILED ? SEM_FAILED : sem_opened(path, (sem_t *)p);
     }
     errno = EAGAIN;
     return SEM_FAILED;
@@ -226,6 +269,18 @@ int sem_close(sem_t *sem) {
         errno = EINVAL;
         return -1;
     }
+    pthread_mutex_lock(&g_open_sems_lock);
+    for (int i = 0; i < CORTEX_SEM_OPEN_MAX; i++) {
+        if (g_open_sems[i].refs > 0 && g_open_sems[i].sem == sem) {
+            if (--g_open_sems[i].refs > 0) {
+                pthread_mutex_unlock(&g_open_sems_lock);
+                return 0; // still open by another sem_open() of the name
+            }
+            g_open_sems[i].sem = NULL;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_open_sems_lock);
     return munmap(sem, sizeof(sem_t));
 }
 

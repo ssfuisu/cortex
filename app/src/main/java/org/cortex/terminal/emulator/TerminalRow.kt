@@ -302,6 +302,10 @@ class TerminalRow(val cols: Int) {
             System.arraycopy(styles, startCol + clampedCount, styles, startCol, shiftCount)
             links?.let { System.arraycopy(it, startCol + clampedCount, it, startCol, shiftCount) }
             astral?.let { System.arraycopy(it, startCol + clampedCount, it, startCol, shiftCount) }
+            // The marks of the search and of the links move with the characters they are on
+            System.arraycopy(isSearchMatch, startCol + clampedCount, isSearchMatch, startCol, shiftCount)
+            System.arraycopy(isSearchCurrent, startCol + clampedCount, isSearchCurrent, startCol, shiftCount)
+            System.arraycopy(isUrlLink, startCol + clampedCount, isUrlLink, startCol, shiftCount)
         }
         val blankStart = cols - clampedCount
         for (i in blankStart until cols) {
@@ -309,6 +313,9 @@ class TerminalRow(val cols: Int) {
             fgColors[i] = fg
             bgColors[i] = bg
             styles[i] = 0
+            isSearchMatch[i] = false
+            isSearchCurrent[i] = false
+            isUrlLink[i] = false
             links?.let { l -> if (i in l.indices) l[i] = null }
         }
         if (hasWide) removeBrokenWide()
@@ -325,12 +332,18 @@ class TerminalRow(val cols: Int) {
             System.arraycopy(styles, startCol, styles, startCol + clampedCount, shiftCount)
             links?.let { System.arraycopy(it, startCol, it, startCol + clampedCount, shiftCount) }
             astral?.let { System.arraycopy(it, startCol, it, startCol + clampedCount, shiftCount) }
+            System.arraycopy(isSearchMatch, startCol, isSearchMatch, startCol + clampedCount, shiftCount)
+            System.arraycopy(isSearchCurrent, startCol, isSearchCurrent, startCol + clampedCount, shiftCount)
+            System.arraycopy(isUrlLink, startCol, isUrlLink, startCol + clampedCount, shiftCount)
         }
         for (i in startCol until minOf(cols, startCol + clampedCount)) {
             chars[i] = ' '
             fgColors[i] = fg
             bgColors[i] = bg
             styles[i] = 0
+            isSearchMatch[i] = false
+            isSearchCurrent[i] = false
+            isUrlLink[i] = false
             links?.let { l -> if (i in l.indices) l[i] = null }
         }
         if (hasWide) removeBrokenWide()

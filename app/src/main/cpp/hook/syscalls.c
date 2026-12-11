@@ -4,6 +4,31 @@
 // The system calls that Android's seccomp filter answers with SIGSYS, and which of them the
 // SIGSYS handler (signals.c) turns into a fake success.
 
+// The C library's syscall(). This library exports a syscall() of its own, which takes system calls on
+// paths through the functions here (the rootfs is taken off what readlinkat() returns, faccessat()
+// answers as root would): code of the hook that wants the kernel's answer calls this one. Looked up
+// once, when the library starts, so that a child of fork() does not have to.
+#ifndef CORTEX_HOST_TEST
+static long (*g_libc_syscall)(long, ...) = NULL;
+static long cortex_libc_syscall6(long number, long a1, long a2, long a3, long a4, long a5, long a6) {
+    long (*f)(long, ...) = __atomic_load_n(&g_libc_syscall, __ATOMIC_ACQUIRE);
+    if (!f) {
+        f = (long (*)(long, ...))dlsym(RTLD_NEXT, "syscall");
+        if (f) __atomic_store_n(&g_libc_syscall, f, __ATOMIC_RELEASE);
+    }
+    if (!f) {
+        errno = ENOSYS;
+        return -1;
+    }
+    return f(number, a1, a2, a3, a4, a5, a6);
+}
+#define cortex_libc_syscall(nr, ...) cortex_libc_syscall_n(nr, __VA_ARGS__, 0L, 0L, 0L, 0L, 0L, 0L)
+#define cortex_libc_syscall_n(nr, a1, a2, a3, a4, a5, a6, ...) \
+    cortex_libc_syscall6((long)(nr), (long)(a1), (long)(a2), (long)(a3), (long)(a4), (long)(a5), (long)(a6))
+#else
+#define cortex_libc_syscall(nr, ...) syscall(nr, __VA_ARGS__)
+#endif
+
 static int is_sigsys_synthetic_success_syscall(int sys_nr) {
 #if defined(__NR_setuid)
     if (sys_nr == __NR_setuid) return 1;

@@ -93,8 +93,10 @@ object KeyMapper {
                 29
             } else if (c == '^' || c == '6') {
                 30
-            } else if (c == '_' || c == '7') {
-                31
+            } else if (c == '_' || c == '7' || c == '/') {
+                31 // Ctrl+/ is Ctrl+_ (undo in readline, emacs and nano)
+            } else if (c == '?' || c == '8') {
+                127
             } else {
                 charCode
             }

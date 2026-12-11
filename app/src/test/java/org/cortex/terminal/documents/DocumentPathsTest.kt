@@ -19,6 +19,14 @@ class DocumentPathsTest {
     private fun base(): File = tmp.newFolder("home")
 
     @Test
+    fun writingTruncatesTheOldContent() {
+        assertEquals("wt", DocumentPaths.openMode("w"))
+        assertEquals("rw", DocumentPaths.openMode("rw"))
+        assertEquals("wa", DocumentPaths.openMode("wa"))
+        assertEquals("r", DocumentPaths.openMode("r"))
+    }
+
+    @Test
     fun docIdsRoundTrip() {
         val base = base()
         val file = File(base, "projects/app/main.c").apply { parentFile.mkdirs(); writeText("x") }

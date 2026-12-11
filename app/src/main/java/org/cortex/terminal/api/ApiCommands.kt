@@ -265,13 +265,13 @@ object ApiCommands {
     }
 
     private fun clipboardSet(context: Context, req: ApiRequest): ApiResult {
-        val text = text(req, ApiArgs.parse(req.args))
+        val text = text(req, ApiArgs.parse(req.args, freeText = true))
         onMain(CLIPBOARD_WAIT_SECONDS) { clipboard(context).setPrimaryClip(ClipData.newPlainText("Cortex", text)) }
         return ok()
     }
 
     private fun toast(context: Context, req: ApiRequest): ApiResult {
-        val args = ApiArgs.parse(req.args, flagNames = setOf("-l", "--long", "-s", "--short"))
+        val args = ApiArgs.parse(req.args, flagNames = setOf("-l", "--long", "-s", "--short"), freeText = true)
         val text = text(req, args)
         val length = if (args.flag("-l", "--long")) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
         onMain { Toast.makeText(context, text, length).show() }
@@ -324,8 +324,16 @@ object ApiCommands {
 
     private fun open(context: Context, req: ApiRequest): ApiResult {
         val target = req.args.singleOrNull() ?: throw IllegalArgumentException("usage: open URL|FILE")
-        val intent = if (ApiPaths.isUri(target)) {
+        // file:// addresses (cargo doc --open, Jupyter) are files like any other: Android does not
+        // let an app hand a file:// URI to another one.
+        val fileUrl = target.startsWith("file:", ignoreCase = true)
+        val intent = if (ApiPaths.isUri(target) && !fileUrl) {
             Intent(Intent.ACTION_VIEW, Uri.parse(target))
+        } else if (fileUrl) {
+            val path = Uri.parse(target).path?.takeIf { it.isNotEmpty() }
+                ?: throw IllegalArgumentException("not a file address: $target")
+            val (uri, mime) = fileUri(context, path)
+            Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         } else {
             val (uri, mime) = fileUri(context, target)
             Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -334,7 +342,7 @@ object ApiCommands {
     }
 
     private fun share(context: Context, req: ApiRequest): ApiResult {
-        val args = ApiArgs.parse(req.args, withValue = setOf("-t", "--title", "-f", "--file"))
+        val args = ApiArgs.parse(req.args, withValue = setOf("-t", "--title", "-f", "--file"), freeText = true)
         val file = args.value("-f", "--file")
         val send = Intent(Intent.ACTION_SEND)
         if (file != null) {
@@ -351,7 +359,7 @@ object ApiCommands {
     }
 
     private fun tts(context: Context, req: ApiRequest): ApiResult {
-        val text = text(req, ApiArgs.parse(req.args))
+        val text = text(req, ApiArgs.parse(req.args, freeText = true))
         val done = CountDownLatch(1)
         val error = AtomicReference<String?>(null)
         val engine = AtomicReference<TextToSpeech?>(null)
@@ -400,7 +408,11 @@ object ApiCommands {
             else -> throw IllegalArgumentException("usage: wakelock on|off|status")
         }
         if (CortexService.isWakeLockHeld != want) {
-            context.startService(Intent(context, CortexService::class.java).setAction(CortexService.ACTION_TOGGLE_WAKELOCK))
+            context.startService(
+                Intent(context, CortexService::class.java)
+                    .setAction(CortexService.ACTION_SET_WAKELOCK)
+                    .putExtra(CortexService.EXTRA_ON, want)
+            )
             val deadline = SystemClock.uptimeMillis() + 3000
             while (CortexService.isWakeLockHeld != want && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50)
         }

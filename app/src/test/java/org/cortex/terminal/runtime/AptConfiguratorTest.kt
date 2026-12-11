@@ -76,6 +76,104 @@ class AptConfiguratorTest {
     }
 
     @Test
+    fun ensureUbuntuSources_keepsAChosenHttpMirrorAndUpgradesOnlyUbuntu() {
+        val root = tempFolder.newFolder("rootfs")
+        val ubuntuSources = File(root, "etc/apt/sources.list.d/ubuntu.sources").apply {
+            parentFile?.mkdirs()
+            writeText(
+                "Types: deb\n" +
+                    "URIs: http://mirror.example.org/ubuntu-ports/\n" +
+                    "Suites: resolute\n" +
+                    "Components: main\n\n" +
+                    "Types: deb\n" +
+                    "URIs: http://ports.ubuntu.com/ubuntu-ports\n" +
+                    "Suites: resolute-security\n" +
+                    "Components: main\n"
+            )
+        }
+
+        AptConfigurator.ensureUbuntuSources(root)
+
+        val updated = ubuntuSources.readText()
+        assertTrue(updated.contains("URIs: http://mirror.example.org/ubuntu-ports/"))
+        assertTrue(updated.contains("URIs: https://ports.ubuntu.com/ubuntu-ports\n"))
+        assertFalse(updated.contains("http://ports.ubuntu.com"))
+    }
+
+    @Test
+    fun ensureUbuntuSources_replacesAFileWithoutSuites() {
+        val root = tempFolder.newFolder("rootfs")
+        val ubuntuSources = File(root, "etc/apt/sources.list.d/ubuntu.sources").apply {
+            parentFile?.mkdirs()
+            writeText("# nothing here\n")
+        }
+
+        AptConfigurator.ensureUbuntuSources(root)
+
+        assertEquals(AptConfigurator.DEFAULT_UBUNTU_SOURCES, ubuntuSources.readText())
+    }
+
+    @Test
+    fun ensureUbuntuSources_keepsTheUsersOwnLinesInSourcesList() {
+        val root = tempFolder.newFolder("rootfs")
+        val sourcesList = File(root, "etc/apt/sources.list").apply {
+            parentFile?.mkdirs()
+            writeText(
+                "# mine\n" +
+                    "deb http://ports.ubuntu.com/ubuntu-ports resolute main\n" +
+                    "deb [arch=arm64] https://archive.ubuntu.com/ubuntu resolute universe\n" +
+                    "deb [signed-by=/etc/apt/keyrings/x.gpg] https://repo.example.org/apt stable main\n"
+            )
+        }
+
+        AptConfigurator.ensureUbuntuSources(root)
+
+        assertTrue("sources.list with other servers must stay", sourcesList.exists())
+        val left = sourcesList.readText()
+        assertTrue(left.contains("https://repo.example.org/apt stable main"))
+        assertTrue(left.contains("# mine"))
+        assertFalse(left.contains("ports.ubuntu.com"))
+        assertFalse(left.contains("archive.ubuntu.com"))
+    }
+
+    @Test
+    fun prunedSourcesList_isNullWhenOnlyCommentsRemain() {
+        assertEquals(
+            null,
+            AptConfigurator.prunedSourcesList("# moved to ubuntu.sources\n\ndeb-src http://archive.ubuntu.com/ubuntu resolute main\n")
+        )
+        assertEquals("deb https://x.example/apt a b", AptConfigurator.prunedSourcesList("deb https://x.example/apt a b"))
+    }
+
+    @Test
+    fun cleanupAptArtifacts_keepsSourcesListWithOtherServers() {
+        val root = tempFolder.newFolder("rootfs")
+        File(root, "etc/apt/sources.list.d/ubuntu.sources").apply {
+            parentFile?.mkdirs()
+            writeText(AptConfigurator.DEFAULT_UBUNTU_SOURCES)
+        }
+        val sourcesList = File(root, "etc/apt/sources.list").apply {
+            writeText("deb https://repo.example.org/apt stable main\n")
+        }
+        val onlyUbuntu = File(root, "etc/apt/sources.list.d/../sources.list")
+
+        AptConfigurator.cleanupAptArtifacts(root)
+        assertTrue(sourcesList.exists())
+
+        onlyUbuntu.writeText("deb http://ports.ubuntu.com/ubuntu-ports resolute main\n")
+        AptConfigurator.cleanupAptArtifacts(root)
+        assertFalse(sourcesList.exists())
+    }
+
+    @Test
+    fun holdStatusLine_changesOnlyTheFirstWord() {
+        assertEquals("Status: hold ok installed", AptConfigurator.holdStatusLine("Status: install ok installed"))
+        assertEquals("Status: hold ok half-configured", AptConfigurator.holdStatusLine("Status: deinstall ok half-configured"))
+        assertEquals(null, AptConfigurator.holdStatusLine("Status: install ok"))
+        assertEquals(null, AptConfigurator.holdStatusLine("Package: libc6"))
+    }
+
+    @Test
     fun hasExpectedKeyringDigest_acceptsValidSha256AndRejectsTamperedKeyIdFile() {
         val root = tempFolder.newFolder("rootfs")
         AptConfigurator.ensureKeyrings(root, null)

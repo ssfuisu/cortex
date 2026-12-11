@@ -70,75 +70,76 @@ class TerminalBuffer(var rows: Int, var cols: Int, private val maxHistory: Int =
             return
         }
 
-        val newScreen = Array(newRows) { TerminalRow(newCols) }
-
-        if (newRows < rows) {
-            // Screen shrunk (keyboard shown). Preserve cursorRow and active lines above it.
-            val linesToShift = if (cursorRow >= newRows) cursorRow - newRows + 1 else 0
-
-            // Push lines above visible area to history so they are not lost
-            if (!isAlternate && linesToShift > 0) {
-                for (r in 0 until linesToShift) {
-                    val hRow = TerminalRow(cols)
-                    hRow.copyFrom(screen[r])
-                    history.addLast(hRow)
-                    if (history.size > maxHistory) {
-                        history.removeFirst()
-                    }
-                }
-                historyGeneration++
-                historyArrayCache = null
-            }
-
-            // Copy lines into new screen
+        if (isAlternate) {
+            // The full-screen program's screen is cut or padded (it redraws itself at the new size);
+            // the main screen under it keeps its lines as the main screen itself would.
+            val newScreen = Array(newRows) { TerminalRow(newCols) }
+            val shift = if (cursorRow >= newRows) cursorRow - newRows + 1 else 0
             for (r in 0 until newRows) {
-                val srcR = r + linesToShift
-                if (srcR in 0 until rows) {
-                    newScreen[r].copyFrom(screen[srcR])
-                }
+                val srcR = r + shift
+                if (srcR in 0 until rows) newScreen[r].copyFrom(screen[srcR])
             }
-
-            cursorRow = (cursorRow - linesToShift).coerceIn(0, newRows - 1)
+            cursorRow = (cursorRow - shift).coerceIn(0, newRows - 1)
+            screen = newScreen
+            alternateScreen?.let { main ->
+                val (fitted, cursor) = fitMainScreen(main, savedCursorRow, newRows, newCols)
+                alternateScreen = fitted
+                savedCursorRow = cursor
+                savedCursorCol = savedCursorCol.coerceIn(0, newCols - 1)
+            }
         } else {
-            // Screen expanded (keyboard dismissed).
-            val linesToAdd = newRows - rows
-            val restoredCount = if (!isAlternate) minOf(linesToAdd, history.size) else 0
-
-            // Restore lines from history to the top of new screen
-            if (restoredCount > 0) {
-                for (r in 0 until restoredCount) {
-                    val hRow = history.removeLast()
-                    newScreen[restoredCount - 1 - r].copyFrom(hRow)
-                }
-                historyGeneration++
-                historyArrayCache = null
-            }
-
-            // Copy existing screen lines below restored lines
-            for (r in 0 until rows) {
-                newScreen[r + restoredCount].copyFrom(screen[r])
-            }
-
-            cursorRow = (cursorRow + restoredCount).coerceIn(0, newRows - 1)
+            val (fitted, cursor) = fitMainScreen(screen, cursorRow, newRows, newCols)
+            screen = fitted
+            cursorRow = cursor
         }
 
-        if (isAlternate && alternateScreen != null) {
-            val oldAlt = alternateScreen!!
-            val newAlt = Array(newRows) { TerminalRow(newCols) }
-            val minR = minOf(oldAlt.size, newRows)
-            for (r in 0 until minR) {
-                newAlt[r].copyFrom(oldAlt[r])
-            }
-            alternateScreen = newAlt
-        }
-
-        screen = newScreen
         screenGeneration++
         rows = newRows
         cols = newCols
         scrollTop = 0
         scrollBottom = rows - 1
         cursorCol = cursorCol.coerceIn(0, cols - 1)
+    }
+
+    /**
+     * The main screen [old] (with its cursor on [cursor]) at a new size, without rewrapping: when it gets
+     * shorter (the keyboard shows) the lines above the cursor that no longer fit go to the scrollback,
+     * and when it gets taller they come back from it. Returns the new rows and the cursor's row.
+     */
+    private fun fitMainScreen(old: Array<TerminalRow>, cursor: Int, newRows: Int, newCols: Int): Pair<Array<TerminalRow>, Int> {
+        val oldRows = old.size
+        val newScreen = Array(newRows) { TerminalRow(newCols) }
+        val cur = cursor.coerceIn(0, maxOf(0, oldRows - 1))
+        if (newRows < oldRows) {
+            val linesToShift = if (cur >= newRows) cur - newRows + 1 else 0
+            if (linesToShift > 0) {
+                for (r in 0 until linesToShift) {
+                    val hRow = TerminalRow(old[r].cols)
+                    hRow.copyFrom(old[r])
+                    history.addLast(hRow)
+                    if (history.size > maxHistory) history.removeFirst()
+                }
+                historyGeneration++
+                historyArrayCache = null
+            }
+            for (r in 0 until newRows) {
+                val srcR = r + linesToShift
+                if (srcR in 0 until oldRows) newScreen[r].copyFrom(old[srcR])
+            }
+            return Pair(newScreen, (cur - linesToShift).coerceIn(0, newRows - 1))
+        }
+        val restoredCount = minOf(newRows - oldRows, history.size)
+        if (restoredCount > 0) {
+            for (r in 0 until restoredCount) {
+                newScreen[restoredCount - 1 - r].copyFrom(history.removeLast())
+            }
+            historyGeneration++
+            historyArrayCache = null
+        }
+        for (r in 0 until oldRows) {
+            newScreen[r + restoredCount].copyFrom(old[r])
+        }
+        return Pair(newScreen, (cur + restoredCount).coerceIn(0, newRows - 1))
     }
 
     /** A cell that shows nothing: a space without background, underline, inverse video or link. */
@@ -186,60 +187,93 @@ class TerminalBuffer(var rows: Int, var cols: Int, private val maxHistory: Int =
             // Rows i..j form one line: every row but the last ends in a wrap.
             var j = i
             while (j < src.size - 1 && src[j].isWrapped) j++
-            // Cells each row adds to the line: all of a wrapped row, the visible part of the last.
-            val segment = IntArray(j - i + 1) { k -> if (i + k < j) src[i + k].cols else contentLength(src[i + k]) }
+            // The cells of the line, in order: all of a wrapped row (but the empty cell left at its end
+            // when a wide character did not fit), the visible part of the last.
+            var count = 0
+            for (k in i..j) count += if (k < j) src[k].cols else contentLength(src[k])
+            val cellRow = IntArray(count)
+            val cellCol = IntArray(count)
             var length = 0
             var cursorOffset = -1
             var topOffset = -1
             for (k in i..j) {
+                val row = src[k]
                 if (k == topSrc) topOffset = length
-                if (k == cursorSrc) cursorOffset = length + cursorCol.coerceIn(0, src[k].cols - 1)
-                length += segment[k - i]
+                val n = if (k < j) row.cols else contentLength(row)
+                val rowStart = length
+                for (col in 0 until n) {
+                    if (k < j && col == row.cols - 1 && row.chars[col] == TerminalRow.WIDE_TAIL && !row.isTail(col)) continue
+                    cellRow[length] = k
+                    cellCol[length] = col
+                    length++
+                }
+                if (k == cursorSrc) cursorOffset = rowStart + cursorCol.coerceIn(0, row.cols - 1)
+            }
+            // Where each cell goes at the new width: a wide character that would start in the last
+            // column goes to the next row, and leaves that column empty.
+            val posRow = IntArray(length)
+            val posCol = IntArray(length)
+            var r = 0
+            var c = 0
+            for (n in 0 until length) {
+                val from = src[cellRow[n]]
+                if (c == newCols - 1 && newCols >= 2 && from.isWideHead(cellCol[n])) {
+                    r++
+                    c = 0
+                }
+                posRow[n] = r
+                posCol[n] = c
+                c++
+                if (c == newCols) {
+                    r++
+                    c = 0
+                }
+            }
+            // The place of the cell [n] of the line; past its end the cells follow one another
+            fun place(n: Int): Int = if (n < length) {
+                posRow[n] * newCols + posCol[n]
+            } else {
+                r * newCols + c + (n - length)
             }
             // Where the cursor goes in the rewrapped line. A pending wrap means the next character
             // starts a new row; at the new width it may fit on the same row.
             var cursorPos = -1
             var wrapPending = false
             if (cursorOffset >= 0) {
+                val at = place(cursorOffset)
                 if (isWrapPending) {
-                    val next = cursorOffset + 1
-                    if (next % newCols == 0) {
-                        cursorPos = cursorOffset
+                    if (at % newCols == newCols - 1) {
+                        cursorPos = at
                         wrapPending = true
                     } else {
-                        cursorPos = next
+                        cursorPos = at + 1
                     }
                 } else {
-                    cursorPos = cursorOffset
+                    cursorPos = at
                 }
             }
-            var needed = maxOf(1, (length + newCols - 1) / newCols)
+            var needed = maxOf(1, if (c == 0) r else r + 1)
             if (cursorPos >= 0) needed = maxOf(needed, cursorPos / newCols + 1)
 
             val base = out.size
-            var srcRow = i
-            var srcCol = 0
-            for (n in 0 until needed) {
-                val row = TerminalRow(newCols)
-                var c = 0
-                var copied = n * newCols
-                while (c < newCols && copied < length) {
-                    // skip to the next source row when this one is used up
-                    while (srcCol >= segment[srcRow - i]) {
-                        srcRow++
-                        srcCol = 0
-                    }
-                    val from = src[srcRow]
-                    val ch = from.chars[srcCol]
-                    if (ch == TerminalRow.ASTRAL) {
-                        row.setAstral(c, from.astralAt(srcCol), from.fgColors[srcCol], from.bgColors[srcCol], from.styles[srcCol], from.linkAt(srcCol))
-                    } else {
-                        row.setChar(c, ch, from.fgColors[srcCol], from.bgColors[srcCol], from.styles[srcCol], from.linkAt(srcCol))
-                    }
-                    c++
-                    srcCol++
-                    copied++
+            val newRowsOfLine = Array(needed) { TerminalRow(newCols) }
+            for (n in 0 until length) {
+                val from = src[cellRow[n]]
+                val srcCol = cellCol[n]
+                val row = newRowsOfLine[posRow[n]]
+                val col = posCol[n]
+                val ch = from.chars[srcCol]
+                if (ch == TerminalRow.ASTRAL) {
+                    row.setAstral(col, from.astralAt(srcCol), from.fgColors[srcCol], from.bgColors[srcCol], from.styles[srcCol], from.linkAt(srcCol))
+                } else {
+                    row.setChar(col, ch, from.fgColors[srcCol], from.bgColors[srcCol], from.styles[srcCol], from.linkAt(srcCol))
                 }
+                // The column left empty before a wide character that went to the next row
+                if (col == 0 && posRow[n] > 0 && newCols >= 2 && n > 0 && posCol[n - 1] == newCols - 2 && posRow[n - 1] == posRow[n] - 1) {
+                    newRowsOfLine[posRow[n] - 1].setChar(newCols - 1, TerminalRow.WIDE_TAIL, from.fgColors[srcCol], from.bgColors[srcCol], 0)
+                }
+            }
+            for ((n, row) in newRowsOfLine.withIndex()) {
                 row.isWrapped = n < needed - 1
                 out.add(row)
             }
@@ -248,7 +282,7 @@ class TerminalBuffer(var rows: Int, var cols: Int, private val maxHistory: Int =
                 newCursorCol = cursorPos % newCols
                 newWrapPending = wrapPending
             }
-            if (topOffset >= 0) newTopIndex = base + topOffset / newCols
+            if (topOffset >= 0) newTopIndex = base + place(topOffset) / newCols
             i = j + 1
         }
 
@@ -542,6 +576,8 @@ class TerminalBuffer(var rows: Int, var cols: Int, private val maxHistory: Int =
     }
 
     fun eraseInDisplay(mode: Int) {
+        cursorRow = cursorRow.coerceIn(0, rows - 1)
+        cursorCol = cursorCol.coerceIn(0, cols - 1)
         when (mode) {
             0 -> { // From cursor to end
                 screen[cursorRow].let { row ->
@@ -765,8 +801,11 @@ class TerminalBuffer(var rows: Int, var cols: Int, private val maxHistory: Int =
                 screen[r]
             } else null) ?: continue
 
-            var cStart = if (r == startRow) startCol.coerceIn(0, cols - 1) else 0
-            var cEnd = if (r == endRow) endCol.coerceIn(0, cols - 1) else cols - 1
+            // A row of the scrollback can be narrower or wider than the screen (from before a rotation)
+            val rowCols = row.cols
+            if (rowCols <= 0) continue
+            var cStart = if (r == startRow) startCol.coerceIn(0, rowCols - 1) else 0
+            var cEnd = if (r == endRow) endCol.coerceIn(0, rowCols - 1) else rowCols - 1
             // Starting on the second half of a wide character takes the character, and so does ending
             // on its first half (an emoji has its second half in the next cell)
             if (row.hasWide) {

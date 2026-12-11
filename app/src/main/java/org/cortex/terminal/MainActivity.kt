@@ -828,9 +828,18 @@ class MainActivity : AppCompatActivity() {
                 if (sessionManager.sessions.size > 1) {
                     val current = sessionManager.currentSession
                     if (current != null) {
-                        sessionManager.removeSession(current)
-                        sessionAdapter.notifyDataSetChanged()
-                        refreshTabs()
+                        // A session whose program still runs (a build, an editor) is closed only when
+                        // the user says so: Back and the edge swipe are easily done by mistake
+                        if (current.isRunning) {
+                            AlertDialog.Builder(this@MainActivity)
+                                .setTitle(R.string.exit_confirm_title)
+                                .setMessage(R.string.exit_confirm_message)
+                                .setPositiveButton(R.string.yes) { _, _ -> closeCurrentFromBack(current) }
+                                .setNegativeButton(R.string.no, null)
+                                .showInChrome()
+                        } else {
+                            closeCurrentFromBack(current)
+                        }
                         return
                     }
                 }
@@ -848,6 +857,13 @@ class MainActivity : AppCompatActivity() {
                     .showInChrome()
             }
         })
+    }
+
+    private fun closeCurrentFromBack(session: TerminalSession) {
+        sessionManager.removeSession(session)
+        sessionAdapter.notifyDataSetChanged()
+        refreshTabs()
+        CortexService.updateNotification(this)
     }
 
     private fun checkAndRequestStoragePermission() {

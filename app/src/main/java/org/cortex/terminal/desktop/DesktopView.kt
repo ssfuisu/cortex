@@ -204,9 +204,12 @@ class DesktopView(context: Context) : View(context), RfbClient.Listener {
         canvas.drawBitmap(bmp, matrix, paint)
         val shape = cursor ?: return
         val scale = baseScale * zoom
+        // The cursor is never drawn smaller than it is: its hot spot is then where the pointer is at
+        // the size it is drawn, not at the size of the desktop
+        val shapeScale = scale.coerceAtLeast(1f)
         canvas.save()
-        canvas.translate((pointerX - cursorHotX) * scale + offsetX, (pointerY - cursorHotY) * scale + offsetY)
-        canvas.scale(scale.coerceAtLeast(1f), scale.coerceAtLeast(1f))
+        canvas.translate(pointerX * scale + offsetX - cursorHotX * shapeScale, pointerY * scale + offsetY - cursorHotY * shapeScale)
+        canvas.scale(shapeScale, shapeScale)
         canvas.drawBitmap(shape, 0f, 0f, paint)
         canvas.restore()
     }
@@ -585,6 +588,16 @@ class DesktopView(context: Context) : View(context), RfbClient.Listener {
         /** One thread for what goes to the X server, in order (no network on the main thread). */
         private val SENDER = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
             Thread(r, "Cortex-DesktopSend").apply { isDaemon = true }
+        }
+
+        /** Runs [block] on the thread that sends to the X server, after what was queued before it. */
+        fun afterSends(block: () -> Unit) {
+            SENDER.execute {
+                try {
+                    block()
+                } catch (e: Exception) {
+                }
+            }
         }
     }
 }

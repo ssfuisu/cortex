@@ -295,6 +295,13 @@ object AptConfigurator {
      * (the file is theirs then), and when the file has not changed since the last check: reading and
      * splitting a status file of a few megabytes on every start is not free.
      */
+    /** A dpkg Status line with its first word (the wanted action) set to hold, or null if it is not one. */
+    internal fun holdStatusLine(line: String): String? {
+        val words = line.removePrefix("Status:").trim().split(Regex("\\s+"))
+        if (!line.startsWith("Status:") || words.size != 3) return null
+        return "Status: hold ${words[1]} ${words[2]}"
+    }
+
     private fun holdGlibcPackages(root: File) {
         val statusFile = File(root, "var/lib/dpkg/status")
         if (!statusFile.isFile) return
@@ -320,15 +327,17 @@ object AptConfigurator {
                     if (pkgName != null && packagesToHold.contains(pkgName)) {
                         val lines = block.lines().toMutableList()
                         val statusIdx = lines.indexOfFirst { it.startsWith("Status:") }
+                        // Only the first word (what is wanted) becomes "hold": the other two are dpkg's
+                        // own state of the package. "Status: hold ok installed" written over a package
+                        // that an interrupted apt left half-configured made dpkg refuse its database
+                        // ("package in state half-configured has no configuration"), and apt then ran no
+                        // more. A block without a Status line is left as it is.
                         if (statusIdx != -1) {
-                            if (lines[statusIdx] != "Status: hold ok installed") {
-                                lines[statusIdx] = "Status: hold ok installed"
+                            val held = holdStatusLine(lines[statusIdx])
+                            if (held != null && held != lines[statusIdx]) {
+                                lines[statusIdx] = held
                                 updated = true
                             }
-                        } else {
-                            val pkgIdx = lines.indexOfFirst { it.startsWith("Package:") }
-                            lines.add(pkgIdx + 1, "Status: hold ok installed")
-                            updated = true
                         }
                         lines.joinToString("\n")
                     } else {
@@ -395,6 +404,52 @@ object AptConfigurator {
         " build-essential depends on this package, which would replace GNU coreutils with the Rust\n" +
         " uutils. Those need ARMv8.1 instructions that older phones do not have.\n"
 
+    private val UBUNTU_HTTP_ARCHIVE = Regex("http://(ports|archive|security)\\.ubuntu\\.com(?=[/\\s]|$)")
+
+    /**
+     * The sources to keep from an existing ubuntu.sources: the file itself, with only the official
+     * Ubuntu archives moved from http to https. Mirrors and other servers the user chose stay as
+     * they are, whatever their scheme. Null when the file holds no usable stanza (no Suites:).
+     */
+    internal fun upgradedUbuntuSources(existing: String): String? {
+        if (!existing.lineSequence().any { it.trimStart().startsWith("Suites:") }) return null
+        val upgraded = existing.replace(UBUNTU_HTTP_ARCHIVE, "https://$1.ubuntu.com")
+        return upgraded
+    }
+
+    private fun isOfficialUbuntuLine(line: String): Boolean {
+        val words = line.trim().split(Regex("\\s+"))
+        if (words.isEmpty() || (words[0] != "deb" && words[0] != "deb-src")) return false
+        val uri = words.drop(1).firstOrNull { !it.startsWith("[") && !it.endsWith("]") && it.contains("://") }
+            ?: return false
+        val host = uri.substringAfter("://").substringBefore('/').lowercase()
+        return host == "ports.ubuntu.com" || host == "archive.ubuntu.com" || host == "security.ubuntu.com" ||
+            host.endsWith(".ports.ubuntu.com") || host.endsWith(".archive.ubuntu.com")
+    }
+
+    /**
+     * What remains of a one-line-style sources.list once the official Ubuntu archives, which
+     * ubuntu.sources already lists, are taken out. Null when nothing but comments and blank lines
+     * would be left, so the file can go.
+     */
+    internal fun prunedSourcesList(text: String): String? {
+        val kept = text.lines().filterNot { isOfficialUbuntuLine(it) }
+        val useful = kept.any { val t = it.trim(); t.isNotEmpty() && !t.startsWith("#") }
+        if (!useful) return null
+        return kept.joinToString("\n")
+    }
+
+    private fun pruneLegacySourcesList(sourcesList: File) {
+        if (!sourcesList.isFile) return
+        val text = try { sourcesList.readText() } catch (_: Exception) { return }
+        val pruned = prunedSourcesList(text)
+        if (pruned == null) {
+            sourcesList.delete()
+        } else if (pruned != text) {
+            FileInstaller.install(sourcesList, pruned, 420) // 0644
+        }
+    }
+
     fun ensureUbuntuSources(root: File) {
         try {
             val sourcesDir = File(root, "etc/apt/sources.list.d")
@@ -407,32 +462,12 @@ object AptConfigurator {
                 ""
             }
 
-            val updatedContent = when {
-                existing.contains("http://ports.ubuntu.com/ubuntu-ports") -> {
-                    val upgraded = existing
-                        .replace("http://ports.ubuntu.com/ubuntu-ports/", "https://ports.ubuntu.com/ubuntu-ports/")
-                        .replace("http://ports.ubuntu.com/ubuntu-ports", "https://ports.ubuntu.com/ubuntu-ports")
-                        .replace("http://archive.ubuntu.com/ubuntu", "https://archive.ubuntu.com/ubuntu")
-                    if (upgraded.contains("Suites:") && upgraded.contains("https://") && !upgraded.contains("http://")) {
-                        upgraded
-                    } else {
-                        DEFAULT_UBUNTU_SOURCES
-                    }
-                }
-                existing.contains("Suites:") && existing.contains("https://") && !existing.contains("http://") -> {
-                    existing
-                }
-                else -> {
-                    DEFAULT_UBUNTU_SOURCES
-                }
+            val updatedContent = upgradedUbuntuSources(existing) ?: DEFAULT_UBUNTU_SOURCES
+            if (updatedContent != existing) {
+                FileInstaller.install(ubuntuSources, updatedContent, 420) // 0644
             }
 
-            FileInstaller.install(ubuntuSources, updatedContent, 420) // 0644
-
-            val sourcesList = File(root, "etc/apt/sources.list")
-            if (sourcesList.exists()) {
-                sourcesList.delete()
-            }
+            pruneLegacySourcesList(File(root, "etc/apt/sources.list"))
         } catch (e: Exception) {
             Log.e(TAG, "Failed to ensure ubuntu.sources", e)
         }
@@ -529,8 +564,8 @@ object AptConfigurator {
             val debianSources = File(root, "etc/apt/sources.list.d/debian.sources")
             val ubuntuSources = File(root, "etc/apt/sources.list.d/ubuntu.sources")
             val sourcesList = File(root, "etc/apt/sources.list")
-            if ((debianSources.exists() || ubuntuSources.exists()) && sourcesList.exists()) {
-                sourcesList.delete()
+            if (debianSources.exists() || ubuntuSources.exists()) {
+                pruneLegacySourcesList(sourcesList)
             }
 
             val dockerClean = File(root, "etc/apt/apt.conf.d/docker-clean")

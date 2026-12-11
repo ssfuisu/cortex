@@ -49,7 +49,7 @@ static int fcntl_is_lock_cmd(int cmd) {
 static int memfd_identity(int fd, uint64_t *ino, uint64_t *dev) {
     char link[64], target[64];
     snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
-    ssize_t len = (ssize_t)syscall(SYS_readlinkat, AT_FDCWD, link, target, sizeof(target) - 1);
+    ssize_t len = (ssize_t)cortex_libc_syscall(SYS_readlinkat, AT_FDCWD, link, target, sizeof(target) - 1);
     if (len < 7 || memcmp(target, "/memfd:", 7) != 0) return 0;
     struct statx stx;
     if (syscall(SYS_statx, fd, "", AT_EMPTY_PATH, STATX_INO, &stx) != 0 || stx.stx_ino == 0) return 0;
@@ -68,13 +68,36 @@ static int memfd_lock_find(uint64_t ino, uint64_t dev) {
     return -1;
 }
 
-// The files of memfds that are gone with the last boot (a memfd does not outlive it)
+// The files of memfds that are gone with the last boot (a memfd does not outlive it). The boot is
+// told by the kernel's boot id, kept in the directory as ".boot": by the clock alone, a clock set
+// forward made the files of this boot look old, and they were removed while their locks were held.
 static void memfd_lock_sweep(const char *dir) {
-    struct timespec up, now;
-    if (clock_gettime(CLOCK_BOOTTIME, &up) != 0 || clock_gettime(CLOCK_REALTIME, &now) != 0) return;
-    int64_t booted = (int64_t)now.tv_sec - (int64_t)up.tv_sec - 60;
+    char boot[64] = {0};
+    int bfd = (int)syscall(SYS_openat, AT_FDCWD, "/proc/sys/kernel/random/boot_id", O_RDONLY | O_CLOEXEC);
+    if (bfd < 0) return;
+    long bn = syscall(SYS_read, bfd, boot, sizeof(boot) - 1);
+    syscall(SYS_close, bfd);
+    if (bn <= 0) return;
+    boot[bn] = '\0';
     int fd = (int)syscall(SYS_openat, AT_FDCWD, dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return;
+    char seen[64] = {0};
+    int sfd = (int)syscall(SYS_openat, fd, ".boot", O_RDONLY | O_CLOEXEC);
+    if (sfd >= 0) {
+        long sn = syscall(SYS_read, sfd, seen, sizeof(seen) - 1);
+        syscall(SYS_close, sfd);
+        if (sn > 0) seen[sn] = '\0';
+    }
+    if (strcmp(seen, boot) == 0) {
+        syscall(SYS_close, fd);
+        return;
+    }
+    // Another boot: what is older than this boot goes (a file made since is another process's of now)
+    struct timespec up, now;
+    int64_t booted = -1;
+    if (clock_gettime(CLOCK_BOOTTIME, &up) == 0 && clock_gettime(CLOCK_REALTIME, &now) == 0) {
+        booted = (int64_t)now.tv_sec - (int64_t)up.tv_sec - 60;
+    }
     char dents[2048];
     for (;;) {
         long n = syscall(SYS_getdents64, fd, dents, sizeof(dents));
@@ -91,6 +114,12 @@ static void memfd_lock_sweep(const char *dir) {
                 syscall(SYS_unlinkat, fd, name, 0);
             }
         }
+    }
+    int wfd = (int)syscall(SYS_openat, fd, ".boot", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (wfd >= 0) {
+        long w = syscall(SYS_write, wfd, boot, strlen(boot));
+        (void)w;
+        syscall(SYS_close, wfd);
     }
     syscall(SYS_close, fd);
 }
@@ -125,6 +154,17 @@ static int memfd_lock_shadow(int fd, int (*orig_fcntl)(int, int, ...)) {
             g_memfd_locks[i].dev = dev;
             __atomic_store_n(&g_memfd_locks[i].shadow, made + 1, __ATOMIC_RELEASE);
             if (!__atomic_exchange_n(&g_memfd_locks_used, 1, __ATOMIC_ACQ_REL)) memfd_lock_sweep(dir);
+            // Two threads that locked the same memfd at once both made a place: the first one is
+            // kept, so that the file has one descriptor here and a lock taken on one is seen on it
+            for (int j = 0; j < i; j++) {
+                if (__atomic_load_n(&g_memfd_locks[j].ino, __ATOMIC_ACQUIRE) != ino || g_memfd_locks[j].dev != dev) continue;
+                int other = __atomic_load_n(&g_memfd_locks[j].shadow, __ATOMIC_ACQUIRE);
+                if (other <= 0) continue;
+                __atomic_store_n(&g_memfd_locks[i].shadow, 0, __ATOMIC_RELEASE);
+                __atomic_store_n(&g_memfd_locks[i].ino, 0, __ATOMIC_RELEASE);
+                syscall(SYS_close, made);
+                return other - 1;
+            }
             return made;
         }
     }
@@ -142,6 +182,25 @@ static void memfd_lock_closing(int fd) {
         int shadow = __atomic_exchange_n(&g_memfd_locks[i].shadow, 0, __ATOMIC_ACQ_REL);
         if (shadow > 0) syscall(SYS_close, shadow - 1);
         __atomic_store_n(&g_memfd_locks[i].ino, 0, __ATOMIC_RELEASE);
+    }
+}
+
+// close_range() of first..last: the memfds in it give up their locks as close() does, and a file of
+// the hook's in it (a program that closes all its descriptors) is the kernel's to close: its place is
+// given up without closing the number, which may be another file's by then.
+static void memfd_locks_close_range(unsigned int first, unsigned int last) {
+    if (!__atomic_load_n(&g_memfd_locks_used, __ATOMIC_RELAXED)) return;
+    for (int i = 0; i < MEMFD_LOCK_SLOTS; i++) {
+        int shadow = __atomic_load_n(&g_memfd_locks[i].shadow, __ATOMIC_ACQUIRE);
+        if (shadow > 0 && (unsigned int)(shadow - 1) >= first && (unsigned int)(shadow - 1) <= last) {
+            if (__atomic_compare_exchange_n(&g_memfd_locks[i].shadow, &shadow, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                __atomic_store_n(&g_memfd_locks[i].ino, 0, __ATOMIC_RELEASE);
+            }
+        }
+    }
+    unsigned int end = last < 4096U ? last : 4095U;
+    for (unsigned int fd = first; fd <= end; fd++) {
+        if (fcntl((int)fd, F_GETFD) >= 0) memfd_lock_closing((int)fd);
     }
 }
 

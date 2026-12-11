@@ -43,6 +43,13 @@ class KeyMapperTest {
         assertEquals(26, ctrlZ[0].toInt())
     }
 
+    @Test
+    fun ctrlSlashIsUndoAndCtrlQuestionMarkIsDelete() {
+        assertEquals(0x1f, KeyMapper.getCharBytes('/', isCtrl = true, isAlt = false)[0].toInt())
+        assertEquals(0x7f, KeyMapper.getCharBytes('?', isCtrl = true, isAlt = false)[0].toInt())
+        assertEquals(0x7f, KeyMapper.getCharBytes('8', isCtrl = true, isAlt = false)[0].toInt())
+    }
+
     private fun seq(keyCode: Int, ctrl: Boolean = false, alt: Boolean = false, shift: Boolean = false) =
         KeyMapper.getEscapeSequence(keyCode, isCtrl = ctrl, isAlt = alt, isShift = shift)?.let { String(it, Charsets.UTF_8) }
 

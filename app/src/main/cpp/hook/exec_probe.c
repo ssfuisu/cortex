@@ -1116,9 +1116,10 @@ static void runpath_scan_dir(struct runpath_scan *scan, const char *dir, size_t 
 static int runpath_conf_missing(void) {
     char rw_buf[PATH_MAX], dir_buf[PATH_MAX];
     const char *real = rewrite_path_in_root(RUNPATH_CONF, rw_buf, sizeof(rw_buf));
-    if (syscall(SYS_faccessat, AT_FDCWD, real, F_OK) == 0) return 0;
+    // The kernel's answer: this library's faccessat() says yes to "can it be written" as root would
+    if (cortex_libc_syscall(SYS_faccessat, AT_FDCWD, real, F_OK) == 0) return 0;
     const char *dir = rewrite_path_in_root("/etc/ld.so.conf.d", dir_buf, sizeof(dir_buf));
-    return syscall(SYS_faccessat, AT_FDCWD, dir, W_OK | X_OK) == 0;
+    return cortex_libc_syscall(SYS_faccessat, AT_FDCWD, dir, W_OK | X_OK) == 0;
 }
 
 // Reads the libraries and writes the file when what it should hold changed
@@ -1331,13 +1332,21 @@ static int is_ld_linux(const char *path) {
 static void parse_shebang(char *hdr, char **interp, char **interp_arg) {
     char *newline = strchr(hdr, '\n');
     if (newline) *newline = '\0';
+    // Spaces and tabs at the end of the line are not part of the argument, as the kernel takes
+    // them; nor is the CR of a script saved with Windows line ends ("/bin/sh\r" was looked for)
+    size_t len = strlen(hdr);
+    while (len > 2 && (hdr[len - 1] == ' ' || hdr[len - 1] == '\t' || hdr[len - 1] == '\r')) hdr[--len] = '\0';
     char *p = hdr + 2;
     while (*p == ' ' || *p == '\t') p++;
-    char *arg = strchr(p, ' ');
-    if (arg) {
+    // the interpreter ends at a space or a tab ("#!/usr/bin/env\tpython3")
+    char *arg = p + strcspn(p, " \t");
+    if (*arg) {
         *arg = '\0';
         arg++;
         while (*arg == ' ' || *arg == '\t') arg++;
+        if (!*arg) arg = NULL;
+    } else {
+        arg = NULL;
     }
     *interp = p;
     *interp_arg = arg;

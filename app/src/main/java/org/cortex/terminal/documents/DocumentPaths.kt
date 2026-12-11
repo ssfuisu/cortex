@@ -15,6 +15,12 @@ internal object DocumentPaths {
     const val ROOT_ID = "home"
     private const val MAX_NAME_LENGTH = 255
 
+    /**
+     * The mode to open a document with. "w" means "write over it" to the apps that save with it,
+     * but leaves the old end of a file that became shorter: it is opened as "wt" (truncate).
+     */
+    fun openMode(mode: String): String = if (mode == "w") "wt" else mode
+
     fun docIdFor(base: File, file: File): String {
         val basePath = base.absolutePath.trimEnd('/')
         val path = file.absolutePath

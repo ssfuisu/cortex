@@ -1,0 +1,1 @@
+113 fixes from a review of the whole code: crashes and hangs from escape sequences, sessions, paste safety, /.. leading out of Ubuntu, zstd, posix_spawn, link(), apt and dpkg (glibc hold, your own apt sources kept, libatomic1), local DNS names, held Backspace, sudo/su/systemctl/service, the desktop installer, sound, cortex-api and many smaller ones.

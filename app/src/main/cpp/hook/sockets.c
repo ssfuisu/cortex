@@ -243,7 +243,7 @@ int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
         int ret = orig_connect ? orig_connect(sockfd, (struct sockaddr *)&redirected, redirected_len) : -1;
         if (ret == 0 || errno == EINPROGRESS) {
             int saved_errno = errno;
-            record_dns_redirect(sockfd, addr, addrlen);
+            record_dns_redirect(sockfd, addr, addrlen, (struct sockaddr *)&redirected, redirected_len);
             errno = saved_errno;
         }
         return ret;
@@ -260,15 +260,39 @@ int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
     return orig_connect ? orig_connect(sockfd, addr, addrlen) : -1;
 }
 
+// The address of a named Unix socket moved into the root, for sendto() and sendmsg(); 0 when the
+// address is no such socket (no address, another family, an abstract name) and is sent as it is
+static socklen_t unix_dest_in_root(const struct sockaddr *addr, socklen_t addrlen, struct sockaddr_un *out) {
+    if (!addr || addrlen <= offsetof(struct sockaddr_un, sun_path) || addr->sa_family != AF_UNIX) return 0;
+    const struct sockaddr_un *sun = (const struct sockaddr_un *)addr;
+    if (sun->sun_path[0] == '\0') return 0;
+    // the path the caller gave, which need not end in a NUL within addrlen
+    char path[sizeof(sun->sun_path) + 1];
+    size_t n = addrlen - offsetof(struct sockaddr_un, sun_path);
+    if (n > sizeof(sun->sun_path)) n = sizeof(sun->sun_path);
+    memcpy(path, sun->sun_path, n);
+    path[n] = '\0';
+    memset(out, 0, sizeof(*out));
+    out->sun_family = AF_UNIX;
+    rewrite_unix_socket_path(path, out->sun_path, sizeof(out->sun_path));
+    return (socklen_t)(offsetof(struct sockaddr_un, sun_path) + strlen(out->sun_path) + 1);
+}
+
 ssize_t sendto(int sockfd, const void *buf, size_t len, int flags,
                const struct sockaddr *dest_addr, socklen_t addrlen) {
     static ssize_t (*orig_sendto)(int, const void *, size_t, int, const struct sockaddr *, socklen_t) = NULL;
     if (!orig_sendto) orig_sendto = (ssize_t (*)(int, const void *, size_t, int, const struct sockaddr *, socklen_t))dlsym(RTLD_NEXT, "sendto");
 
+    // A datagram to a named Unix socket goes to the path in the root, as connect() does it (logger
+    // and systemd-notify send to /dev/log and $NOTIFY_SOCKET without connecting)
+    struct sockaddr_un unix_dest;
+    socklen_t unix_len = unix_dest_in_root(dest_addr, addrlen, &unix_dest);
+    if (unix_len) return orig_sendto ? orig_sendto(sockfd, buf, len, flags, (struct sockaddr *)&unix_dest, unix_len) : -1;
+
     if (dest_addr && is_loopback_dns(dest_addr, addrlen)) {
         struct sockaddr_storage redirected;
         socklen_t redirected_len = dns_redirect_target(dest_addr, &redirected);
-        record_dns_redirect(sockfd, dest_addr, addrlen);
+        record_dns_redirect(sockfd, dest_addr, addrlen, (struct sockaddr *)&redirected, redirected_len);
         return orig_sendto ? orig_sendto(sockfd, buf, len, flags, (struct sockaddr *)&redirected, redirected_len) : -1;
     }
     return orig_sendto ? orig_sendto(sockfd, buf, len, flags, dest_addr, addrlen) : -1;
@@ -359,6 +383,16 @@ ssize_t sendmsg(int sockfd, const struct msghdr *msg, int flags) {
     char cred_ctrl[512] __attribute__((aligned(8)));
     if (real_scm_credentials(msg, &cred_msg, cred_ctrl, sizeof(cred_ctrl))) msg = &cred_msg;
 
+    struct sockaddr_un unix_dest;
+    socklen_t unix_len = msg ? unix_dest_in_root((const struct sockaddr *)msg->msg_name, msg->msg_namelen, &unix_dest) : 0;
+    if (unix_len) {
+        struct msghdr mod_msg;
+        memcpy(&mod_msg, msg, sizeof(mod_msg));
+        mod_msg.msg_name = &unix_dest;
+        mod_msg.msg_namelen = unix_len;
+        return orig_sendmsg ? orig_sendmsg(sockfd, &mod_msg, flags) : -1;
+    }
+
     if (msg && msg->msg_name && is_loopback_dns((const struct sockaddr *)msg->msg_name, msg->msg_namelen)) {
         struct sockaddr_storage redirected;
         socklen_t redirected_len = dns_redirect_target((const struct sockaddr *)msg->msg_name, &redirected);
@@ -366,7 +400,7 @@ ssize_t sendmsg(int sockfd, const struct msghdr *msg, int flags) {
         memcpy(&mod_msg, msg, sizeof(mod_msg));
         mod_msg.msg_name = &redirected;
         mod_msg.msg_namelen = redirected_len;
-        record_dns_redirect(sockfd, (const struct sockaddr *)msg->msg_name, msg->msg_namelen);
+        record_dns_redirect(sockfd, (const struct sockaddr *)msg->msg_name, msg->msg_namelen, (struct sockaddr *)&redirected, redirected_len);
         return orig_sendmsg ? orig_sendmsg(sockfd, &mod_msg, flags) : -1;
     }
     return orig_sendmsg ? orig_sendmsg(sockfd, msg, flags) : -1;

@@ -244,6 +244,10 @@ static int ids_setre(int group, unsigned long r, unsigned long e) {
 
 static int ids_setgroups(size_t n, const gid_t *list) {
     ids_load();
+    if (n > 65536) { // NGROUPS_MAX: the kernel's EINVAL (a negative int passed as a size)
+        errno = EINVAL;
+        return -1;
+    }
     if (n > 0 && !list) {
         errno = EFAULT;
         return -1;
@@ -583,7 +587,10 @@ static int cwd_is_home(void) {
 #ifdef CORTEX_HOST_TEST
     if (getcwd(cwd, sizeof(cwd)) != NULL) in_home = is_in_cortex_home(cwd);
 #else
-    ssize_t n = (ssize_t)syscall(SYS_readlinkat, AT_FDCWD, "/proc/self/cwd", cwd, sizeof(cwd) - 1);
+    // The C library's syscall(), not this library's: that one goes through readlinkat() here, which
+    // takes the rootfs off /proc/self/cwd ("/home/cortex"), and a cwd in the home was never seen as one
+    // (ls -l showed root as the owner there, the full path showed cortex)
+    ssize_t n = (ssize_t)cortex_libc_syscall(SYS_readlinkat, AT_FDCWD, "/proc/self/cwd", cwd, sizeof(cwd) - 1);
     if (n > 0) {
         cwd[n] = '\0';
         in_home = is_in_cortex_home(cwd);
@@ -794,10 +801,33 @@ static int ids_of_pid(pid_t pid, cortex_ids_t *out) {
     snprintf(path, sizeof(path), "/proc/%d/environ", (int)pid);
     int fd = (int)syscall(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC, 0);
     if (fd < 0) return -1;
-    char buf[16384];
-    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    // The whole environment (it was its first 16 KiB: CORTEX_IDS, set when a program starts, comes
+    // after a long PATH or a desktop session's variables, and the peer was then seen as root)
+    size_t cap = 16384;
+    ssize_t n = 0;
+    char *buf = (char *)malloc(cap + 1);
+    if (!buf) {
+        syscall(SYS_close, fd);
+        return -1;
+    }
+    for (;;) {
+        if ((size_t)n == cap) {
+            if (cap >= ((size_t)4 << 20)) break;
+            char *bigger = (char *)realloc(buf, cap * 2 + 1);
+            if (!bigger) break;
+            buf = bigger;
+            cap *= 2;
+        }
+        ssize_t r = read(fd, buf + n, cap - (size_t)n);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        n += r;
+    }
     syscall(SYS_close, fd);
-    if (n <= 0) return -1;
+    if (n <= 0) {
+        free(buf);
+        return -1;
+    }
     buf[n] = '\0';
     for (ssize_t i = 0; i < n;) {
         const char *e = buf + i;
@@ -805,10 +835,12 @@ static int ids_of_pid(pid_t pid, cortex_ids_t *out) {
         if (len > 11 && memcmp(e, "CORTEX_IDS=", 11) == 0) {
             cortex_ids_t ids;
             if (ids_parse(e + 11, &ids) == 0) *out = ids;
+            free(buf);
             return 0;
         }
         i += (ssize_t)len + 1;
     }
+    free(buf);
     return 0;
 }
 
@@ -835,7 +867,16 @@ __attribute__((unused)) static long sigsys_id_call(int nr, long a0, long a1, lon
         a2 = ids_arg16(a2);
         break;
     case __NR_setgroups: {
-        // 16-bit ids in the list
+        // 16-bit ids in the list. A negative count is the kernel's EINVAL (it was taken as a huge
+        // one, and the list read past its end)
+        if ((int)a0 < 0 || (int)a0 > 65536) {
+            errno = EINVAL;
+            return -1;
+        }
+        if (a0 > 0 && !a1) {
+            errno = EFAULT;
+            return -1;
+        }
         gid_t list[CORTEX_IDS_MAX_GROUPS];
         size_t n = (size_t)a0 > CORTEX_IDS_MAX_GROUPS ? CORTEX_IDS_MAX_GROUPS : (size_t)a0;
         for (size_t i = 0; i < n; i++) list[i] = ((const uint16_t *)a1)[i];
@@ -894,7 +935,11 @@ __attribute__((unused)) static long sigsys_id_call(int nr, long a0, long a1, lon
 #if defined(__NR_setgroups32)
     case __NR_setgroups32:
 #endif
-        return ids_setgroups((size_t)a0, (const gid_t *)a1);
+        if ((int)a0 < 0 || (int)a0 > 65536) {
+            errno = EINVAL; // NGROUPS_MAX, as the kernel checks it
+            return -1;
+        }
+        return ids_setgroups((size_t)(int)a0, (const gid_t *)a1);
 #if defined(__NR_setfsuid)
     case __NR_setfsuid:
 #endif

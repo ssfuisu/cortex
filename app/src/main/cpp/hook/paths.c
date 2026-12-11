@@ -164,11 +164,58 @@ static const char *cortex_too_long_path(void) {
     return g_too_long_path;
 }
 
+static void normalize_path(char *path);
+
+// Whether the ".." of the absolute path p go above "/" (counted by name: "/..", "/usr/../.."). The
+// kernel would take them above the rootfs once the rootfs is put in front, to the app's own files and
+// beyond: `ls /..` listed the app's data directory and `rm -rf /usr/../..` would have deleted it.
+static int path_climbs_above_root(const char *p) {
+    int depth = 0;
+    const char *c = p;
+    while (*c) {
+        while (*c == '/') c++;
+        if (!*c) break;
+        const char *e = c;
+        while (*e && *e != '/') e++;
+        size_t n = (size_t)(e - c);
+        if (n == 2 && c[0] == '.' && c[1] == '.') {
+            if (--depth < 0) return 1;
+        } else if (!(n == 1 && c[0] == '.')) {
+            depth++;
+        }
+        c = e;
+    }
+    return 0;
+}
+
+static const char *rewrite_path_in_root_checked(const char *path, char *buffer, size_t bufsize);
+
 // Maps an absolute Ubuntu path into the rootfs. Returns `path` (possibly advanced past
 // redundant leading "/" and "/." components) when it needs no change, else `buffer`.
 static const char *rewrite_path_in_root(const char *path, char *buffer, size_t bufsize) {
     if (!path) return NULL;
     if (path[0] != '/' || g_cortex_root_len == 0) return path;
+    if (strstr(path, "..") && path_climbs_above_root(path)) {
+        // As at the real root, ".." of "/" is "/": the path is made without them, by name. Only such
+        // a path: in any other the kernel follows the ".." itself, through links as it should.
+        size_t len = strlen(path);
+        if (len >= PATH_MAX) return cortex_too_long_path();
+        char tmp[PATH_MAX];
+        memcpy(tmp, path, len + 1);
+        normalize_path(tmp);
+        const char *r = rewrite_path_in_root_checked(tmp, buffer, bufsize);
+        if (r == tmp) {
+            size_t n = strlen(tmp);
+            if (n >= bufsize) return cortex_too_long_path();
+            memcpy(buffer, tmp, n + 1);
+            return buffer;
+        }
+        return r;
+    }
+    return rewrite_path_in_root_checked(path, buffer, bufsize);
+}
+
+static const char *rewrite_path_in_root_checked(const char *path, char *buffer, size_t bufsize) {
 
     // Strip multiple redundant leading slashes: //foo -> /foo
     while (path[0] == '/' && path[1] == '/') {
@@ -262,7 +309,11 @@ static int usrmerge_alt_path(const char *sub, char *alt, size_t altsz) {
 // lstat() of a link reads it only then, to report its rewritten length; the links of /usr/lib
 // (libssl.so.3 -> libssl.so.3.0.0 and the like, 15 to 18 characters) are not read a second time.
 static int readlink_result_may_change(const char *linkpath, long long target_len) {
-    if (g_cortex_root_len > 0 && target_len >= (long long)g_cortex_root_len) return 1;
+    // the shorter spelling of the rootfs counts as well (/data/data/PKG is two shorter than
+    // /data/user/0/PKG: a link to it of a length between the two kept its prefix in lstat())
+    size_t shortest = g_cortex_root_len;
+    if (g_cortex_root_alias_len > 0 && g_cortex_root_alias_len < shortest) shortest = g_cortex_root_alias_len;
+    if (shortest > 0 && target_len >= (long long)shortest) return 1;
     if (!linkpath || linkpath[0] != '/') return 0;
     if (strncmp(linkpath, "/etc/alternatives", 17) == 0) return target_len >= 2;
     // "/usr/../etc/x", "//etc/x": where the link is is not read off the start of such a path
@@ -274,7 +325,7 @@ static int readlink_result_may_change(const char *linkpath, long long target_len
 static void normalize_path(char *path) {
     if (!path || !*path) return;
     int is_abs = (path[0] == '/');
-    char *stack[128];
+    char *stack[512];
     int top = 0;
 
     char tmp[4096];
@@ -289,7 +340,7 @@ static void normalize_path(char *path) {
         } else if (strcmp(tok, "..") == 0) {
             if (top > 0) top--;
         } else {
-            if (top < 128) stack[top++] = tok;
+            if (top < 512) stack[top++] = tok;
         }
         tok = strtok_r(NULL, "/", &saveptr);
     }

@@ -51,6 +51,17 @@ class TerminalSession(
             emptyArray()
         }
 
+        // Before the reader starts: the shell's first output can already ask the terminal something
+        emulator.onTitleChange = { newTitle ->
+            this.title = newTitle
+        }
+        emulator.onClipboardSet = { text ->
+            TerminalBridge.onClipboardRequest(context, text)
+        }
+        emulator.onSendResponse = { response ->
+            write(response)
+        }
+
         try {
             ptyProcess = PtyProcess.create(
                 cmd = shell,
@@ -100,18 +111,6 @@ class TerminalSession(
                     }
                     onSessionFinished?.invoke(code)
                 }
-            }
-
-            emulator.onTitleChange = { newTitle ->
-                this.title = newTitle
-            }
-
-            emulator.onClipboardSet = { text ->
-                TerminalBridge.onClipboardRequest(context, text)
-            }
-
-            emulator.onSendResponse = { response ->
-                write(response)
             }
 
         } catch (e: Exception) {

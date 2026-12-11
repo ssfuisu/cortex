@@ -1,6 +1,7 @@
 package org.cortex.terminal.update
 
 import android.content.ContextWrapper
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -8,6 +9,17 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 class UpdateManagerTest {
+
+    @Test
+    fun selectPreferredAssetFollowsTheRunningAppsAbi() {
+        val a64 = UpdateManager.ReleaseAsset("cortex-1.30.3-arm64-v8a.apk", "u1", 1)
+        val a32 = UpdateManager.ReleaseAsset("cortex-1.30.3-armeabi-v7a.apk", "u2", 1)
+        val assets = listOf(a64, a32)
+        assertEquals(a64, UpdateManager.selectPreferredAsset(assets, true))
+        assertEquals(a32, UpdateManager.selectPreferredAsset(assets, false))
+        assertEquals(null, UpdateManager.selectPreferredAsset(listOf(a64), false))
+        assertEquals(null, UpdateManager.selectPreferredAsset(listOf(a32), true))
+    }
 
     @Test
     fun testIsVersionUpgradeRejectsDowngradeAndSameVersion() {

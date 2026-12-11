@@ -88,7 +88,7 @@ class CortexDocumentsProvider : DocumentsProvider() {
     ): ParcelFileDescriptor {
         val file = existing(documentId)
         if (file.isDirectory) throw FileNotFoundException("$documentId is a directory")
-        return ParcelFileDescriptor.open(file, ParcelFileDescriptor.parseMode(mode))
+        return ParcelFileDescriptor.open(file, ParcelFileDescriptor.parseMode(DocumentPaths.openMode(mode)))
     }
 
     override fun createDocument(parentDocumentId: String, mimeType: String, displayName: String): String {

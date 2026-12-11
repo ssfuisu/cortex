@@ -130,7 +130,8 @@ class BootstrapManagerFlowTest {
 
         val resolvConf = read("etc/resolv.conf")
         assertTrue(resolvConf, resolvConf.contains("nameserver 8.8.8.8\n"))
-        assertTrue(resolvConf, resolvConf.endsWith("options timeout:1 attempts:2 rotate\n"))
+        assertTrue(resolvConf, resolvConf.endsWith("options timeout:1 attempts:2\n"))
+        assertFalse(resolvConf, resolvConf.contains("rotate"))
         // A hosts file that sent the Ubuntu servers elsewhere is replaced
         assertEquals(
             "127.0.0.1 localhost localhost.localdomain\n::1 localhost ip6-localhost ip6-loopback\n",
@@ -397,5 +398,40 @@ class BootstrapManagerFlowTest {
         assertEquals(reported.distinct(), reported)
         assertEquals(reported.sorted(), reported)
         assertEquals(100, reported.last())
+    }
+
+    @Test
+    fun resolvConfAsksTheNetworksServersFirstWithoutRotating() {
+        assertEquals(
+            "nameserver 192.168.1.1\nnameserver 8.8.8.8\noptions timeout:1 attempts:2\n",
+            BootstrapManager.resolvConfFor(listOf("192.168.1.1", "192.168.1.1"))
+        )
+        assertEquals(
+            "nameserver 8.8.8.8\nnameserver 1.1.1.1\noptions timeout:1 attempts:2\n",
+            BootstrapManager.resolvConfFor(emptyList())
+        )
+        assertEquals(
+            "nameserver 10.0.0.1\nnameserver 10.0.0.2\nnameserver 8.8.8.8\noptions timeout:1 attempts:2\n",
+            BootstrapManager.resolvConfFor(listOf("10.0.0.1", "10.0.0.2", "10.0.0.3"))
+        )
+    }
+
+    @Test
+    fun posixTzForNamesHalfHourZonesByTheirOffset() {
+        assertEquals("<+0530>-5:30" to "+0530", BootstrapManager.posixTzFor(330, "GMT+05:30"))
+        assertEquals("IST-5:30" to "IST", BootstrapManager.posixTzFor(330, "IST"))
+        assertEquals("<-03>+3" to "-03", BootstrapManager.posixTzFor(-180, "GMT-03:00"))
+        assertEquals("<-0930>+9:30" to "-0930", BootstrapManager.posixTzFor(-570, null))
+        assertEquals("GMT-0" to "GMT", BootstrapManager.posixTzFor(0, "GMT"))
+    }
+
+    @Test
+    fun entriesAndDiversionsAreMatchedWhole() {
+        assertTrue(BootstrapManager.hasEntry("root:x:0:\n_ssh:x:100:\n", "_ssh"))
+        assertFalse(BootstrapManager.hasEntry("root:x:0:\n_ssh:x:100:\n", "ssh"))
+        assertFalse(BootstrapManager.hasEntry("sshd:x:101:\n", "ssh"))
+        val div = "/usr/bin/systemd-sysusers\n/usr/bin/systemd-sysusers.distrib\n:\n"
+        assertEquals(setOf("/usr/bin/systemd-sysusers"), BootstrapManager.divertedPaths(div))
+        assertFalse("/bin/systemd-sysusers" in BootstrapManager.divertedPaths(div))
     }
 }

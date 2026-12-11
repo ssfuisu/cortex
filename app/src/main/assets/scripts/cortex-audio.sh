@@ -81,7 +81,7 @@ stop_audio() {
     done
     if pid_is_pulse "$pid"; then kill -9 "$pid" 2>/dev/null || true; fi
     command -v pkill >/dev/null 2>&1 && pkill -9 -f "$THEIRS" 2>/dev/null || true
-    rm -f "$PIDFILE" "$SERVERFILE" "$SOCK"
+    rm -f "$PIDFILE" "$SERVERFILE" "$SOCK" "$STATE/pulse.by-desktop"
 }
 
 is_running() {
@@ -98,6 +98,8 @@ start_audio() {
         return 1
     fi
     if is_running; then
+        # one the desktop started is the terminal's now too: it stays when the desktop stops
+        rm -f "$STATE/pulse.by-desktop"
         [ -r "$SERVERFILE" ] || echo "unix:/tmp/.cortex-desktop/pulse.sock" >"$SERVERFILE" 2>/dev/null || true
         ensure_alsa_and_client_conf
         [ "$quiet" = 1 ] || echo "Audio bridge is already running (PULSE_SERVER=$(cat "$SERVERFILE" 2>/dev/null))."

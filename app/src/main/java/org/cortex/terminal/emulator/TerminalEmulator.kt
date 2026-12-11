@@ -28,11 +28,25 @@ class TerminalEmulator(
 
     private var state = State.NORMAL
     private val csiParams = ArrayList<Int>()
+    // Whether the parameter at the same index came after a colon: a sub-parameter of the one before
+    private val csiSub = ArrayList<Boolean>()
+    private var csiNextSub = false
     private var csiCurrentParam = 0
     private var csiHasParam = false
     private var csiPrefix: Char? = null
     private var csiIntermediate: Char? = null
     private val oscBuffer = StringBuilder()
+    // The OSC string had an ESC as its last character: a backslash after it ends the string (ST)
+    private var oscEscaped = false
+
+    // Character sets: G0 and G1, and which of them is in use (SO picks G1, SI G0). Only the DEC
+    // Special Graphics set ('0') differs from ASCII: the line drawing of ncurses, dialog and whiptail.
+    private var g0Graphics = false
+    private var g1Graphics = false
+    private var useG1 = false
+    private var charsetTarget = 0
+    private val graphicsActive: Boolean
+        get() = if (useG1) g1Graphics else g0Graphics
 
     internal companion object {
         const val MAX_OSC_CHARS = 8192
@@ -40,6 +54,19 @@ class TerminalEmulator(
         const val MAX_OSC52_CHARS = 350_000
         const val MAX_OSC52_BYTES = 256 * 1024
         const val MAX_LINK_CHARS = 2048
+        // A CSI parameter larger than this is taken as this (no move or count is ever that large), and
+        // a sequence keeps only its first parameters (xterm keeps 30): the rest are dropped.
+        const val MAX_CSI_PARAM = 65535
+        const val MAX_CSI_PARAMS = 32
+
+        /** The DEC Special Graphics characters for '_' (0x5f) to '~' (0x7e), as xterm draws them. */
+        private const val DEC_GRAPHICS =
+            "\u00a0\u25c6\u2592\u2409\u240c\u240d\u240a\u00b0\u00b1\u2424\u240b\u2518\u2510\u250c\u2514\u253c" +
+                "\u23ba\u23bb\u2500\u23bc\u23bd\u251c\u2524\u2534\u252c\u2502\u2264\u2265\u03c0\u2260\u00a3\u00b7"
+
+        /** What [c] shows as in the DEC Special Graphics set. */
+        internal fun decGraphics(c: Char): Char =
+            if (c in '_'..'~') DEC_GRAPHICS[c - '_'] else c
         // Longest a program can hold the previous frame on screen with mode 2026 (a program that
         // crashes in the middle of a frame must not freeze the display).
         const val SYNC_UPDATE_TIMEOUT_MS = 150L
@@ -147,26 +174,48 @@ class TerminalEmulator(
         return "\u001b[200~$body\u001b[201~"
     }
 
-    fun getMouseScrollSequence(isUp: Boolean, col: Int, row: Int): String {
-        val button = if (isUp) 64 else 65
-        return if (isMouseSgr) {
-            "\u001b[<${button};${col};${row}M"
-        } else if (isMouseUrxvt) {
-            "\u001b[${button + 32};${col};${row}M"
-        } else {
-            "\u001b[M" + (32 + button).toChar() + (32 + col).toChar() + (32 + row).toChar()
+    /**
+     * The bytes of a mouse report in the legacy encoding (ESC [ M and three bytes of 32 + value). Each value
+     * is one byte, so up to 223 can be told: a column past that is told as the last one. In mode 1005 the
+     * values are characters in UTF-8 instead, which reach 2015.
+     */
+    private fun legacyMouse(sb: java.io.ByteArrayOutputStream, button: Int, col: Int, row: Int) {
+        sb.write(0x1b)
+        sb.write('['.code)
+        sb.write('M'.code)
+        for (v in intArrayOf(button, col, row)) {
+            if (isMouseUtf8) {
+                val ch = (32 + v.coerceIn(0, 2015)).toChar()
+                sb.write(ch.toString().toByteArray(StandardCharsets.UTF_8))
+            } else {
+                sb.write(32 + v.coerceIn(0, 223))
+            }
         }
     }
 
-    fun getMouseClickSequence(button: Int, col: Int, row: Int): String {
+    fun getMouseScrollSequence(isUp: Boolean, col: Int, row: Int): ByteArray {
+        val button = if (isUp) 64 else 65
         return if (isMouseSgr) {
-            "\u001b[<${button};${col};${row}M\u001b[<${button};${col};${row}m"
+            "\u001b[<${button};${col};${row}M".toByteArray(StandardCharsets.UTF_8)
         } else if (isMouseUrxvt) {
-            "\u001b[${button + 32};${col};${row}M\u001b[${3 + 32};${col};${row}M"
+            "\u001b[${button + 32};${col};${row}M".toByteArray(StandardCharsets.UTF_8)
         } else {
-            val press = "\u001b[M" + (32 + button).toChar() + (32 + col).toChar() + (32 + row).toChar()
-            val release = "\u001b[M" + (32 + 3).toChar() + (32 + col).toChar() + (32 + row).toChar()
-            press + release
+            val out = java.io.ByteArrayOutputStream(6)
+            legacyMouse(out, button, col, row)
+            out.toByteArray()
+        }
+    }
+
+    fun getMouseClickSequence(button: Int, col: Int, row: Int): ByteArray {
+        return if (isMouseSgr) {
+            "\u001b[<${button};${col};${row}M\u001b[<${button};${col};${row}m".toByteArray(StandardCharsets.UTF_8)
+        } else if (isMouseUrxvt) {
+            "\u001b[${button + 32};${col};${row}M\u001b[${3 + 32};${col};${row}M".toByteArray(StandardCharsets.UTF_8)
+        } else {
+            val out = java.io.ByteArrayOutputStream(12)
+            legacyMouse(out, button, col, row)
+            legacyMouse(out, 3, col, row)
+            out.toByteArray()
         }
     }
 
@@ -220,6 +269,9 @@ class TerminalEmulator(
                     if (state == State.NORMAL && c >= ' ') {
                         var j = i + 1
                         while (j < limit && chars[j] >= ' ') j++
+                        if (graphicsActive) {
+                            for (k in i until j) chars[k] = decGraphics(chars[k])
+                        }
                         buffer.writeRun(chars, i, j)
                         i = j
                     } else {
@@ -263,7 +315,12 @@ class TerminalEmulator(
     }
 
     private fun handleCharset(c: Char) {
-        // Consumes the charset designator (e.g. 'B' for ASCII, '0' for DEC line drawing)
+        // The designator of the set ESC ( / ESC ) chose for G0 / G1: '0' is DEC line drawing, the rest
+        // (B for ASCII, A for British, the national sets) are drawn as ASCII
+        when (charsetTarget) {
+            0 -> g0Graphics = c == '0'
+            1 -> g1Graphics = c == '0'
+        }
         state = State.NORMAL
     }
 
@@ -282,9 +339,11 @@ class TerminalEmulator(
                 buffer.isWrapPending = false
             }
             '\u0007' -> onBell?.invoke()
+            '\u000e' -> useG1 = true  // SO: shift out to G1
+            '\u000f' -> useG1 = false // SI: shift in to G0
             else -> {
                 if (c >= ' ') {
-                    buffer.writeChar(c)
+                    buffer.writeChar(if (graphicsActive) decGraphics(c) else c)
                 }
             }
         }
@@ -292,12 +351,95 @@ class TerminalEmulator(
 
     private var savedCursorRow = 0
     private var savedCursorCol = 0
+    private var savedFg = TerminalColor.DEFAULT_FG
+    private var savedBg = TerminalColor.DEFAULT_BG
+    private var savedStyle: Byte = 0
+    private var savedG0Graphics = false
+    private var savedG1Graphics = false
+    private var savedUseG1 = false
+
+    /** DECSC: the cursor, the pen and the character sets. */
+    private fun saveCursor() {
+        savedCursorRow = buffer.cursorRow
+        savedCursorCol = buffer.cursorCol
+        savedFg = buffer.currentFg
+        savedBg = buffer.currentBg
+        savedStyle = buffer.currentStyle
+        savedG0Graphics = g0Graphics
+        savedG1Graphics = g1Graphics
+        savedUseG1 = useG1
+    }
+
+    /** DECRC: what [saveCursor] saved (the home position and the default pen when nothing was saved). */
+    private fun restoreCursor() {
+        buffer.cursorRow = savedCursorRow.coerceIn(0, buffer.rows - 1)
+        buffer.cursorCol = savedCursorCol.coerceIn(0, buffer.cols - 1)
+        buffer.isWrapPending = false
+        buffer.currentFg = savedFg
+        buffer.currentBg = savedBg
+        buffer.currentStyle = savedStyle
+        g0Graphics = savedG0Graphics
+        g1Graphics = savedG1Graphics
+        useG1 = savedUseG1
+    }
+
+    /** What both resets put back: the modes, the pen, the character sets, the scroll region and the cursor. */
+    private fun resetModes() {
+        buffer.currentLink = null
+        buffer.currentFg = TerminalColor.DEFAULT_FG
+        buffer.currentBg = TerminalColor.DEFAULT_BG
+        buffer.currentStyle = 0
+        buffer.isCursorVisible = true
+        buffer.scrollTop = 0
+        buffer.scrollBottom = buffer.rows - 1
+        buffer.isWrapPending = false
+        isApplicationCursorKeys = false
+        isBracketedPasteMode = false
+        g0Graphics = false
+        g1Graphics = false
+        useG1 = false
+        savedCursorRow = 0
+        savedCursorCol = 0
+        savedFg = TerminalColor.DEFAULT_FG
+        savedBg = TerminalColor.DEFAULT_BG
+        savedStyle = 0
+        savedG0Graphics = false
+        savedG1Graphics = false
+        savedUseG1 = false
+        if (syncUpdateSinceMs >= 0L) {
+            syncUpdateSinceMs = -1L
+            syncFrameEnded = true
+        }
+    }
+
+    /** RIS (ESC c): as a new terminal: also the main screen, cleared, the mouse and the cursor style. */
+    private fun fullReset() {
+        resetModes()
+        buffer.useAlternateScreen(false)
+        buffer.eraseInDisplay(2)
+        buffer.cursorRow = 0
+        buffer.cursorCol = 0
+        mouseMode = MouseMode.OFF
+        isMouseSgr = false
+        isMouseUrxvt = false
+        isMouseUtf8 = false
+        isFocusReportingMode = false
+        cursorShape = CursorShape.BLOCK
+        isCursorBlinking = false
+    }
+
+    /** DECSTR (CSI ! p): the soft reset, which leaves the screen and the cursor where they are. */
+    private fun softReset() {
+        resetModes()
+    }
 
     private fun handleEscape(c: Char) {
         when (c) {
             '[' -> {
                 state = State.CSI
                 csiParams.clear()
+                csiSub.clear()
+                csiNextSub = false
                 csiCurrentParam = 0
                 csiHasParam = false
                 csiPrefix = null
@@ -307,9 +449,11 @@ class TerminalEmulator(
                 state = State.OSC
                 oscBuffer.setLength(0)
                 oscOverflow = false
+                oscEscaped = false
             }
             '(', ')', '*', '+' -> {
-                // Character set selection (e.g. \e(B for US-ASCII, \e(0 for line drawing)
+                // Character set selection (e.g. \e(B for US-ASCII, \e(0 for line drawing) of G0 to G3
+                charsetTarget = c - '('
                 state = State.CHARSET
             }
             '_', 'P', '^', 'X' -> {
@@ -318,34 +462,19 @@ class TerminalEmulator(
                 stringIgnoreEscaped = false
             }
             'c' -> { // Full reset (RIS)
-                buffer.currentLink = null
-                buffer.eraseInDisplay(2)
-                buffer.cursorRow = 0
-                buffer.cursorCol = 0
-                isApplicationCursorKeys = false
-                mouseMode = MouseMode.OFF
-                isMouseSgr = false
-                isMouseUrxvt = false
-                isMouseUtf8 = false
-                isBracketedPasteMode = false
-                isFocusReportingMode = false
-                cursorShape = CursorShape.BLOCK
-                isCursorBlinking = false
-                syncUpdateSinceMs = -1L
+                fullReset()
                 state = State.NORMAL
             }
             '7' -> { // Save cursor (DECSC)
-                savedCursorRow = buffer.cursorRow
-                savedCursorCol = buffer.cursorCol
+                saveCursor()
                 state = State.NORMAL
             }
             '8' -> { // Restore cursor (DECRC)
-                buffer.cursorRow = savedCursorRow.coerceIn(0, buffer.rows - 1)
-                buffer.cursorCol = savedCursorCol.coerceIn(0, buffer.cols - 1)
-                buffer.isWrapPending = false
+                restoreCursor()
                 state = State.NORMAL
             }
             'M' -> { // Reverse Index (RI)
+                buffer.cursorRow = buffer.cursorRow.coerceIn(0, buffer.rows - 1)
                 if (buffer.cursorRow == buffer.scrollTop) {
                     buffer.scrollDown(buffer.scrollTop, buffer.scrollBottom)
                 } else {
@@ -383,13 +512,14 @@ class TerminalEmulator(
         }
 
         if (c in '0'..'9') {
-            csiCurrentParam = csiCurrentParam * 10 + (c - '0')
+            csiCurrentParam = minOf(MAX_CSI_PARAM, csiCurrentParam * 10 + (c - '0'))
             csiHasParam = true
             return
         }
 
         if (c == ';' || c == ':') {
-            csiParams.add(if (csiHasParam) csiCurrentParam else 0)
+            pushCsiParam(if (csiHasParam) csiCurrentParam else 0)
+            csiNextSub = c == ':'
             csiCurrentParam = 0
             csiHasParam = false
             return
@@ -403,8 +533,8 @@ class TerminalEmulator(
 
         // Final character (0x40 - 0x7E)
         if (c in '@'..'~') {
-            if (csiHasParam) {
-                csiParams.add(csiCurrentParam)
+            if (csiHasParam || csiNextSub) {
+                pushCsiParam(csiCurrentParam)
             }
             executeCsi(c)
             state = State.NORMAL
@@ -420,9 +550,18 @@ class TerminalEmulator(
         state = State.NORMAL
     }
 
+    private fun pushCsiParam(value: Int) {
+        if (csiParams.size >= MAX_CSI_PARAMS) return
+        csiParams.add(value)
+        csiSub.add(csiNextSub)
+    }
+
     private fun executeCsi(cmd: Char) {
         val p1 = if (csiParams.isNotEmpty()) csiParams[0] else 0
         val p2 = if (csiParams.size > 1) csiParams[1] else 0
+        // A cursor that is outside the screen (it never should be) is put back before it moves
+        buffer.cursorRow = buffer.cursorRow.coerceIn(0, buffer.rows - 1)
+        buffer.cursorCol = buffer.cursorCol.coerceIn(0, buffer.cols - 1)
 
         // An intermediate byte makes a different command of the same final byte (CSI Ps SP A is
         // "scroll right", not "cursor up"), so only the ones Cortex knows are run.
@@ -430,6 +569,7 @@ class TerminalEmulator(
             when {
                 csiIntermediate == ' ' && cmd == 'q' && csiPrefix == null -> setCursorStyle(p1)
                 csiIntermediate == '$' && cmd == 'p' -> reportMode(p1)
+                csiIntermediate == '!' && cmd == 'p' -> softReset()
             }
             return
         }
@@ -440,14 +580,14 @@ class TerminalEmulator(
                 buffer.cursorRow = (buffer.cursorRow - count).coerceAtLeast(0)
                 buffer.isWrapPending = false
             }
-            'B' -> { // Cursor Down
+            'B', 'e' -> { // Cursor Down, Line Position Relative (VPR)
                 val count = if (p1 == 0) 1 else p1
-                buffer.cursorRow = (buffer.cursorRow + count).coerceAtMost(buffer.rows - 1)
+                buffer.cursorRow = (buffer.cursorRow + count).coerceIn(0, buffer.rows - 1)
                 buffer.isWrapPending = false
             }
-            'C' -> { // Cursor Forward
+            'C', 'a' -> { // Cursor Forward, Character Position Relative (HPR)
                 val count = if (p1 == 0) 1 else p1
-                buffer.cursorCol = (buffer.cursorCol + count).coerceAtMost(buffer.cols - 1)
+                buffer.cursorCol = (buffer.cursorCol + count).coerceIn(0, buffer.cols - 1)
                 buffer.isWrapPending = false
             }
             'D' -> { // Cursor Back
@@ -457,7 +597,7 @@ class TerminalEmulator(
             }
             'E' -> { // Cursor Next Line (CNL)
                 val count = if (p1 == 0) 1 else p1
-                buffer.cursorRow = (buffer.cursorRow + count).coerceAtMost(buffer.rows - 1)
+                buffer.cursorRow = (buffer.cursorRow + count).coerceIn(0, buffer.rows - 1)
                 buffer.cursorCol = 0
                 buffer.isWrapPending = false
             }
@@ -467,7 +607,7 @@ class TerminalEmulator(
                 buffer.cursorCol = 0
                 buffer.isWrapPending = false
             }
-            'G' -> { // Cursor Character Absolute (CHA)
+            'G', '`' -> { // Cursor Character Absolute (CHA), Character Position Absolute (HPA)
                 val col = if (p1 == 0) 1 else p1
                 buffer.cursorCol = (col - 1).coerceIn(0, buffer.cols - 1)
                 buffer.isWrapPending = false
@@ -480,7 +620,7 @@ class TerminalEmulator(
                 buffer.isWrapPending = false
             }
             'I' -> { // Cursor Forward Tabulation (CHT)
-                val count = if (p1 == 0) 1 else p1
+                val count = (if (p1 == 0) 1 else p1).coerceAtMost(buffer.cols)
                 for (k in 0 until count) {
                     val nextTab = (buffer.cursorCol / 8 + 1) * 8
                     buffer.cursorCol = nextTab.coerceAtMost(buffer.cols - 1)
@@ -495,17 +635,23 @@ class TerminalEmulator(
                 buffer.isWrapPending = false
                 buffer.eraseInLine(p1)
             }
-            'L' -> { // Insert line
-                val count = if (p1 == 0) 1 else p1
-                for (i in 0 until count) {
-                    buffer.scrollDown(buffer.cursorRow, buffer.scrollBottom)
+            'L' -> { // Insert line: only inside the scroll region, and no more than it has
+                if (buffer.cursorRow in buffer.scrollTop..buffer.scrollBottom) {
+                    val count = (if (p1 == 0) 1 else p1).coerceAtMost(buffer.scrollBottom - buffer.cursorRow + 1)
+                    for (i in 0 until count) {
+                        buffer.scrollDown(buffer.cursorRow, buffer.scrollBottom)
+                    }
+                    buffer.cursorCol = 0
                 }
                 buffer.isWrapPending = false
             }
             'M' -> { // Delete line
-                val count = if (p1 == 0) 1 else p1
-                for (i in 0 until count) {
-                    buffer.scrollUp(buffer.cursorRow, buffer.scrollBottom)
+                if (buffer.cursorRow in buffer.scrollTop..buffer.scrollBottom) {
+                    val count = (if (p1 == 0) 1 else p1).coerceAtMost(buffer.scrollBottom - buffer.cursorRow + 1)
+                    for (i in 0 until count) {
+                        buffer.scrollUp(buffer.cursorRow, buffer.scrollBottom)
+                    }
+                    buffer.cursorCol = 0
                 }
                 buffer.isWrapPending = false
             }
@@ -521,14 +667,16 @@ class TerminalEmulator(
                 val r = buffer.cursorRow.coerceIn(0, buffer.rows - 1)
                 buffer.screen[r].insertChars(buffer.cursorCol, count, buffer.currentFg, buffer.currentBg)
             }
-            'S' -> { // Scroll Up (SU)
-                val count = if (p1 == 0) 1 else p1
+            'S' -> { // Scroll Up (SU): more lines than the region has clears it, as that many would
+                if (csiPrefix != null) return
+                val count = (if (p1 == 0) 1 else p1).coerceAtMost(buffer.scrollBottom - buffer.scrollTop + 1)
                 for (i in 0 until count) {
                     buffer.scrollUp(buffer.scrollTop, buffer.scrollBottom)
                 }
             }
-            'T' -> { // Scroll Down (SD)
-                val count = if (p1 == 0) 1 else p1
+            'T' -> { // Scroll Down (SD); with five parameters it is xterm's mouse highlight, not this
+                if (csiPrefix != null || csiParams.size > 1) return
+                val count = (if (p1 == 0) 1 else p1).coerceAtMost(buffer.scrollBottom - buffer.scrollTop + 1)
                 for (i in 0 until count) {
                     buffer.scrollDown(buffer.scrollTop, buffer.scrollBottom)
                 }
@@ -545,7 +693,7 @@ class TerminalEmulator(
                 buffer.isWrapPending = false
             }
             'Z' -> { // Cursor Backward Tabulation (CBT)
-                val count = if (p1 == 0) 1 else p1
+                val count = (if (p1 == 0) 1 else p1).coerceAtMost(buffer.cols)
                 for (k in 0 until count) {
                     val prevTab = if (buffer.cursorCol % 8 == 0) buffer.cursorCol - 8 else (buffer.cursorCol / 8) * 8
                     buffer.cursorCol = prevTab.coerceAtLeast(0)
@@ -646,13 +794,13 @@ class TerminalEmulator(
             // With a prefix these are other commands: CSI ? s saves DEC modes, and CSI ? u / > u / = u / < u
             // are the kitty keyboard protocol (fish and neovim send CSI ? u at start-up).
             's' -> if (csiPrefix == null) { // Save Cursor
-                savedCursorRow = buffer.cursorRow
-                savedCursorCol = buffer.cursorCol
+                saveCursor()
             }
             'u' -> if (csiPrefix == null) { // Restore Cursor
-                buffer.cursorRow = savedCursorRow.coerceIn(0, buffer.rows - 1)
-                buffer.cursorCol = savedCursorCol.coerceIn(0, buffer.cols - 1)
-                buffer.isWrapPending = false
+                restoreCursor()
+            }
+            'p' -> if (csiPrefix == '!') { // Soft reset (DECSTR)
+                softReset()
             }
         }
     }
@@ -709,70 +857,120 @@ class TerminalEmulator(
 
         var i = 0
         while (i < csiParams.size) {
-            when (val code = csiParams[i]) {
+            val code = csiParams[i]
+            // The sub-parameters of this one (38:2::R:G:B, 4:3), which belong to it alone
+            var subEnd = i + 1
+            while (subEnd < csiParams.size && csiSub[subEnd]) subEnd++
+            val subs = csiParams.subList(i + 1, subEnd)
+            when (code) {
                 0 -> {
                     buffer.currentFg = TerminalColor.DEFAULT_FG
                     buffer.currentBg = TerminalColor.DEFAULT_BG
                     buffer.currentStyle = 0
                 }
                 1 -> buffer.currentStyle = (buffer.currentStyle.toInt() or 1).toByte() // Bold
-                4 -> buffer.currentStyle = (buffer.currentStyle.toInt() or 2).toByte() // Underline
+                // Underline; 4:0 is "no underline" and 4:1 to 4:5 are kinds of it (all drawn as one)
+                4 -> buffer.currentStyle = if (subs.isNotEmpty() && subs[0] == 0) {
+                    (buffer.currentStyle.toInt() and 2.inv()).toByte()
+                } else {
+                    (buffer.currentStyle.toInt() or 2).toByte()
+                }
                 7 -> buffer.currentStyle = (buffer.currentStyle.toInt() or 4).toByte() // Reverse
                 22 -> buffer.currentStyle = (buffer.currentStyle.toInt() and 1.inv()).toByte() // Bold off
                 24 -> buffer.currentStyle = (buffer.currentStyle.toInt() and 2.inv()).toByte() // Underline off
                 27 -> buffer.currentStyle = (buffer.currentStyle.toInt() and 4.inv()).toByte() // Reverse off
                 in 30..37 -> buffer.currentFg = TerminalColor.ANSI_COLORS[code - 30]
-                38 -> { // Extended foreground
-                    if (i + 2 < csiParams.size && csiParams[i + 1] == 5) {
-                        val colorIdx = csiParams[i + 2].coerceIn(0, 255)
-                        buffer.currentFg = TerminalColor.COLOR_PALETTE[colorIdx]
-                        i += 2
-                    } else if (i + 4 < csiParams.size && csiParams[i + 1] == 2) {
-                        val r = csiParams[i + 2].coerceIn(0, 255)
-                        val g = csiParams[i + 3].coerceIn(0, 255)
-                        val b = csiParams[i + 4].coerceIn(0, 255)
-                        buffer.currentFg = Color.rgb(r, g, b)
-                        i += 4
+                38, 48, 58 -> { // Extended foreground, background, underline color (the last is not drawn)
+                    val color: Int?
+                    if (subs.isNotEmpty()) {
+                        color = extendedColor(subs, 0, true)
+                    } else {
+                        val rest = csiParams.subList(i + 1, csiParams.size)
+                        color = extendedColor(rest, 0, false)
+                        // The parameters of the color are the next ones: 5;N or 2;R;G;B
+                        subEnd = when {
+                            rest.size >= 2 && rest[0] == 5 -> i + 3
+                            rest.size >= 4 && rest[0] == 2 -> i + 5
+                            else -> csiParams.size // a cut-off color: what is left means nothing
+                        }
+                    }
+                    if (color != null) {
+                        when (code) {
+                            38 -> buffer.currentFg = color
+                            48 -> buffer.currentBg = color
+                        }
                     }
                 }
                 39 -> buffer.currentFg = TerminalColor.DEFAULT_FG
                 in 40..47 -> buffer.currentBg = TerminalColor.ANSI_COLORS[code - 40]
-                48 -> { // Extended background
-                    if (i + 2 < csiParams.size && csiParams[i + 1] == 5) {
-                        val colorIdx = csiParams[i + 2].coerceIn(0, 255)
-                        buffer.currentBg = TerminalColor.COLOR_PALETTE[colorIdx]
-                        i += 2
-                    } else if (i + 4 < csiParams.size && csiParams[i + 1] == 2) {
-                        val r = csiParams[i + 2].coerceIn(0, 255)
-                        val g = csiParams[i + 3].coerceIn(0, 255)
-                        val b = csiParams[i + 4].coerceIn(0, 255)
-                        buffer.currentBg = Color.rgb(r, g, b)
-                        i += 4
-                    }
-                }
                 49 -> buffer.currentBg = TerminalColor.DEFAULT_BG
                 in 90..97 -> buffer.currentFg = TerminalColor.ANSI_COLORS[code - 90 + 8]
                 in 100..107 -> buffer.currentBg = TerminalColor.ANSI_COLORS[code - 100 + 8]
             }
-            i++
+            i = subEnd
+        }
+    }
+
+    /**
+     * The color of 38/48/58 from [p] (from [at] on): 5;N of the 256 colors or 2;R;G;B. With colons
+     * ([colon]) the true color may have the color space before R (38:2::R:G:B or 38:2:0:R:G:B) or not
+     * (38:2:R:G:B). Null when it is not one.
+     */
+    private fun extendedColor(p: List<Int>, at: Int, colon: Boolean): Int? {
+        if (p.size <= at) return null
+        return when (p[at]) {
+            5 -> if (p.size > at + 1) TerminalColor.COLOR_PALETTE[p[at + 1].coerceIn(0, 255)] else null
+            2 -> {
+                val first = if (colon && p.size >= at + 5) at + 2 else at + 1
+                if (p.size < first + 3) {
+                    null
+                } else {
+                    Color.rgb(p[first].coerceIn(0, 255), p[first + 1].coerceIn(0, 255), p[first + 2].coerceIn(0, 255))
+                }
+            }
+            else -> null
         }
     }
 
     private fun handleOsc(c: Char) {
-        if (c == '\u0007' || (c == '\\' && oscBuffer.endsWith("\u001b"))) {
-            val fullStr = oscBuffer.toString().removeSuffix("\u001b")
-            val overflow = oscOverflow
-            oscOverflow = false
-            state = State.NORMAL
-            dispatchOsc(fullStr, overflow)
-        } else {
-            val limit = if (oscBuffer.startsWith("52;")) MAX_OSC52_CHARS else MAX_OSC_CHARS
-            if (oscBuffer.length < limit) {
-                oscBuffer.append(c)
-            } else {
-                oscOverflow = true
+        if (oscEscaped) {
+            oscEscaped = false
+            if (c == '\\') { // ST
+                finishOsc()
+                return
+            }
+            // An ESC that is not the start of ST ends the string (as in xterm) and begins a new sequence
+            finishOsc()
+            state = State.ESCAPE
+            handleEscape(c)
+            return
+        }
+        when (c) {
+            '\u0007' -> finishOsc()
+            '\u001b' -> oscEscaped = true
+            '\u0018', '\u001a' -> { // CAN and SUB cancel the string
+                oscBuffer.setLength(0)
+                oscOverflow = false
+                state = State.NORMAL
+            }
+            else -> {
+                val limit = if (oscBuffer.startsWith("52;")) MAX_OSC52_CHARS else MAX_OSC_CHARS
+                if (oscBuffer.length < limit) {
+                    oscBuffer.append(c)
+                } else {
+                    oscOverflow = true
+                }
             }
         }
+    }
+
+    private fun finishOsc() {
+        val fullStr = oscBuffer.toString()
+        oscBuffer.setLength(0)
+        val overflow = oscOverflow
+        oscOverflow = false
+        state = State.NORMAL
+        dispatchOsc(fullStr, overflow)
     }
 
     private fun dispatchOsc(full: String, overflow: Boolean) {

@@ -55,10 +55,12 @@ class SessionManager(private val context: Context) {
     ): TerminalSession {
         val session = TerminalSession(context.applicationContext, rows, cols, widthPx, heightPx, onRedraw)
         val startTime = System.currentTimeMillis()
+        // Called on the session's reader thread: the list is changed on the main thread only, where
+        // the drawer and the tabs read it
         session.onSessionFinished = { exitCode ->
             val duration = System.currentTimeMillis() - startTime
             if (exitCode == 0 && duration > 1500) {
-                removeSession(session)
+                mainHandler.post { removeSession(session) }
             }
         }
         session.onCloseRequested = {
@@ -94,6 +96,10 @@ class SessionManager(private val context: Context) {
     }
 
     fun removeSession(session: TerminalSession) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { removeSession(session) }
+            return
+        }
         val sessionToNotify: TerminalSession?
         synchronized(sessions) {
             val idx = sessions.indexOf(session)
@@ -104,6 +110,9 @@ class SessionManager(private val context: Context) {
                     currentSessionIndex = -1
                     sessionToNotify = null
                 } else {
+                    // A session before the one on screen closed: the one on screen moved down one, and
+                    // stays on screen (it did not: the one after it came instead)
+                    if (idx < currentSessionIndex) currentSessionIndex--
                     currentSessionIndex = currentSessionIndex.coerceIn(0, sessions.size - 1)
                     sessionToNotify = currentSession
                 }
