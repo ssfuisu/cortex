@@ -1,8 +1,11 @@
 #!/bin/bash
 # Cortex Service Manager for Ubuntu on Android
-SERVICE="$1"
-ACTION="$2"
-shift 2 2>/dev/null
+SERVICE="${1:-}"
+ACTION="${2:-}"
+# The words after the action (shift 2 fails when there is no action, and the name was then passed
+# on to the service as an argument)
+[ $# -gt 0 ] && shift
+[ $# -gt 0 ] && shift
 
 if [ -z "$SERVICE" ]; then
     echo "Usage: service <service-name> {start|stop|restart|status}"
@@ -41,6 +44,7 @@ PIDFILE="$RUN_DIR/$SERVICE.pid"
 mkdir -p "$RUN_DIR" /var/run 2>/dev/null || true
 
 if [ -x "$INIT_DIR/$SERVICE" ]; then
+    [ -z "$ACTION" ] && exec "$INIT_DIR/$SERVICE"
     exec "$INIT_DIR/$SERVICE" "$ACTION" "$@"
 fi
 
@@ -91,16 +95,54 @@ is_service_process() {
     local have_cmdline=0
     if [ -r "/proc/$pid/cmdline" ]; then
         local arg0="" arg1="" token="" idx=0
+        local words=()
         while IFS= read -r -d '' token || [ -n "$token" ]; do
-            if [ "$idx" -eq 0 ]; then
-                arg0="$token"
-            elif [ "$idx" -eq 1 ]; then
-                arg1="$token"
-                break
-            fi
+            words+=("$token")
             idx=$((idx + 1))
             token=""
+            [ "$idx" -ge 64 ] && break
         done < "/proc/$pid/cmdline"
+        arg0="${words[0]:-}"
+        arg1="${words[1]:-}"
+        # Every program of Cortex runs through glibc's ld.so (or the exec runner in front of it):
+        # its command line is "ld-linux-aarch64.so.1 --preload HOOK --library-path DIRS --argv0 NAME
+        # PROGRAM ARGS...", and comm is ld.so's name. The program is the first word after ld.so's
+        # options; no daemon was ever recognized (status said "not running", start waited for one).
+        local first_base="${arg0##*/}"
+        # (run by qemu-user, as on a computer that tests Cortex: the program is the next word)
+        case "$first_base" in
+            qemu-*)
+                words=("${words[@]:1}")
+                arg0="${words[0]:-}"
+                arg1="${words[1]:-}"
+                first_base="${arg0##*/}"
+                ;;
+        esac
+        case "$first_base" in
+            ld-linux*|ld.so*|ld-2.*|libcortex-exec*|cortex-exec*)
+                local i=1 n="${#words[@]}" prog_name=""
+                while [ "$i" -lt "$n" ]; do
+                    case "${words[$i]}" in
+                        --argv0) prog_name="${words[$((i + 1))]:-}"; i=$((i + 2)) ;;
+                        --preload|--library-path|--audit|--inhibit-rpath|--glibc-hwcaps-prepend|--glibc-hwcaps-mask)
+                            i=$((i + 2)) ;;
+                        --list|--verify|--inhibit-cache|--list-tunables|--list-diagnostics|--) i=$((i + 1)) ;;
+                        ld-linux*|*/ld-linux*) i=$((i + 1)) ;; # the runner starts ld.so itself
+                        *) break ;;
+                    esac
+                done
+                if [ "$i" -lt "$n" ]; then
+                    arg0="${words[$i]}"
+                    arg1="${words[$((i + 1))]:-}"
+                    if [ -n "$prog_name" ]; then
+                        local prog_base="${prog_name##*/}"
+                        if [ "$prog_base" = "$svc" ] || { [ -n "$daemon_base" ] && [ "$prog_base" = "$daemon_base" ]; }; then
+                            return 0
+                        fi
+                    fi
+                fi
+                ;;
+        esac
 
         if [ -n "$arg0" ]; then
             have_cmdline=1

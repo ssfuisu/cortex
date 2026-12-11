@@ -373,7 +373,7 @@ class DevPackagesTest {
     @Test
     fun theRuntimeLibrariesAreASetOfTheirOwnForAnyLibc6() {
         // An older glibc than the C development set needs: libatomic1 only asks for libc6 (>= 2.17)
-        val root = newRoot("${stanza("libc6", "2.42-0ubuntu3", "hold ok installed")}\n$bash\n")
+        val root = newRoot("${stanza("libc6", "2.42-0ubuntu3", "hold ok installed")}\n$bash\n${stanza("gcc-16-base", "16-20260322-1ubuntu1")}\n")
         var calls = 0
         val outcome = DevPackages.ensureInstalled(
             spec = DevPackages.RUNTIME,
@@ -411,5 +411,41 @@ class DevPackagesTest {
             extract = { _, _ -> error("must not be unpacked") }
         )
         assertEquals(DevPackages.Result.NOT_NEEDED, outcome.result)
+    }
+
+    @Test
+    fun libatomic1IsNotRegisteredWithoutItsGccBase() {
+        // An archive that moved on to gcc-17: the installation has gcc-16-base, the overlay wants gcc-17-base
+        val root = newRoot("$libc\n$bash\n${stanza("gcc-16-base", "16-20260322-1ubuntu1")}\n")
+        var calls = 0
+        val run = {
+            DevPackages.ensureInstalled(
+                spec = DevPackages.RUNTIME,
+                root = root,
+                tmpDir = File(root, "cache"),
+                openOverlay = { ByteArrayInputStream(gz("fake tar".toByteArray())) },
+                extract = { _, dest ->
+                    calls++
+                    File(dest, DevPackages.RUNTIME.statusResource).apply { parentFile!!.mkdirs() }
+                        .writeText(stanza("libatomic1", "17-20270101-1ubuntu1", extra = "Depends: gcc-17-base, libc6 (>= 2.17)\n"))
+                    true
+                }
+            )
+        }
+        val outcome = run()
+        assertEquals(outcome.toString(), DevPackages.Result.NOT_POSSIBLE, outcome.result)
+        assertTrue(outcome.detail.contains("gcc-17-base"))
+        assertFalse(DevPackages.isInstalled(File(root, "var/lib/dpkg/status").readText(), "libatomic1"))
+        assertFalse(File(root, DevPackages.RUNTIME.doneMarker).exists())
+        // The next start knows it from the stanzas already unpacked
+        assertEquals(DevPackages.Result.NOT_POSSIBLE, run().result)
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun unmetDependsTakesAlternativesProvidesAndTheOverlayIntoAccount() {
+        val status = "$libc\n\n${stanza("linux-libc-dev", "6.18", extra = "Provides: linux-kernel-headers\n")}\n"
+        val additions = stanza("a", "1", extra = "Depends: libc6 (>= 2.17), b, linux-kernel-headers | x, y:any | z\n")
+        assertEquals(listOf("y | z"), DevPackages.unmetDepends(status, additions, listOf("a", "b")))
     }
 }

@@ -496,63 +496,68 @@ static int lookup_emulated_hardlink_at(int dirfd, const char *path, dev_t *dev, 
     return found;
 }
 
-static int cortex_emulate_hardlinkat(int olddirfd, const char *rold, int newdirfd, const char *rnew) {
+// linkat()'s flags: AT_EMPTY_PATH links the file of olddirfd itself (an O_TMPFILE file made visible),
+// AT_SYMLINK_FOLLOW links what a symbolic link points to; without it a link links the link.
+static int cortex_emulate_hardlinkat_flags(int olddirfd, const char *rold, int newdirfd, const char *rnew, int flags) {
     if (!rold || !rnew) {
         errno = EINVAL;
         return -1;
     }
+    char fd_path[64];
+    int follow = (flags & AT_SYMLINK_FOLLOW) != 0;
+    if ((flags & AT_EMPTY_PATH) && rold[0] == '\0') {
+        if (olddirfd == AT_FDCWD) {
+            errno = EPERM; // the working directory, a directory
+            return -1;
+        }
+        snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", olddirfd);
+        olddirfd = AT_FDCWD;
+        rold = fd_path;
+        follow = 1; // the link of /proc is the way to the file
+    }
+    int stat_flags = follow ? 0 : AT_SYMLINK_NOFOLLOW;
     struct stat st;
 #ifdef CORTEX_HOST_TEST
-    if (fstatat(olddirfd, rold, &st, 0) != 0) {
+    if (fstatat(olddirfd, rold, &st, stat_flags) != 0) {
         return -1;
     }
 #else
     static int (*orig_fstatat)(int, const char *, struct stat *, int) = NULL;
     if (!orig_fstatat) orig_fstatat = (int (*)(int, const char *, struct stat *, int))cortex_next((void *)fstatat, "fstatat");
     if (orig_fstatat) {
-        if (orig_fstatat(olddirfd, rold, &st, 0) != 0) return -1;
+        if (orig_fstatat(olddirfd, rold, &st, stat_flags) != 0) return -1;
     } else {
-        if (fstatat(olddirfd, rold, &st, 0) != 0) return -1;
+        if (fstatat(olddirfd, rold, &st, stat_flags) != 0) return -1;
     }
 #endif
     if (S_ISDIR(st.st_mode)) {
         errno = EPERM;
         return -1;
     }
-
-    // Clean up stale dangling symlink or stale dead-process lock file at rnew
-#ifndef CORTEX_HOST_TEST
-    struct stat lst;
-    int have_lst = 0;
-    if (orig_fstatat) {
-        if (orig_fstatat(newdirfd, rnew, &lst, AT_SYMLINK_NOFOLLOW) == 0) have_lst = 1;
-    } else {
-        if (fstatat(newdirfd, rnew, &lst, AT_SYMLINK_NOFOLLOW) == 0) have_lst = 1;
-    }
-    if (have_lst) {
-        if (S_ISLNK(lst.st_mode)) {
-            unlinkat(newdirfd, rnew, 0);
-        } else if (strstr(rnew, ".lock")) {
-            static int (*orig_openat)(int, const char *, int, ...) = NULL;
-            if (!orig_openat) orig_openat = (int (*)(int, const char *, int, ...))cortex_next((void *)openat, "openat");
-            int rfd = orig_openat ? orig_openat(newdirfd, rnew, O_RDONLY | O_CLOEXEC)
-                                  : openat(newdirfd, rnew, O_RDONLY | O_CLOEXEC);
-            if (rfd >= 0) {
-                char pbuf[32] = {0};
-                ssize_t pr = read(rfd, pbuf, sizeof(pbuf) - 1);
-                close(rfd);
-                if (pr > 0) {
-                    pid_t lpid = (pid_t)atoi(pbuf);
-                    if (lpid > 0 && kill(lpid, 0) == -1 && errno == ESRCH) {
-                        unlinkat(newdirfd, rnew, 0);
-                    }
-                } else {
-                    unlinkat(newdirfd, rnew, 0);
-                }
-            }
-        }
-    }
+    if (S_ISLNK(st.st_mode)) {
+        // A link to a symbolic link is another symbolic link to the same place
+        char target[PATH_MAX];
+#ifdef CORTEX_HOST_TEST
+        ssize_t n = readlinkat(olddirfd, rold, target, sizeof(target) - 1);
+#else
+        static ssize_t (*orig_readlinkat)(int, const char *, char *, size_t) = NULL;
+        if (!orig_readlinkat) orig_readlinkat = (ssize_t (*)(int, const char *, char *, size_t))cortex_next((void *)readlinkat, "readlinkat");
+        ssize_t n = orig_readlinkat ? orig_readlinkat(olddirfd, rold, target, sizeof(target) - 1) : -1;
 #endif
+        if (n < 0) return -1;
+        target[n] = '\0';
+#ifdef CORTEX_HOST_TEST
+        return symlinkat(target, newdirfd, rnew);
+#else
+        static int (*orig_symlinkat)(const char *, int, const char *) = NULL;
+        if (!orig_symlinkat) orig_symlinkat = (int (*)(const char *, int, const char *))cortex_next((void *)symlinkat, "symlinkat");
+        return orig_symlinkat ? orig_symlinkat(target, newdirfd, rnew) : -1;
+#endif
+    }
+
+    // A name that is there already is EEXIST, as for link(): O_EXCL below says it. It is never
+    // removed first: lock files are made with link() precisely because it fails then (git's .lock,
+    // lockfile, dotlockfile), and a lock taken over this way let two programs hold it.
 
 #ifdef CORTEX_HOST_TEST
     int fd_new = openat(newdirfd, rnew, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, st.st_mode & 0777);
@@ -629,6 +634,10 @@ static int cortex_emulate_hardlinkat(int olddirfd, const char *rold, int newdirf
 
     register_emulated_hardlink(&st, &st_new);
     return 0;
+}
+
+static inline int cortex_emulate_hardlinkat(int olddirfd, const char *rold, int newdirfd, const char *rnew) {
+    return cortex_emulate_hardlinkat_flags(olddirfd, rold, newdirfd, rnew, 0);
 }
 
 static inline int cortex_emulate_hardlink(const char *rold, const char *rnew) {

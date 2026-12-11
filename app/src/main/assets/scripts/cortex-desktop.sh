@@ -1,7 +1,8 @@
 #!/bin/bash
 # cortex-desktop: a graphical Linux desktop (XFCE + Firefox) in Cortex, shown in the app's Desktop screen.
 #
-#   cortex-desktop install [--minimal]        installs the XFCE desktop, its everyday apps and Firefox
+#   cortex-desktop install [--minimal|--full] [--no-firefox]
+#                                             installs the XFCE desktop, its everyday apps and Firefox
 #   cortex-desktop start [--size WxH]         starts it (the app opens its screen)
 #   cortex-desktop stop | restart | status
 #   cortex-desktop remove                     removes what install added
@@ -23,19 +24,20 @@ DEFAULT_SIZE="1280x720"
 
 XFCE_PACKAGES="tigervnc-standalone-server tigervnc-tools dbus-x11 xauth x11-xserver-utils x11-utils
 xfonts-base fonts-dejavu-core xfce4 xfce4-terminal thunar mousepad
-adwaita-icon-theme-full librsvg2-common pulseaudio pulseaudio-utils xdg-utils curl ca-certificates"
+adwaita-icon-theme librsvg2-common pulseaudio pulseaudio-utils xdg-utils curl ca-certificates"
 
 # The everyday programs and panel plugins of a full XFCE desktop (an image viewer, a calculator, a
-# PDF viewer, an archive manager, a media player, a task manager, screenshots, notifications, the
+# PDF viewer, an archive manager and the programs it runs for .zip, .7z, .bz2 and .xz, thumbnails in
+# the file manager, a spell checker, a media player, a task manager, screenshots, notifications, the
 # Whisker menu...). Left out: what needs hardware or system services Android does not give (CD
-# burning, battery, CPU frequency, sensors, Wi-Fi, disk mounting, power management, polkit).
-# --minimal skips them.
+# burning, battery, CPU frequency and load graphs, sensors, Wi-Fi, disk mounting, power management,
+# polkit). --minimal skips them.
 XFCE_APPS="ristretto xfce4-screenshooter xfce4-taskmanager xfce4-notifyd xfce4-whiskermenu-plugin
 xfce4-clipman-plugin xfce4-notes-plugin xfce4-xkb-plugin xfce4-weather-plugin xfce4-systemload-plugin
-xfce4-cpugraph-plugin xfce4-netload-plugin xfce4-places-plugin xfce4-genmon-plugin xfce4-timer-plugin
+xfce4-netload-plugin xfce4-places-plugin xfce4-genmon-plugin xfce4-timer-plugin
 xfce4-smartbookmark-plugin xfce4-verve-plugin xfce4-pulseaudio-plugin xfce4-dict
 thunar-archive-plugin thunar-media-tags-plugin xarchiver atril galculator parole pavucontrol
-tango-icon-theme"
+tango-icon-theme unzip zip 7zip bzip2 xz-utils tumbler aspell aspell-en"
 
 die() {
     echo "cortex-desktop: $*" >&2
@@ -43,7 +45,7 @@ die() {
 }
 
 usage() {
-    sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 conf_value() {
@@ -146,11 +148,32 @@ installed_kind() {
     [ "$kind" = "xfce" ] && command -v Xvnc >/dev/null 2>&1 && echo "$kind"
 }
 
+pkg_installed() {
+    dpkg-query -W -f='${Status}\n' "$1" 2>/dev/null | grep -q '^install ok installed'
+}
+
+# Lists in desktop.packages those of the packages named that are installed now and were not before
+# ($missing_before: one per line). Only what install really added is taken away by remove: a package
+# that failed to install was listed too, and if the user installed it later, remove took it.
+record_installed() {
+    local p added=""
+    for p in "$@"; do
+        case $'\n'"$missing_before" in
+            *$'\n'"$p"$'\n'*) pkg_installed "$p" && added="$added$p"$'\n' ;;
+        esac
+    done
+    if [ -n "$added" ]; then
+        printf '%s' "$added" | as_root tee -a "$R/etc/cortex/desktop.packages" >/dev/null
+        as_root sort -u -o "$R/etc/cortex/desktop.packages" "$R/etc/cortex/desktop.packages" 2>/dev/null || true
+    fi
+}
+
 cmd_install() {
     local kind="xfce" firefox=1 apps=1
     for arg in "$@"; do
         case "$arg" in
-            xfce|xfce4|--firefox|--full) ;;
+            xfce|xfce4|--firefox) ;;
+            --full) apps=1 ;;
             --no-firefox) firefox=0 ;;
             --minimal) apps=0 ;;
             *) die "unknown option: $arg" ;;
@@ -160,34 +183,49 @@ cmd_install() {
     [ "$apps" = 1 ] && app_packages="$XFCE_APPS"
     # What was there before stays when the desktop is removed: only the packages installed here are listed
     as_root mkdir -p "$(dirname "$CONF")"
-    local p pkg_list=""
-    for p in $packages $app_packages; do
-        dpkg-query -W -f='${Status}\n' "$p" 2>/dev/null | grep -q '^install ok installed' || pkg_list="$pkg_list$p"$'\n'
+    local p
+    missing_before=""
+    for p in $packages $app_packages firefox; do
+        pkg_installed "$p" || missing_before="$missing_before$p"$'\n'
     done
-    if [ -n "$pkg_list" ]; then
-        printf '%s' "$pkg_list" | as_root tee -a "$R/etc/cortex/desktop.packages" >/dev/null
-    fi
-    as_root sort -u -o "$R/etc/cortex/desktop.packages" "$R/etc/cortex/desktop.packages" 2>/dev/null || true
     # The links Cortex made to its Android opener step aside for the real ones (update-alternatives)
     for p in x-www-browser xdg-open; do
         [ "$(readlink "/usr/bin/$p" 2>/dev/null)" = /usr/local/bin/xdg-open ] && as_root rm -f "/usr/bin/$p"
     done
-    if [ "$apps" = 1 ]; then
-        echo "Installing the XFCE desktop, its everyday apps and Firefox. This downloads packages from Ubuntu's archive."
-    else
-        echo "Installing the XFCE desktop (minimal) and Firefox. This downloads packages from Ubuntu's archive."
-    fi
+    local what="the XFCE desktop"
+    [ "$apps" = 1 ] && what="$what, its everyday apps" || what="$what (minimal)"
+    [ "$firefox" = 1 ] && what="$what and Firefox"
+    echo "Installing $what. This downloads packages from Ubuntu's archive."
     as_root apt-get update || die "apt-get update failed"
     # shellcheck disable=SC2086
-    as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $packages ||
+    if ! as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $packages; then
+        # shellcheck disable=SC2086
+        record_installed $packages
         die "the packages could not be installed"
-    # The apps are extras: the desktop works without them, so one that fails does not stop it
+    fi
+    # shellcheck disable=SC2086
+    record_installed $packages
+    # The apps are extras: the desktop works without them. One that cannot be installed (not in the
+    # archive, a download that failed) failed them all in a single apt-get: then they are installed
+    # one by one, and the ones left out are named.
     if [ -n "$app_packages" ]; then
         # shellcheck disable=SC2086
-        as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $app_packages ||
-            echo "cortex-desktop: some of the desktop's apps were not installed (see above)." >&2
+        if ! as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $app_packages; then
+            local failed=""
+            for p in $app_packages; do
+                pkg_installed "$p" && continue
+                as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 ||
+                    failed="$failed $p"
+            done
+            [ -n "$failed" ] && echo "cortex-desktop: these apps could not be installed:$failed" >&2
+        fi
+        # shellcheck disable=SC2086
+        record_installed $app_packages
     fi
-    if [ "$firefox" = 1 ]; then install_firefox || echo "cortex-desktop: Firefox was not installed (see above)." >&2; fi
+    if [ "$firefox" = 1 ]; then
+        install_firefox || echo "cortex-desktop: Firefox was not installed (see above)." >&2
+        record_installed firefox
+    fi
     refresh_databases
     set_conf DESKTOP "$kind"
     echo "The desktop is installed. Open it from the app's menu (Desktop), or run: cortex-desktop start"
@@ -197,9 +235,6 @@ cmd_install() {
 # repository has the real program.
 install_firefox() {
     echo "Installing Firefox from Mozilla's apt repository (packages.mozilla.org)."
-    if ! dpkg-query -W -f='${Status}\n' firefox 2>/dev/null | grep -q '^install ok installed'; then
-        echo firefox | as_root tee -a "$R/etc/cortex/desktop.packages" >/dev/null
-    fi
     as_root mkdir -p /etc/apt/keyrings || return 1
     local tmpkey
     tmpkey="$(mktemp)" || return 1
@@ -245,6 +280,14 @@ install_firefox() {
         restore_mozilla_apt
         return 1
     fi
+    # The repository is taken away with the desktop only if it was added here: one the user had
+    # set up before stays (remove deleted it)
+    if [ -z "$list_bak" ]; then
+        echo "$list_file" | as_root tee -a "$R/etc/cortex/desktop.mozilla" >/dev/null
+    fi
+    if [ -z "$pin_bak" ]; then
+        echo "$pin_file" | as_root tee -a "$R/etc/cortex/desktop.mozilla" >/dev/null
+    fi
     rm -f "$list_bak" "$pin_bak"
 }
 
@@ -268,7 +311,13 @@ cmd_remove() {
             die "the packages could not be removed (see above); the desktop stays installed"
         as_root env DEBIAN_FRONTEND=noninteractive apt-get autoremove -y --no-install-recommends || true
     fi
-    as_root rm -f /etc/apt/sources.list.d/mozilla.list /etc/apt/preferences.d/mozilla "$R/etc/cortex/desktop.packages"
+    local f
+    for f in $(cat "$R/etc/cortex/desktop.mozilla" 2>/dev/null); do
+        case "$f" in
+            /etc/apt/sources.list.d/mozilla.list|/etc/apt/preferences.d/mozilla) as_root rm -f "$f" ;;
+        esac
+    done
+    as_root rm -f "$R/etc/cortex/desktop.packages" "$R/etc/cortex/desktop.mozilla"
     set_conf DESKTOP ""
     echo "The desktop was removed."
 }
@@ -297,11 +346,28 @@ stop_audio() {
     rm -f "$STATE/pulse.pid" "$STATE/pulse.server" "$STATE/pulse.sock"
 }
 
+# The sound server is shared with the terminal's programs (cortex-audio starts the same one, on the
+# same socket). One that runs is used as it is, and only one the desktop started itself is ended
+# with the desktop ($STATE/pulse.by-desktop): starting or stopping the desktop restarted it, and
+# what played in a terminal went silent.
+stop_desktop_audio() {
+    if [ -e "$STATE/pulse.by-desktop" ]; then
+        stop_audio
+        rm -f "$STATE/pulse.by-desktop"
+    fi
+}
+
 start_audio() {
     command -v pulseaudio >/dev/null 2>&1 || return 0
     local fifo="$STATE/audio.fifo" pid i
+    pid="$(cat "$STATE/pulse.pid" 2>/dev/null)"
+    if [ -S "$STATE/pulse.sock" ] && pid_is "$pid" pulseaudio; then
+        echo "unix:$STATE/pulse.sock" >"$STATE/pulse.server"
+        return 0
+    fi
     [ -p "$fifo" ] || { rm -f "$fifo"; mkfifo -m 600 "$fifo" 2>/dev/null; } || return 0
     stop_audio
+    : >"$STATE/pulse.by-desktop"
     # No shared memory between PulseAudio and its programs (they talk over the socket), no realtime
     # priority (Android does not give it), and one output: the pipe the app reads and plays. Not as
     # its own daemon and without its pid file (see stop_audio): in a session of its own, like the X server.
@@ -395,7 +461,7 @@ cmd_start() {
     start_audio
     if ! start_session "$display"; then
         stop_processes
-        stop_audio
+        stop_desktop_audio
         die "the desktop did not start (log: $LOG)"
     fi
     echo "The desktop is running: DISPLAY=:$display (programs started from the terminal open on it)."
@@ -520,7 +586,7 @@ cmd_stop() {
     take_lock
     local stopped=0
     stop_processes && stopped=1
-    stop_audio
+    stop_desktop_audio
     rm -f "$SOCKET"
     if [ "$stopped" = 1 ]; then echo "The desktop was stopped."; else echo "The desktop was not running."; fi
 }

@@ -59,6 +59,25 @@ __cortex_rc_check() {
 
 __cortex_rc_touch
 
+# Each shell's stamp stays when the shell ends (an EXIT trap of ours would take the place of the
+# user's own), so a new shell removes those of shells that are gone: they piled up in /tmp, one
+# for every terminal ever opened while the app ran. Only a stamp left behind costs a process (rm);
+# one of a shell that runs is left (a shell that finds its own gone starts a new one, see above).
+__cortex_rc_sweep() {
+    local f p
+    for f in "${TMPDIR:-/tmp}"/.cortex-rcwatch.*; do
+        [ -e "$f" ] || continue
+        p="${f##*.}"
+        case "$p" in
+            '' | *[!0-9]*) continue ;;
+        esac
+        [ "$p" = "$$" ] && continue
+        kill -0 "$p" 2>/dev/null || rm -f "$f" 2>/dev/null
+    done
+}
+__cortex_rc_sweep
+unset -f __cortex_rc_sweep
+
 # Preserves the exit status of the user's last command across our rc-watch hook so that any
 # PROMPT_COMMAND hooks that follow (starship, direnv, a custom prompt ...) still see it.
 __cortex_ec=0

@@ -150,6 +150,10 @@ static void test_symlink_containment(void) {
               "relative symlink escaping root must be rejected");
     ASSERT_EQ(is_symlink_target_safe("top_link", "../outside"), 0,
               "top-level symlink escaping root must be rejected");
+    ASSERT_EQ(is_symlink_target_safe("foo/", "../x"), 0,
+              "a link named with a slash at its end is at the top: its ../ leaves the directory");
+    ASSERT_EQ(is_symlink_target_safe("a/foo//", "../x"), 1,
+              "slashes at the end of a deeper link's name do not change its directory");
     ASSERT_EQ(is_symlink_target_safe("etc/alternatives/awk", "/etc/passwd"), 0,
               "absolute symlink target must be rejected");
 }
@@ -435,6 +439,17 @@ static void test_extract_tar_end_to_end(void) {
     close(fd);
 
     ASSERT_EQ(extract_tar_archive(tar_trunc, dest_trunc), -1, "truncated tar must return -1");
+
+    /* A whole entry, and then the stream ends without the archive's end marker: cut off */
+    fd = open(tar_trunc, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    ASSERT_TRUE(fd >= 0, "open trunc.tar again");
+    init_tar_header(blk, "whole.txt", NULL, 0644, 2, '0', NULL);
+    write(fd, blk, 512);
+    memset(blk, 0, 512);
+    memcpy(blk, "ok", 2);
+    write(fd, blk, 512);
+    close(fd);
+    ASSERT_EQ(extract_tar_archive(tar_trunc, dest_trunc), -1, "a tar without its end marker is incomplete");
 
     /* 4e. A directory entry where a symlink already is (the app links dev/shm to /tmp/shm before
      * extracting): the symlink becomes a directory, nothing is written through it, and the rest
@@ -886,6 +901,44 @@ static void test_emulated_hardlink_groups(void) {
     int dirfd = open(dir, O_RDONLY | O_DIRECTORY);
     ASSERT_TRUE(dirfd >= 0, "open dir");
     ASSERT_EQ(cortex_emulate_hardlinkat(dirfd, "b", dirfd, "c"), 0, "emulated link b -> c (relative)");
+    /* 1.30.3: a name that is there is EEXIST, also a symbolic link or a .lock file (it was removed) */
+    {
+        char lk[PATH_MAX], sl[PATH_MAX], src[PATH_MAX];
+        snprintf(src, sizeof(src), "%s/src", dir);
+        int sfd = open(src, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+        ASSERT_TRUE(sfd >= 0 && write(sfd, "data", 4) == 4, "create src");
+        close(sfd);
+        snprintf(lk, sizeof(lk), "%s/x.lock", dir);
+        int lfd = open(lk, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+        ASSERT_TRUE(lfd >= 0, "create a lock file");
+        close(lfd);
+        errno = 0;
+        ASSERT_TRUE(cortex_emulate_hardlink(src, lk) != 0 && errno == EEXIST, "a lock file that is there is not taken over");
+        snprintf(sl, sizeof(sl), "%s/dangling", dir);
+        ASSERT_EQ(symlink("/nonexistent", sl), 0, "a dangling link");
+        errno = 0;
+        ASSERT_TRUE(cortex_emulate_hardlink(src, sl) != 0 && errno == EEXIST, "a dangling link that is there is not removed");
+        /* linking a symbolic link links the link */
+        char sl2[PATH_MAX];
+        snprintf(sl2, sizeof(sl2), "%s/dangling2", dir);
+        ASSERT_EQ(cortex_emulate_hardlink(sl, sl2), 0, "a link of a dangling link");
+        char tb[64];
+        ssize_t tn = readlink(sl2, tb, sizeof(tb) - 1);
+        ASSERT_TRUE(tn == 12 && memcmp(tb, "/nonexistent", 12) == 0, "it points where the first one does");
+        unlink(lk);
+        unlink(sl);
+        unlink(sl2);
+        /* AT_EMPTY_PATH: the file of a descriptor */
+        char ep[PATH_MAX];
+        snprintf(ep, sizeof(ep), "%s/fromfd", dir);
+        int afd = open(src, O_RDONLY);
+        ASSERT_EQ(cortex_emulate_hardlinkat_flags(afd, "", AT_FDCWD, ep, AT_EMPTY_PATH), 0, "AT_EMPTY_PATH links the descriptor's file");
+        close(afd);
+        struct stat es;
+        ASSERT_TRUE(stat(ep, &es) == 0 && es.st_size == 4, "with its content");
+        ASSERT_EQ(hook_unlink(ep), 0, "unlink fromfd");
+        ASSERT_EQ(hook_unlink(src), 0, "unlink src");
+    }
 
     struct stat sa, sb, sc;
     ASSERT_EQ(hook_stat(a, &sa), 0, "stat a");
@@ -1647,7 +1700,18 @@ static int compare_rewrite(const char *root, const char *path, size_t bufsize, i
     memset(got_buf, 'G', sizeof(got_buf));
     memset(want_buf, 'W', sizeof(want_buf));
     const char *got = rewrite_path_in_root(path, got_buf, bufsize);
-    const char *want = ref_rewrite_path(root, path, want_buf, bufsize);
+    const char *want;
+    char climbed[PATH_MAX];
+    if (path && path[0] == '/' && root[0] && path_climbs_above_root(path)) {
+        /* 1.30.3: a path whose ".." go above "/" is the same path without them, and always in the
+           buffer (the copy made without them is the hook's own) */
+        snprintf(climbed, sizeof(climbed), "%s", path);
+        normalize_path(climbed);
+        want = ref_rewrite_path(root, climbed, want_buf, bufsize);
+        if (want == climbed) want = strlen(climbed) >= bufsize ? cortex_too_long_path() : climbed;
+    } else {
+        want = ref_rewrite_path(root, path, want_buf, bufsize);
+    }
     int same = (got == NULL && want == NULL) || (got && want && strcmp(got, want) == 0);
     /* the buffer must never be written past bufsize */
     if (bufsize < sizeof(got_buf) && got_buf[bufsize] != 'G') same = 0;
@@ -1744,6 +1808,13 @@ static void test_rewrite_path_matches_reference(void) {
     ASSERT_STR_EQ(rewrite_path_in_root("/etc/passwd", buf, sizeof(buf)), "/r/etc/passwd", "rootfs path");
     ASSERT_STR_EQ(rewrite_path_in_root("/proc/self/exe", buf, sizeof(buf)), "/proc/self/exe", "Android path");
     ASSERT_STR_EQ(rewrite_path_in_root("/dev/shm/sem.x", buf, sizeof(buf)), "/r/tmp/shm/sem.x", "/dev/shm");
+    /* 1.30.3: ".." never climbs above "/" into the app's own directories */
+    ASSERT_STR_EQ(rewrite_path_in_root("/..", buf, sizeof(buf)), "/r", "/.. is /");
+    ASSERT_STR_EQ(rewrite_path_in_root("/../..", buf, sizeof(buf)), "/r", "/../.. is /");
+    ASSERT_STR_EQ(rewrite_path_in_root("/usr/../../etc/passwd", buf, sizeof(buf)), "/r/etc/passwd", "/usr/../.. is /");
+    ASSERT_STR_EQ(rewrite_path_in_root("//..//proc/self/exe", buf, sizeof(buf)), "/proc/self/exe", "an Android path after climbing");
+    ASSERT_STR_EQ(rewrite_path_in_root("/usr/bin/../lib/x", buf, sizeof(buf)), "/r/usr/bin/../lib/x", "a .. that stays below / is the kernel's");
+    ASSERT_STR_EQ(rewrite_path_in_root("/a..b/..c", buf, sizeof(buf)), "/r/a..b/..c", "names with dots are names");
     {
         /* 1.29.4: a rootfs path that does not fit is refused (ENAMETOOLONG), never cut short to the
            name of another file */

@@ -150,8 +150,11 @@ sudo_direct() {
                 shift; [ "$#" -gt 0 ] && shift ;;
             --) shift; break ;;
             -*)
-                # Support bundled flags like -HE or -ni
+                # Bundled flags like -HE or -ni. One that takes a value ends the bundle: the rest of
+                # the word is its value, or else the next word (-iu postgres, -Hu user cmd: the user
+                # was taken for the command, which then ran as root)
                 local opts="${1#-}" c
+                shift
                 while [ -n "$opts" ]; do
                     c="${opts%"${opts#?}"}"
                     opts="${opts#?}"
@@ -162,9 +165,17 @@ sudo_direct() {
                         H) set_home=1 ;;
                         l) list=1 ;;
                         v) validate=1 ;;
+                        u|g|p|C|D|h|r|t|T)
+                            local value="$opts"
+                            opts=""
+                            if [ -z "$value" ]; then
+                                value="${1:-}"
+                                [ "$#" -gt 0 ] && shift
+                            fi
+                            [ "$c" = u ] && target_user="$value"
+                            ;;
                     esac
                 done
-                shift
                 ;;
             *) break ;;
         esac
@@ -191,6 +202,23 @@ sudo_direct() {
         local host
         host="$(hostname 2>/dev/null || echo localhost)"
         printf 'User %s may run the following commands on %s:\n    %s\n' "$caller_user" "$host" "$rule"
+        exit 0
+    fi
+    if [ "$list" = 1 ]; then
+        # "sudo -l COMMAND" only says whether the command may be run, and how it would be (its full
+        # path): it is not run (it was: "sudo -l rm -rf dir" removed the directory)
+        local found
+        found="$(command -v -- "$1" 2>/dev/null)" || exit 1
+        case "$found" in
+            /*) ;;
+            *) exit 1 ;; # a shell function or builtin is no command sudo can run
+        esac
+        shift
+        if [ "$#" -gt 0 ]; then
+            printf '%s %s\n' "$found" "$*"
+        else
+            printf '%s\n' "$found"
+        fi
         exit 0
     fi
 
@@ -250,7 +278,35 @@ su_direct() {
             -p|-m|--preserve-environment) preserve_env=1; shift ;;
             -g|--group|-G|--supp-group|-w|--whitelist-environment) shift; [ "$#" -gt 0 ] && shift ;;
             --) shift; break ;;
-            -*) shift ;;
+            -?*)
+                # Bundled flags (su -lc 'cmd' user): one that takes a value ends the bundle, the rest
+                # of the word or else the next word being its value. They were all dropped, and the
+                # command then ran as root in a plain shell.
+                local opts="${1#-}" c value
+                shift
+                while [ -n "$opts" ]; do
+                    c="${opts%"${opts#?}"}"
+                    opts="${opts#?}"
+                    case "$c" in
+                        l) login=1 ;;
+                        p|m) preserve_env=1 ;;
+                        f) ;;
+                        A) android_su_direct "$@"; exit $? ;;
+                        c|s|g|G|w)
+                            value="$opts"
+                            opts=""
+                            if [ -z "$value" ]; then
+                                value="${1:-}"
+                                [ "$#" -gt 0 ] && shift
+                            fi
+                            case "$c" in
+                                c) have_command=1; command="$value" ;;
+                                s) shell_path="$value" ;;
+                            esac
+                            ;;
+                    esac
+                done
+                ;;
             *)
                 if [ -z "$target_user" ]; then
                     # Allow `su -c '...' _ arg1 arg2` sh-style placeholder without treating `_` as a username.

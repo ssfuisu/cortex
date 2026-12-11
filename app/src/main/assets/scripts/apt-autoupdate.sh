@@ -13,16 +13,24 @@ case "$name" in
     *) name=apt-get ;;
 esac
 
+# The commands that read the lists: those that install, and those that ask about packages not
+# installed ("apt show", "apt policy", "apt list" said a package did not exist). "apt list
+# --installed" asks only about what is installed, which needs no lists.
 needs_lists=0
+listing=0
+only_installed=0
 for arg in "$@"; do
     case "$arg" in
         install | reinstall | upgrade | full-upgrade | dist-upgrade | build-dep | source | download | \
-            search | showsrc | satisfy | changelog)
+            search | showsrc | satisfy | changelog | show | policy | madison | depends | rdepends | showpkg)
             needs_lists=1
             break
             ;;
+        list) listing=1 ;;
+        --installed | --manual-installed) only_installed=1 ;;
     esac
 done
+[ "$listing" = 1 ] && [ "$only_installed" = 0 ] && needs_lists=1
 
 if [ "$needs_lists" = 1 ] && ! compgen -G "$lists/*_Packages*" >/dev/null; then
     echo "Cortex: the package lists are empty, running \"apt-get update\" first." >&2

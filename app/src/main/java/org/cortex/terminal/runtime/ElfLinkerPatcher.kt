@@ -399,6 +399,30 @@ object ElfLinkerPatcher {
             bytes[offset + 3] == pattern[3]
     }
 
+    // The search for the svc that belongs to a "mov <syscall number>" stops at an instruction that
+    // sets the number register again (a different syscall follows) or at a patch made already: run a
+    // second time, the patcher must not take the next syscall's svc for this one's.
+
+    /** AArch64 movz w8/x8, #imm. */
+    private fun a64SetsX8(bytes: ByteArray, offset: Int): Boolean =
+        (readU32Le(bytes, offset) and 0x7f80001fL) == 0x52800008L
+
+    /** A32 movw r7, #imm or mov r7, #imm (any condition). */
+    private fun a32SetsR7(bytes: ByteArray, offset: Int): Boolean {
+        val w = readU32Le(bytes, offset)
+        return (w and 0x0ff0f000L) == 0x03007000L || (w and 0x0feff000L) == 0x03a07000L
+    }
+
+    /** Thumb-2 movw or mov.w (immediate) to register [reg]. */
+    private fun thumbSetsReg(bytes: ByteArray, offset: Int, reg: Int): Boolean {
+        if (offset + 4 > bytes.size) return false
+        val hw1 = readU16Le(bytes, offset)
+        val hw2 = readU16Le(bytes, offset + 2)
+        val movw = (hw1 and 0xfbf0) == 0xf240
+        val movImm = (hw1 and 0xfbef) == 0xf04f
+        return (movw || movImm) && (hw2 and 0x8000) == 0 && ((hw2 shr 8) and 0xf) == reg
+    }
+
     private fun matchesHalfword(bytes: ByteArray, offset: Int, pattern: ByteArray): Boolean {
         return bytes[offset] == pattern[0] &&
             bytes[offset + 1] == pattern[1]
@@ -554,6 +578,7 @@ object ElfLinkerPatcher {
                             }
                             val searchEnd = minOf(endAligned - 4, pos + 64)
                             for (i in (pos + 4)..searchEnd step 4) {
+                                if (matchesWord(bytes, i, replacement) || a64SetsX8(bytes, i)) break
                                 if (matchesWord(bytes, i, svcAarch64)) {
                                     replacement.copyInto(bytes, destinationOffset = i)
                                     modified = true
@@ -616,6 +641,7 @@ object ElfLinkerPatcher {
                             }
                             val searchEnd = minOf(endAligned4 - 4, pos + 64)
                             for (i in (pos + 4)..searchEnd step 4) {
+                                if (matchesWord(bytes, i, replacement) || a32SetsR7(bytes, i)) break
                                 if (matchesWord(bytes, i, svcArm)) {
                                     replacement.copyInto(bytes, destinationOffset = i)
                                     modified = true
@@ -644,6 +670,7 @@ object ElfLinkerPatcher {
                             }
                             val searchEnd = minOf(endAligned2 - 2, tPos + 64)
                             for (i in (tPos + 4)..searchEnd step 2) {
+                                if (matchesHalfword(bytes, i, nopThumb16) || thumbSetsReg(bytes, i, 7)) break
                                 if (matchesHalfword(bytes, i, svcThumb)) {
                                     if (isThumbR7_338) {
                                         nopThumb16.copyInto(bytes, destinationOffset = i)
@@ -671,6 +698,7 @@ object ElfLinkerPatcher {
                                 }
                                 val searchEnd = minOf(endAligned2 - 4, tPos + 48)
                                 for (i in (tPos + 4)..searchEnd step 2) {
+                                    if (matchesWord(bytes, i, replacement) || thumbSetsReg(bytes, i, 12)) break
                                     val blTarget = decodeThumbBlTarget(bytes, i)
                                     if (blTarget != null && isThumbLibcDoSyscallStub(bytes, blTarget, segStart, segEnd)) {
                                         replacement.copyInto(bytes, destinationOffset = i)

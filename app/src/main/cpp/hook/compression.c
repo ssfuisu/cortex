@@ -97,18 +97,35 @@ uint32_t lzma_cputhreads(void) {
     return 1;
 }
 
-int ZSTD_CCtx_setParameter(void *cctx, int param, int value) {
-    static int (*orig_param)(void *, int, int) = NULL;
-    if (!orig_param) {
-        orig_param = (int (*)(void *, int, int))dlsym(RTLD_DEFAULT, "ZSTD_CCtx_setParameter");
-        if (!orig_param) {
-            orig_param = (int (*)(void *, int, int))dlsym(RTLD_NEXT, "ZSTD_CCtx_setParameter");
+// The real ZSTD_CCtx_setParameter: the next definition after the hook's own, or libzstd's when the
+// library was loaded on its own (RTLD_LOCAL, as Python's modules are). Never this one: looked up with
+// RTLD_DEFAULT the name is the hook's (the preload comes first), and the function called itself until
+// the stack ran out (dpkg-deb -b, rsync --compress-choice=zstd, Python's zstandard).
+static void *cortex_real_zstd_symbol(const char *name, void *self) {
+    void *p = dlsym(RTLD_NEXT, name);
+    if (p == self) p = NULL;
+    if (!p) {
+        void *h = dlopen("libzstd.so.1", RTLD_NOLOAD | RTLD_LAZY);
+        if (h) {
+            p = dlsym(h, name);
+            if (p == self) p = NULL;
+            dlclose(h);
         }
+    }
+    return p;
+}
+
+// zstd returns size_t: an error is a value near SIZE_MAX, which an int would have cut to a number the
+// caller took for success.
+size_t ZSTD_CCtx_setParameter(void *cctx, int param, int value) {
+    static size_t (*orig_param)(void *, int, int) = NULL;
+    if (!orig_param) {
+        orig_param = (size_t (*)(void *, int, int))cortex_real_zstd_symbol("ZSTD_CCtx_setParameter", (void *)ZSTD_CCtx_setParameter);
     }
     if (param == 400 /* ZSTD_c_nbWorkers */ && value > 1) {
         value = 1;
     }
-    return orig_param ? orig_param(cctx, param, value) : -1;
+    return orig_param ? orig_param(cctx, param, value) : (size_t)-1 /* ZSTD_error_GENERIC */;
 }
 
 #endif /* !CORTEX_HOST_TEST */

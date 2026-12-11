@@ -25,6 +25,10 @@ class CortexService : Service() {
         const val ACTION_STOP = "org.cortex.terminal.action.STOP"
         const val ACTION_EXIT = "org.cortex.terminal.action.EXIT"
         const val ACTION_TOGGLE_WAKELOCK = "org.cortex.terminal.action.TOGGLE_WAKELOCK"
+        // cortex-api wakelock on|off: sets the lock to EXTRA_ON instead of flipping it, so two
+        // requests at once both end with what they asked for
+        const val ACTION_SET_WAKELOCK = "org.cortex.terminal.action.SET_WAKELOCK"
+        const val EXTRA_ON = "org.cortex.terminal.extra.ON"
         const val ACTION_UPDATE_NOTIFICATION = "org.cortex.terminal.action.UPDATE_NOTIFICATION"
         // "Copy link" of a local server's notification (LocalServers)
         const val ACTION_COPY_LINK = "org.cortex.terminal.action.COPY_LINK"
@@ -61,9 +65,15 @@ class CortexService : Service() {
             return _sessionManager!!
         }
 
-        @Volatile // also read by cortex-api's worker threads
-        var isWakeLockHeld: Boolean = false
-            private set
+        /**
+         * Whether the wake lock is held, asked of the lock itself: it lets go on its own after its
+         * timeout. Also read by cortex-api's worker threads.
+         */
+        val isWakeLockHeld: Boolean
+            get() = try { instance?.wakeLock?.isHeld == true } catch (_: Exception) { false }
+
+        /** The longest the lock is held without being asked again, against an app left running. */
+        private const val WAKELOCK_TIMEOUT_MS = 4 * 60 * 60 * 1000L
 
         fun start(context: Context) {
             try {
@@ -121,7 +131,11 @@ class CortexService : Service() {
         }
     }
 
+    @Volatile
     private var wakeLock: PowerManager.WakeLock? = null
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    // When the lock times out by itself, the notification must stop saying it is held.
+    private val wakeLockExpired = Runnable { updateNotificationDisplay() }
     private var localServers: LocalServers? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -206,6 +220,10 @@ class CortexService : Service() {
                 toggleWakeLock()
                 updateNotificationDisplay()
             }
+            ACTION_SET_WAKELOCK -> {
+                if (intent.getBooleanExtra(EXTRA_ON, false)) acquireWakeLock() else releaseWakeLock()
+                updateNotificationDisplay()
+            }
             ACTION_UPDATE_NOTIFICATION -> {
                 updateNotificationDisplay()
             }
@@ -249,8 +267,9 @@ class CortexService : Service() {
             wakeLock?.let {
                 if (!it.isHeld) {
                     // Defensive 4-hour max timeout to prevent battery drain if app is orphaned
-                    it.acquire(4 * 60 * 60 * 1000L)
-                    isWakeLockHeld = true
+                    it.acquire(WAKELOCK_TIMEOUT_MS)
+                    mainHandler.removeCallbacks(wakeLockExpired)
+                    mainHandler.postDelayed(wakeLockExpired, WAKELOCK_TIMEOUT_MS + 1000L)
                 }
             }
         } catch (e: Exception) {
@@ -265,7 +284,7 @@ class CortexService : Service() {
                     it.release()
                 }
             }
-            isWakeLockHeld = false
+            mainHandler.removeCallbacks(wakeLockExpired)
         } catch (e: Exception) {
             android.util.Log.e("CortexService", "Failed to release wakelock", e)
         }

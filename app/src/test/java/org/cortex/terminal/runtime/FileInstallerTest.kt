@@ -110,4 +110,29 @@ class FileInstallerTest {
         assertNotNull("released locks can be taken again, missing files are created", again)
         again!!.close()
     }
+
+    @Test
+    fun fileLocks_aSecondThreadsFailedAttemptKeepsTheFirstOnesLock() {
+        val dir = tempFolder.newFolder("dpkg2")
+        val lock = File(dir, "lock")
+        val first = FileLocks.tryLock(listOf(lock))
+        assertNotNull(first)
+        var second: FileLocks? = null
+        val t = Thread { second = FileLocks.tryLock(listOf(File(dir, "other"), lock)) }
+        t.start()
+        t.join()
+        assertNull("the other thread is told busy", second)
+        // The lock must still be held for other processes (fcntl, as dpkg checks it)
+        val python = listOf("/usr/bin/python3", "/usr/local/bin/python3").firstOrNull { File(it).canExecute() }
+        if (python != null) {
+            val probe = ProcessBuilder(
+                python, "-c",
+                "import fcntl,sys\nf=open(sys.argv[1],'r+')\ntry:\n fcntl.lockf(f,fcntl.LOCK_EX|fcntl.LOCK_NB)\nexcept OSError:\n sys.exit(3)\n",
+                lock.path
+            ).start()
+            assertEquals("another process must still find the file locked", 3, probe.waitFor())
+        }
+        first!!.close()
+        assertNotNull("free again", FileLocks.tryLock(listOf(lock))?.also { it.close() })
+    }
 }

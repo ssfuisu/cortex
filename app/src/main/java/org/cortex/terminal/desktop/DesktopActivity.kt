@@ -59,6 +59,12 @@ class DesktopActivity : AppCompatActivity() {
     private var keyboardHeight = 0
     @Volatile
     private var generation = 0
+    // Taken to publish a new connection and to end it, so that leaving the screen while a connection
+    // is made never leaves that one open
+    private val connectionLock = Any()
+    // The size last asked of the X server, or null before any request on this connection
+    @Volatile
+    private var requestedSize: Pair<Int, Int>? = null
 
     private val clipboard by lazy { getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager }
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { sendClipboard() }
@@ -295,18 +301,21 @@ class DesktopActivity : AppCompatActivity() {
                 val c = RfbClient(s.inputStream, s.outputStream, listener(gen))
                 c.handshake()
                 s.soTimeout = 0
-                connecting = null
-                if (gen != generation) {
-                    // the screen was left while it connected
-                    try { s.close() } catch (e: Exception) { }
-                    return "stopped"
+                synchronized(connectionLock) {
+                    connecting = null
+                    if (gen != generation) {
+                        // the screen was left while it connected
+                        try { s.close() } catch (e: Exception) { }
+                        return "stopped"
+                    }
+                    // only now the view gets this client (an older attempt never replaces a newer one),
+                    // with the whole screen drawn from it
+                    requestedSize = null
+                    desktop.client = c
+                    socket = s
+                    client = c
                 }
-                // only now the view gets this client (an older attempt never replaces a newer one),
-                // with the whole screen drawn from it
-                desktop.client = c
                 desktop.onResize(c.width, c.height)
-                socket = s
-                client = c
                 thread(name = "Cortex-DesktopReader") {
                     try {
                         c.run()
@@ -317,7 +326,10 @@ class DesktopActivity : AppCompatActivity() {
                 }
                 // the size of this screen, if the server came up with another one
                 val (w, h) = viewDesktopSize()
-                if (c.width != w || c.height != h) c.requestSize(w, h)
+                if (c.width != w || c.height != h) {
+                    requestedSize = Pair(w, h)
+                    DesktopView.afterSends { c.requestSize(w, h) }
+                }
                 return null
             } catch (e: Exception) {
                 lastError = e
@@ -356,19 +368,25 @@ class DesktopActivity : AppCompatActivity() {
     }
 
     private fun disconnect() {
-        generation++
-        connecting?.let { try { it.close() } catch (e: Exception) { } }
-        connecting = null
-        val s = socket
-        socket = null
-        client = null
-        desktop.client = null
+        val s: LocalSocket?
+        synchronized(connectionLock) {
+            generation++
+            connecting?.let { try { it.close() } catch (e: Exception) { } }
+            connecting = null
+            s = socket
+            socket = null
+            client = null
+            desktop.client = null
+        }
+        if (s == null) return
+        // The reader ends now; the socket is closed once what was queued for the X server is sent (the
+        // releases of the keys and buttons still down), or after a second if that does not get through
         try {
-            s?.shutdownInput()
+            s.shutdownInput()
         } catch (e: Exception) { }
-        try {
-            s?.close()
-        } catch (e: Exception) { }
+        val close = Runnable { try { s.close() } catch (e: Exception) { } }
+        DesktopView.afterSends { close.run() }
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(close, 1000)
     }
 
     /** Android's clipboard to the desktop (unless it came from there). */
@@ -405,12 +423,12 @@ class DesktopActivity : AppCompatActivity() {
         val c = client ?: return
         if (w <= 0 || h <= 0) return
         val (dw, dh) = viewDesktopSize()
-        if (dw == c.width && dh == c.height) return
-        thread(name = "Cortex-DesktopResize") {
-            try {
-                c.requestSize(dw, dh)
-            } catch (e: Exception) { }
-        }
+        // Compared with the size asked last (the server may not have made it yet: turning the phone
+        // back before it did must still ask for the first size again), and sent in order
+        val last = requestedSize ?: Pair(c.width, c.height)
+        if (dw == last.first && dh == last.second) return
+        requestedSize = Pair(dw, dh)
+        DesktopView.afterSends { c.requestSize(dw, dh) }
     }
 
     private fun stopDesktop() {

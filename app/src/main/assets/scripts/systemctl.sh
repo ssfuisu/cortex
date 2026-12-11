@@ -1,18 +1,28 @@
 #!/bin/bash
 # Cortex systemctl compatibility shim
+#
+# Options are taken wherever they are, as systemctl takes them ("systemctl enable --now nginx",
+# "systemctl is-active --quiet ssh"): they were taken only before the command, and a later one
+# became the service's name ("--now" was enabled instead of nginx). The command is the first word
+# that is not an option, the units are the others; most commands take several.
 USER_MODE=0
+QUIET=0
+NOW=0
+WORDS=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --user) USER_MODE=1; shift ;;
-        --system|--quiet|-q|--no-reload|--no-block|--now|--global|--runtime|--no-pager|--no-ask-password|--full|-l)
+        --quiet|-q) QUIET=1; shift ;;
+        --now) NOW=1; shift ;;
+        --system|--no-reload|--no-block|--global|--runtime|--no-pager|--no-ask-password|--full|-l|--force|-f|--no-legend|--plain|--all|-a)
             shift ;;
-        --root=*|--preset-mode=*|--kill-who=*|--signal=*|-s=*)
+        --root=*|--preset-mode=*|--kill-who=*|--signal=*|-s=*|--type=*|-t=*|--state=*|--output=*|-o=*|--property=*|-p=*|--lines=*|-n=*)
             shift ;;
-        --root|--preset-mode|--kill-who|--signal|-s)
+        --root|--preset-mode|--kill-who|--signal|-s|--type|-t|--state|--output|-o|--property|-p|--lines|-n|-H|--host|-M|--machine)
             shift; [ $# -gt 0 ] && shift ;;
-        --) shift; break ;;
+        --) shift; WORDS+=("$@"); break ;;
         -*) shift ;;
-        *) break ;;
+        *) WORDS+=("$1"); shift ;;
     esac
 done
 
@@ -22,18 +32,43 @@ if [ "$USER_MODE" = 1 ]; then
     exit 1
 fi
 
-ACTION="${1:-}"
-SERVICE="${2:-}"
-SERVICE="${SERVICE%.service}"
-shift 2 2>/dev/null || shift $# 2>/dev/null
+ACTION="${WORDS[0]:-}"
+UNITS=()
+for u in "${WORDS[@]:1}"; do
+    UNITS+=("${u%.service}")
+done
+SERVICE="${UNITS[0]:-}"
 
 AUTOSTART_DIR="${CORTEX_AUTOSTART_DIR:-/etc/cortex/autostart}"
 
 validate_service_name() {
-    if [ -z "$SERVICE" ] || [[ ! "$SERVICE" =~ ^[a-zA-Z0-9._-]+$ ]] || [ "$SERVICE" = "." ] || [ "$SERVICE" = ".." ]; then
-        echo "systemctl: invalid service name '$SERVICE'" >&2
+    local name="$1"
+    if [ -z "$name" ] || [[ ! "$name" =~ ^[a-zA-Z0-9._@-]+$ ]] || [ "$name" = "." ] || [ "$name" = ".." ]; then
+        echo "systemctl: invalid service name '$name'" >&2
         exit 1
     fi
+}
+
+say() {
+    [ "$QUIET" = 1 ] || echo "$@"
+}
+
+need_units() {
+    if [ "${#UNITS[@]}" -eq 0 ]; then
+        echo "Usage: systemctl $ACTION <service>..." >&2
+        exit 1
+    fi
+    local u
+    for u in "${UNITS[@]}"; do validate_service_name "$u"; done
+}
+
+# Runs `service UNIT ACTION` for each unit; the status is the last failing one's
+for_each_unit() {
+    local action="$1" u rc=0
+    for u in "${UNITS[@]}"; do
+        service "$u" "$action" || rc=$?
+    done
+    return "$rc"
 }
 
 case "$ACTION" in
@@ -41,77 +76,118 @@ case "$ACTION" in
         exit 0
         ;;
     is-system-running)
-        echo "running"
+        say "running"
         exit 0
         ;;
     is-active)
-        validate_service_name
-        if service "$SERVICE" status >/dev/null 2>&1; then
-            echo "active"
-            exit 0
-        else
-            echo "inactive"
-            exit 3
-        fi
+        need_units
+        rc=0
+        for u in "${UNITS[@]}"; do
+            if service "$u" status >/dev/null 2>&1; then
+                say "active"
+            else
+                say "inactive"
+                rc=3
+            fi
+        done
+        exit "$rc"
+        ;;
+    is-failed)
+        need_units
+        for u in "${UNITS[@]}"; do say "inactive"; done
+        exit 1
         ;;
     is-enabled)
-        validate_service_name
-        if [ -f "$AUTOSTART_DIR/$SERVICE" ]; then
-            echo "enabled"
-            exit 0
-        else
-            echo "disabled"
-            exit 1
-        fi
+        need_units
+        rc=0
+        for u in "${UNITS[@]}"; do
+            if [ -f "$AUTOSTART_DIR/$u" ]; then
+                say "enabled"
+            else
+                say "disabled"
+                rc=1
+            fi
+        done
+        exit "$rc"
         ;;
     enable)
-        validate_service_name
+        need_units
         mkdir -p "$AUTOSTART_DIR"
-        touch "$AUTOSTART_DIR/$SERVICE"
-        echo "Enabled $SERVICE for automatic startup."
-        exit 0
+        rc=0
+        for u in "${UNITS[@]}"; do
+            touch "$AUTOSTART_DIR/$u"
+            say "Enabled $u for automatic startup."
+        done
+        if [ "$NOW" = 1 ]; then
+            for u in "${UNITS[@]}"; do
+                service "$u" status >/dev/null 2>&1 || service "$u" start || rc=$?
+            done
+        fi
+        exit "$rc"
         ;;
     disable)
-        validate_service_name
-        rm -f "$AUTOSTART_DIR/$SERVICE"
-        echo "Disabled $SERVICE from automatic startup."
+        need_units
+        rc=0
+        for u in "${UNITS[@]}"; do
+            rm -f "$AUTOSTART_DIR/$u"
+            say "Disabled $u from automatic startup."
+        done
+        [ "$NOW" = 1 ] && { for_each_unit stop || rc=$?; }
+        exit "$rc"
+        ;;
+    mask|unmask|preset|revert|link|reenable)
+        need_units
+        if [ "$ACTION" = reenable ]; then
+            mkdir -p "$AUTOSTART_DIR"
+            for u in "${UNITS[@]}"; do touch "$AUTOSTART_DIR/$u"; done
+        fi
         exit 0
         ;;
     try-restart|condrestart|try-reload-or-restart)
-        [ -z "$SERVICE" ] && exit 0
-        validate_service_name
-        if service "$SERVICE" status >/dev/null 2>&1; then
-            exec service "$SERVICE" restart "$@"
-        fi
-        exit 0
+        [ "${#UNITS[@]}" -eq 0 ] && exit 0
+        need_units
+        rc=0
+        for u in "${UNITS[@]}"; do
+            if service "$u" status >/dev/null 2>&1; then
+                service "$u" restart || rc=$?
+            fi
+        done
+        exit "$rc"
         ;;
     reload-or-restart)
-        if [ -z "$SERVICE" ]; then
-            echo "Usage: systemctl $ACTION <service>"
-            exit 1
-        fi
-        validate_service_name
-        if service "$SERVICE" status >/dev/null 2>&1; then
-            exec service "$SERVICE" restart "$@"
-        else
-            exec service "$SERVICE" start "$@"
-        fi
+        need_units
+        rc=0
+        for u in "${UNITS[@]}"; do
+            if service "$u" status >/dev/null 2>&1; then
+                service "$u" restart || rc=$?
+            else
+                service "$u" start || rc=$?
+            fi
+        done
+        exit "$rc"
         ;;
-    start|stop|restart|status|reload|force-reload)
-        if [ -z "$SERVICE" ]; then
-            echo "Usage: systemctl $ACTION <service>"
-            exit 1
+    start|stop|restart|reload|force-reload)
+        need_units
+        for_each_unit "$ACTION"
+        exit $?
+        ;;
+    status)
+        need_units
+        if [ "$QUIET" = 1 ]; then
+            for_each_unit status >/dev/null 2>&1
+        else
+            for_each_unit status
         fi
-        validate_service_name
-        exec service "$SERVICE" "$ACTION" "$@"
+        exit $?
         ;;
     list-units|list-unit-files)
         exec service --status-all
         ;;
     *)
         if [ -n "$SERVICE" ]; then
-            validate_service_name
-            exec service "$SERVICE" "$ACTION" "$@"
+            need_units
+            for_each_unit "$ACTION"
+            exit $?
         fi
         exit 0
         ;;

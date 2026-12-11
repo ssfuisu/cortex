@@ -30,25 +30,48 @@ object CortexAudio {
     private const val FRAME_BYTES = 4
     private const val IDLE_TRACK_RELEASE_MS = 3000
 
+    // How long a wait for the pipe lasts before it is checked again, in case the watched
+    // directory went away under the observer. Not a few seconds: that would wake the phone for
+    // nothing all day when the desktop is never used.
+    private const val PIPE_RECHECK_MS = 10 * 60 * 1000L
+
     private val lock = Any()
-    @Volatile private var running = false
-    private var currentPipe: File? = null
-    private var worker: Thread? = null
-    private val wakeWriteFd = AtomicReference<FileDescriptor?>(null)
-    private var fifoWaitLatch: CountDownLatch? = null
+    private var current: Worker? = null
+
+    /**
+     * One reader of the pipe. Each has its own "active" flag and wake-up pipe: one that is being
+     * stopped while the next starts must not see the new one's state and keep reading too.
+     */
+    private class Worker(val pipe: File) {
+        @Volatile var active = true
+        val wakeWriteFd = AtomicReference<FileDescriptor?>(null)
+        @Volatile var fifoWaitLatch: CountDownLatch? = null
+        lateinit var thread: Thread
+
+        fun stop() {
+            active = false
+            fifoWaitLatch?.countDown()
+            wakeWriteFd.get()?.let { fd ->
+                try { Os.write(fd, byteArrayOf(1), 0, 1) } catch (_: Exception) {}
+            }
+            thread.interrupt()
+        }
+    }
+
+    /** AudioTrack.write failed: the track is gone (audioserver restarted) or unusable. */
+    internal class TrackFailed(val code: Int) : Exception("AudioTrack.write returned $code")
 
     fun start(pipe: File) {
         synchronized(lock) {
-            if (running && currentPipe?.absolutePath == pipe.absolutePath && worker?.isAlive == true) {
+            val running = current
+            if (running != null && running.pipe.absolutePath == pipe.absolutePath && running.thread.isAlive) {
                 return
             }
             stopLocked()
-            currentPipe = pipe
-            running = true
-            worker = Thread({ loop(pipe) }, "Cortex-Audio").apply {
-                isDaemon = true
-                start()
-            }
+            val w = Worker(pipe)
+            w.thread = Thread({ loop(w) }, "Cortex-Audio").apply { isDaemon = true }
+            current = w
+            w.thread.start()
         }
     }
 
@@ -59,24 +82,12 @@ object CortexAudio {
     }
 
     private fun stopLocked() {
-        running = false
-        fifoWaitLatch?.countDown()
-        fifoWaitLatch = null
-        signalWake()
-        val t = worker
-        worker = null
-        t?.interrupt()
+        current?.stop()
+        current = null
     }
 
-    private fun signalWake() {
-        val fd = wakeWriteFd.get() ?: return
-        try {
-            Os.write(fd, byteArrayOf(1), 0, 1)
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun loop(pipe: File) {
+    private fun loop(w: Worker) {
+        val pipe = w.pipe
         var track: AudioTrack? = null
         val buffer = ByteArray(4096)
         val carry = ByteArray(FRAME_BYTES)
@@ -85,19 +96,19 @@ object CortexAudio {
         var wakeFds: Array<FileDescriptor>? = null
         try {
             wakeFds = Os.pipe()
-            wakeWriteFd.set(wakeFds[1])
+            w.wakeWriteFd.set(wakeFds[1])
         } catch (e: Exception) {
             Log.w(TAG, "pipe() unavailable: ${e.message}")
         }
 
         try {
-            while (running) {
+            while (w.active) {
                 var fd: FileDescriptor? = null
                 try {
                     if (!pipe.exists()) {
                         track = releaseTrack(track)
                         carryLen = 0
-                        waitForPipe(pipe)
+                        waitForPipe(w)
                         continue
                     }
 
@@ -114,13 +125,13 @@ object CortexAudio {
                     }
                     val pollFds = if (wakePoll != null) arrayOf(fifoPoll, wakePoll) else arrayOf(fifoPoll)
 
-                    while (running) {
+                    while (w.active) {
                         val timeoutMs = if (track != null) IDLE_TRACK_RELEASE_MS else -1
                         val ready = Os.poll(pollFds, timeoutMs)
-                        if (!running) break
+                        if (!w.active) break
                         if (wakePoll != null && (wakePoll.revents.toInt() and OsConstants.POLLIN) != 0) {
                             drainWake(wakePoll.fd)
-                            if (!running) break
+                            if (!w.active) break
                         }
                         if (ready == 0) {
                             // Silence timeout: release AudioTrack so AudioFlinger resources are freed.
@@ -147,7 +158,15 @@ object CortexAudio {
                         }
 
                         val t = track ?: newTrack().also { track = it }
-                        carryLen = writeAlignedPcm(t, buffer, n, carry, carryLen)
+                        carryLen = try {
+                            writeAlignedPcm(t, buffer, n, carry, carryLen)
+                        } catch (e: TrackFailed) {
+                            // A dead track (ERROR_DEAD_OBJECT after an audioserver restart) plays
+                            // nothing ever again: the next data gets a new one.
+                            Log.w(TAG, "sound: ${e.message}, opening a new AudioTrack")
+                            track = releaseTrack(track)
+                            0
+                        }
                     }
                 } catch (_: InterruptedException) {
                     break
@@ -166,7 +185,7 @@ object CortexAudio {
             }
         } finally {
             releaseTrack(track)
-            wakeWriteFd.set(null)
+            w.wakeWriteFd.set(null)
             wakeFds?.forEach { f -> try { Os.close(f) } catch (_: Exception) {} }
         }
     }
@@ -187,14 +206,14 @@ object CortexAudio {
                 return cLen + len
             }
             System.arraycopy(data, 0, carry, cLen, need)
-            track.write(carry, 0, FRAME_BYTES)
+            writeFully(track, carry, 0, FRAME_BYTES)
             offset = need
             cLen = 0
         }
         val remaining = len - offset
         val aligned = remaining - (remaining % FRAME_BYTES)
         if (aligned > 0) {
-            track.write(data, offset, aligned)
+            writeFully(track, data, offset, aligned)
         }
         val leftover = remaining - aligned
         if (leftover > 0) {
@@ -203,18 +222,32 @@ object CortexAudio {
         return leftover
     }
 
+    /** Writes all of [len] bytes; a negative result (the track failed) is thrown as [TrackFailed]. */
+    private fun writeFully(track: AudioTrack, data: ByteArray, offset: Int, len: Int) {
+        var done = 0
+        var stalls = 0
+        while (done < len) {
+            val n = track.write(data, offset + done, len - done)
+            if (n < 0) throw TrackFailed(n)
+            if (n == 0 && ++stalls > 100) throw TrackFailed(0)
+            done += n
+        }
+    }
+
     @Suppress("DEPRECATION")
-    private fun waitForPipe(pipe: File) {
+    private fun waitForPipe(w: Worker) {
+        val pipe = w.pipe
         val stateDir = pipe.parentFile ?: return
         val tmpDir = stateDir.parentFile
         val latch = CountDownLatch(1)
-        fifoWaitLatch = latch
+        w.fifoWaitLatch = latch
+        if (!w.active) return
 
         val watchTarget = if (stateDir.isDirectory) stateDir else if (tmpDir?.isDirectory == true) tmpDir else null
         val observer = watchTarget?.let { dir ->
             object : FileObserver(dir.path, CREATE or MOVED_TO or CLOSE_WRITE) {
                 override fun onEvent(event: Int, path: String?) {
-                    if (!running || pipe.exists() || path == pipe.name || path == stateDir.name) {
+                    if (!w.active || pipe.exists() || path == pipe.name || path == stateDir.name) {
                         latch.countDown()
                     }
                 }
@@ -228,16 +261,17 @@ object CortexAudio {
         }
 
         try {
-            if (pipe.exists() || !running) return
+            if (pipe.exists() || !w.active) return
             if (observer != null) {
-                // Periodically recheck directory creation if watching parent /tmp
-                val waitMs = if (watchTarget == stateDir) 30_000L else 5_000L
-                latch.await(waitMs, TimeUnit.MILLISECONDS)
+                // The observer wakes this when the pipe (or, watching the parent, its directory)
+                // appears; the long timeout only covers the watched directory being replaced.
+                latch.await(PIPE_RECHECK_MS, TimeUnit.MILLISECONDS)
             } else {
-                Thread.sleep(1000)
+                // Not even the parent directory exists yet (no root file system)
+                Thread.sleep(30_000L)
             }
         } finally {
-            fifoWaitLatch = null
+            w.fifoWaitLatch = null
             try { observer?.stopWatching() } catch (_: Exception) {}
         }
     }

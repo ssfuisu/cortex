@@ -48,9 +48,16 @@ class LocalServers(private val context: Context, private val root: File) {
     // not new, null before the first look
     private var known: Set<Int>? = null
 
+    // Set by stop(): a look still under way then shows nothing more and clears up after itself.
+    // The tables above belong to the watch's thread; stop() only touches them once it has ended.
+    @Volatile
+    private var stopped = false
+    private val clearLock = Any()
+
     @Synchronized
     fun start() {
         if (executor != null) return
+        stopped = false
         executor = Executors.newSingleThreadScheduledExecutor { r ->
             Thread(r, "Cortex-LocalServers").apply { isDaemon = true }
         }
@@ -68,7 +75,7 @@ class LocalServers(private val context: Context, private val root: File) {
             nextLook?.cancel(false)
             nextLook = running.schedule({
                 safely { poll() }
-                scheduleNext(nextDelaySeconds())
+                if (stopped) clearAll() else scheduleNext(nextDelaySeconds())
             }, delaySeconds, TimeUnit.SECONDS)
         } catch (_: java.util.concurrent.RejectedExecutionException) {
         }
@@ -83,22 +90,31 @@ class LocalServers(private val context: Context, private val root: File) {
 
     @Synchronized
     fun stop() {
+        stopped = true
         observer?.stopWatching()
         observer = null
         val running = executor
         executor = null
         running?.shutdownNow()
-        // A look that is under way ends within its timeouts
-        try {
-            running?.awaitTermination(1, TimeUnit.SECONDS)
+        // A look that is under way ends within its timeouts; if it is still going, it clears up
+        // when it ends (its notifications included), so the tables are never used by two threads
+        val ended = try {
+            running?.awaitTermination(1, TimeUnit.SECONDS) ?: true
         } catch (_: InterruptedException) {
+            false
         }
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        for (port in shown.keys) nm.cancel(TAG, port)
-        shown.clear()
-        pending.clear()
-        ignored.clear()
-        known = null
+        if (ended) clearAll()
+    }
+
+    private fun clearAll() {
+        synchronized(clearLock) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            for (port in shown.keys.toList()) nm.cancel(TAG, port)
+            shown.clear()
+            pending.clear()
+            ignored.clear()
+            known = null
+        }
     }
 
     private fun safely(block: () -> Unit) {
@@ -120,7 +136,10 @@ class LocalServers(private val context: Context, private val root: File) {
             override fun onEvent(event: Int, path: String?) {
                 val port = path?.toIntOrNull() ?: return
                 try {
-                    executor?.execute { safely { reported(port) } }
+                    executor?.execute {
+                        safely { reported(port) }
+                        if (stopped) clearAll()
+                    }
                 } catch (_: java.util.concurrent.RejectedExecutionException) {
                 }
             }
@@ -129,6 +148,7 @@ class LocalServers(private val context: Context, private val root: File) {
 
     // A new listen(): also a new server on a port that was left alone
     private fun reported(port: Int) {
+        if (stopped) return
         if (port in shown || port == ApiServer.port || !ServerPorts.mayServeWebPages(port, ephemeralLow)) return
         ignored.remove(port)
         val program = readReport(File(dir, port.toString()))?.second
@@ -279,6 +299,7 @@ class LocalServers(private val context: Context, private val root: File) {
     }
 
     private fun show(port: Int, program: String?) {
+        if (stopped) return
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val lc = LocaleHelper.wrap(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

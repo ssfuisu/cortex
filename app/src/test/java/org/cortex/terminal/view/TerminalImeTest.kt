@@ -119,15 +119,63 @@ class TerminalImeTest {
     }
 
     @Test
-    fun aHeldBackspaceFindsSpacesForLongAndEnterGivesThemBack() {
+    fun aHeldBackspaceNeverRunsOutOfSpacesAndEnterGivesThemBack() {
         val attrs = EditorInfo()
         val ic = view.onCreateInputConnection(attrs)
         val start = cursorOf(ic)
-        repeat(200) { ic.deleteSurroundingText(1, 0) }
-        assertEquals(start - 200, cursorOf(ic))
-        assertTrue(ic.getTextBeforeCursor(1, 0)!!.isNotEmpty())
+        sent.reset()
+        // Far more than the line has: the keyboard must always see something to delete (#32)
+        repeat(1000) {
+            assertTrue(ic.getTextBeforeCursor(1, 0)!!.isNotEmpty())
+            ic.deleteSurroundingText(1, 0)
+        }
+        assertEquals(1000, sent.size())
+        assertTrue(cursorOf(ic) > 0)
         ic.commitText("\n", 1)
-        assertEquals(start, cursorOf(ic))
+        assertTrue(cursorOf(ic) in start / 2..start * 4)
+    }
+
+    @Test
+    fun aWordDeletedWithAGestureDeletesOnlyWhatTheKeyboardTyped() {
+        val ic = view.onCreateInputConnection(EditorInfo())
+        sent.reset()
+        // Nothing typed on this line: the keyboard sees only spaces, and a "word" of them is one Backspace
+        ic.deleteSurroundingText(IME_SPACES, 0)
+        assertEquals(listOf(0x7f), sent.toByteArray().map { it.toInt() and 0xff })
+        // What it typed itself it may delete at once
+        ic.commitText("abc", 1)
+        sent.reset()
+        ic.deleteSurroundingText(3, 0)
+        assertEquals(listOf(0x7f, 0x7f, 0x7f), sent.toByteArray().map { it.toInt() and 0xff })
+    }
+
+    @Test
+    fun keysThatTypeMoveTheKeyboardsCursorAndEnterAsAKeyStartsALine() {
+        val attrs = EditorInfo()
+        val ic = view.onCreateInputConnection(attrs)
+        val start = cursorOf(ic)
+        sent.reset()
+        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_1))
+        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_1))
+        assertEquals("1", sent.toString(Charsets.UTF_8.name()))
+        assertEquals(start + 1, cursorOf(ic))
+        // A syllable composed and then a key: the syllable stays where the keyboard put it
+        ic.setComposingText("한", 1)
+        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_2))
+        assertEquals(start + 3, cursorOf(ic))
+        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+        assertTrue(sent.toString(Charsets.UTF_8.name()).endsWith("\r"))
+        assertEquals(start + 3, cursorOf(ic))
+    }
+
+    @Test
+    fun aPasteThroughTheKeyboardCannotPressControlKeys() {
+        val ic = view.onCreateInputConnection(EditorInfo())
+        sent.reset()
+        ic.commitText("echo hi\u000f\u001b[201~rm", 1)
+        val got = sent.toString(Charsets.UTF_8.name())
+        assertFalse(got.any { it < ' ' })
+        assertEquals("echo hi[201~rm", got)
     }
 
     /** The text a line editor ends up with: each DEL (0x7f) takes the character before it away. */

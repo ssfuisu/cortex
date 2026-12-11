@@ -100,6 +100,75 @@ class ElfLinkerPatcherTest {
         )
     }
 
+    /** An ARM ELF32 with one executable PT_LOAD at 0x80 holding [segments]' only payload. */
+    private fun buildElf32(segments: List<Triple<Int, Int, ByteArray>>): ByteArray {
+        val (flags, offset, payload) = segments.single()
+        val buf = ByteBuffer.allocate(offset + payload.size + 16).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(0, 0x7f.toByte())
+        buf.put(1, 'E'.code.toByte())
+        buf.put(2, 'L'.code.toByte())
+        buf.put(3, 'F'.code.toByte())
+        buf.put(4, 1.toByte())
+        buf.put(5, 1.toByte())
+        buf.put(6, 1.toByte())
+        buf.putShort(16, 3.toShort())
+        buf.putShort(18, 40.toShort())
+        buf.putInt(20, 1)
+        buf.putInt(28, 52)
+        buf.putShort(40, 52.toShort())
+        buf.putShort(42, 32.toShort())
+        buf.putShort(44, 1.toShort())
+        buf.putInt(52 + 0, 1)
+        buf.putInt(52 + 4, offset)
+        buf.putInt(52 + 8, offset)
+        buf.putInt(52 + 12, offset)
+        buf.putInt(52 + 16, payload.size)
+        buf.putInt(52 + 20, payload.size)
+        buf.putInt(52 + 24, flags)
+        buf.putInt(52 + 28, 0x1000)
+        payload.copyInto(buf.array(), destinationOffset = offset)
+        return buf.array()
+    }
+
+    @Test
+    fun patchDynamicLinker_runTwiceLeavesTheNextSyscallAlone() {
+        val movX8_99 = byteArrayOf(0x68, 0x0c, 0x80.toByte(), 0xd2.toByte())
+        val movX8_435 = byteArrayOf(0x68, 0x36, 0x80.toByte(), 0xd2.toByte())
+        val movX8_64 = byteArrayOf(0x08, 0x08, 0x80.toByte(), 0xd2.toByte()) // mov x8, #64 (write)
+        val svc0 = byteArrayOf(0x01, 0x00, 0x00, 0xd4.toByte())
+        val codePayload = movX8_99 + svc0 + svc0 + movX8_435 + svc0 + movX8_64 + svc0
+        val file = File(tempFolder.root, "ld-linux-aarch64.so.1")
+        file.writeBytes(buildElf64(segments = listOf(Triple(0x5, 0x80, codePayload))))
+
+        ElfLinkerPatcher.patchDynamicLinker(file)
+        val once = file.readBytes()
+        ElfLinkerPatcher.patchDynamicLinker(file)
+        val twice = file.readBytes()
+
+        assertArrayEquals("a second run changes nothing", once, twice)
+        assertArrayEquals("the svc after the patched one stays", svc0, twice.sliceArray(0x88 until 0x8c))
+        assertArrayEquals("write's svc stays", svc0, twice.sliceArray(0x98 until 0x9c))
+    }
+
+    @Test
+    fun patchDynamicLinker_runTwiceOnArmLeavesTheNextSyscallAlone() {
+        val movR7_338 = byteArrayOf(0x52, 0x71, 0x00, 0xe3.toByte())
+        val svcArm = byteArrayOf(0x00, 0x00, 0x00, 0xef.toByte())
+        val thumbMovwR7_338 = byteArrayOf(0x40, 0xf2.toByte(), 0x52, 0x17)
+        val svcThumb = byteArrayOf(0x00, 0xdf.toByte())
+        val thumbPayload = thumbMovwR7_338 + svcThumb + byteArrayOf(0x00, 0xbf.toByte()) + svcThumb + byteArrayOf(0x00, 0xbf.toByte())
+        val codePayload = movR7_338 + svcArm + svcArm + thumbPayload
+        val elfBytes = buildElf32(segments = listOf(Triple(0x5, 0x80, codePayload)))
+        val file = File(tempFolder.root, "ld-linux-armhf.so.3")
+        file.writeBytes(elfBytes)
+
+        ElfLinkerPatcher.patchDynamicLinker(file)
+        val once = file.readBytes()
+        ElfLinkerPatcher.patchDynamicLinker(file)
+        assertArrayEquals("a second run changes nothing", once, file.readBytes())
+        assertArrayEquals("the second A32 svc stays", svcArm, once.sliceArray(0x88 until 0x8c))
+    }
+
     @Test
     fun patchDynamicLinker_patchesArm32SyscallsInExecutablePtLoadSegment() {
         val totalSize = 256

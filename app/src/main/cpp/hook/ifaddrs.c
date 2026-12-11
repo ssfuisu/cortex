@@ -74,19 +74,25 @@ static int cx_netlink_addrs(struct cx_addr_info *out, int max) {
             failed = 1;
             break;
         }
-        for (struct nlmsghdr *h = (struct nlmsghdr *)buf; NLMSG_OK(h, (size_t)n); h = NLMSG_NEXT(h, n)) {
+        // The length left is a signed int, as NLMSG_OK expects it: NLMSG_NEXT takes it below zero
+        // after a last message padded past the end, and as a size_t that was a huge length left,
+        // and the loop read past the buffer
+        int left = (int)n;
+        for (struct nlmsghdr *h = (struct nlmsghdr *)buf; NLMSG_OK(h, left); h = NLMSG_NEXT(h, left)) {
             if (h->nlmsg_type == NLMSG_DONE) {
                 done = 1;
                 break;
             }
             if (h->nlmsg_type == NLMSG_ERROR) {
                 struct nlmsgerr *e = (struct nlmsgerr *)NLMSG_DATA(h);
-                errno = e->error < 0 ? -e->error : EIO;
+                if (h->nlmsg_len < NLMSG_LENGTH(sizeof(*e))) errno = EIO;
+                else errno = e->error < 0 ? -e->error : EIO;
                 failed = 1;
                 done = 1;
                 break;
             }
             if (h->nlmsg_type != RTM_NEWADDR || count >= max) continue;
+            if (h->nlmsg_len < NLMSG_LENGTH(sizeof(struct ifaddrmsg))) continue;
             struct ifaddrmsg *m = (struct ifaddrmsg *)NLMSG_DATA(h);
             if (m->ifa_family != AF_INET && m->ifa_family != AF_INET6) continue;
             int alen = m->ifa_family == AF_INET ? 4 : 16;

@@ -32,6 +32,30 @@ int faccessat(int dirfd, const char *pathname, int mode, int flags) {
         return 0;
     }
 
+    // Writing is root's anywhere in the rootfs (files there are the app's own), but not where the
+    // app cannot write at all: a read-only file system (Android's /system), or a file of another
+    // user (/proc/cpuinfo, /sys). "test -w /proc/cpuinfo" was true, and programs that ask before
+    // writing then failed at the write.
+    if (mode & W_OK) {
+        char wbuf[PATH_MAX];
+        const char *target = pathname[0] == '/' ? rewrite_path(pathname, wbuf, sizeof(wbuf)) : pathname;
+        if (target && cortex_libc_syscall(SYS_faccessat, dirfd, target, W_OK) != 0) {
+            int e = errno;
+            if (e == EROFS || e == ETXTBSY) {
+                errno = e;
+                return -1;
+            }
+            if (e == EACCES) {
+                struct stat real;
+                ids_load_app();
+                if (ow_real_fstatat(dirfd, target, &real, stat_flags) != 0 || real.st_uid != g_app_uid) {
+                    errno = EACCES;
+                    return -1;
+                }
+            }
+        }
+    }
+
     if (mode & X_OK) {
         if (S_ISDIR(st.st_mode)) return 0;
         if ((st.st_mode & 0111) != 0) return 0;
@@ -119,7 +143,7 @@ int unlink(const char *pathname) {
     if (!orig_unlink) orig_unlink = (int (*)(const char *))dlsym(RTLD_NEXT, "unlink");
     char buf[PATH_MAX];
     const char *target = rewrite_path(pathname, buf, sizeof(buf));
-    unlink_mapped_unix_socket(target);
+    int mapped_socket = unlink_mapped_unix_socket(target);
     dev_t hl_dev = 0;
     ino_t hl_ino = 0;
     int hardlinked = lookup_emulated_hardlink_at(AT_FDCWD, target, &hl_dev, &hl_ino);
@@ -133,6 +157,7 @@ int unlink(const char *pathname) {
     }
     if (ret == 0 && hardlinked) unregister_emulated_hardlink(hl_dev, hl_ino);
     if (ret == 0 && owned) ow_forget(ow_dev, ow_ino);
+    if (ret != 0 && errno == ENOENT && mapped_socket) return 0;
     return ret;
 }
 
@@ -144,9 +169,9 @@ int unlinkat(int dirfd, const char *pathname, int flags) {
     const char *target = (pathname && pathname[0] == '/') ? rewrite_path(pathname, buf, sizeof(buf)) : pathname;
     dev_t hl_dev = 0;
     ino_t hl_ino = 0;
-    int hardlinked = 0;
+    int hardlinked = 0, mapped_socket = 0;
     if (target) {
-        unlink_mapped_unix_socket(target);
+        mapped_socket = unlink_mapped_unix_socket(target);
         hardlinked = lookup_emulated_hardlink_at(dirfd, target, &hl_dev, &hl_ino);
     }
     uint64_t ow_dev = 0, ow_ino = 0;
@@ -158,6 +183,7 @@ int unlinkat(int dirfd, const char *pathname, int flags) {
     }
     if (ret == 0 && hardlinked) unregister_emulated_hardlink(hl_dev, hl_ino);
     if (ret == 0 && owned) ow_forget(ow_dev, ow_ino);
+    if (ret != 0 && errno == ENOENT && mapped_socket) return 0;
     return ret;
 }
 
@@ -206,21 +232,6 @@ int mkdirat(int dirfd, const char *pathname, mode_t mode) {
     return ret;
 }
 
-static void ensure_dir_exists(const char *path) {
-    if (!path || path[0] == '\0') return;
-    char tmp[PATH_MAX];
-    strncpy(tmp, path, sizeof(tmp) - 1);
-    tmp[sizeof(tmp) - 1] = '\0';
-    for (char *p = tmp + 1; *p; p++) {
-        if (*p == '/') {
-            *p = '\0';
-            mkdir(tmp, 0755);
-            *p = '/';
-        }
-    }
-    mkdir(tmp, 0755);
-}
-
 // Hook inotify_add_watch
 int inotify_add_watch(int fd, const char *pathname, uint32_t mask) {
     static int (*orig_inotify_add_watch)(int, const char *, uint32_t) = NULL;
@@ -228,9 +239,8 @@ int inotify_add_watch(int fd, const char *pathname, uint32_t mask) {
     if (!pathname) return -1;
     char buf[PATH_MAX];
     const char *target = rewrite_path(pathname, buf, sizeof(buf));
-    if (target && access(target, F_OK) != 0) {
-        ensure_dir_exists(target);
-    }
+    // A name that is not there is ENOENT, as the kernel says: a directory of that name was made
+    // instead, and the program's own file of that name could then not be written (EISDIR)
     return orig_inotify_add_watch ? orig_inotify_add_watch(fd, target, mask) : -1;
 }
 
@@ -293,12 +303,30 @@ int renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpat
     return ret;
 }
 
+// renameat2() where the kernel or the file system has none (ENOSYS, or EINVAL for the flag on
+// FUSE and old kernels): RENAME_NOREPLACE as a check and a rename, the other flags refused. The
+// flags were dropped, and "mv -n" replaced the file it was told to keep.
+static int renameat2_fallback(int olddirfd, const char *oldpath, int newdirfd, const char *newpath, unsigned int flags) {
+    if (flags == 0) return renameat(olddirfd, oldpath, newdirfd, newpath);
+    if (flags != RENAME_NOREPLACE) {
+        errno = EINVAL;
+        return -1;
+    }
+    struct stat st;
+    if (fstatat(newdirfd, newpath, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+        errno = EEXIST;
+        return -1;
+    }
+    if (errno != ENOENT) return -1;
+    return renameat(olddirfd, oldpath, newdirfd, newpath);
+}
+
 // Hook renameat2
 int renameat2(int olddirfd, const char *oldpath, int newdirfd, const char *newpath, unsigned int flags) {
     static int (*orig_renameat2)(int, const char *, int, const char *, unsigned int) = NULL;
     if (!orig_renameat2) {
         orig_renameat2 = (int (*)(int, const char *, int, const char *, unsigned int))dlsym(RTLD_NEXT, "renameat2");
-        if (!orig_renameat2) return renameat(olddirfd, oldpath, newdirfd, newpath);
+        if (!orig_renameat2) return renameat2_fallback(olddirfd, oldpath, newdirfd, newpath, flags);
     }
     char buf1[PATH_MAX];
     char buf2[PATH_MAX];
@@ -320,6 +348,10 @@ int renameat2(int olddirfd, const char *oldpath, int newdirfd, const char *newpa
             hardlinked = !(flags & RENAME_EXCHANGE) && lookup_emulated_hardlink_at(newdirfd, target_new, &hl_dev, &hl_ino);
             ret = orig_renameat2(olddirfd, target_old, newdirfd, target_new, flags);
         }
+    }
+    if (ret != 0 && flags == RENAME_NOREPLACE && (errno == ENOSYS || errno == EINVAL)) {
+        // renameat() below keeps the tables of the hardlinks and owners itself
+        return renameat2_fallback(olddirfd, oldpath, newdirfd, newpath, flags);
     }
     if (ret == 0 && hardlinked) unregister_emulated_hardlink(hl_dev, hl_ino);
     if (ret == 0 && owned) ow_forget(ow_dev, ow_ino);
@@ -534,7 +566,7 @@ int linkat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath,
     int ret = orig_linkat ? orig_linkat(olddirfd, rold, newdirfd, rnew, flags) : -1;
     if (ret != 0 && orig_linkat && refused_in_repaired_dir(newdirfd, rnew)) ret = orig_linkat(olddirfd, rold, newdirfd, rnew, flags);
     if (ret != 0 && (errno == EXDEV || errno == EPERM || errno == EACCES || errno == ENOTSUP || errno == ENOSYS)) {
-        ret = cortex_emulate_hardlinkat(olddirfd, rold, newdirfd, rnew);
+        ret = cortex_emulate_hardlinkat_flags(olddirfd, rold, newdirfd, rnew, flags);
     }
     return ret;
 }

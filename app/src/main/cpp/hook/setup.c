@@ -11,8 +11,32 @@ static char g_exec_runner[PATH_MAX] = {0};
 static char g_real_exe[PATH_MAX] = {0};
 static int g_initialized = 0;
 
+#ifndef CORTEX_HOST_TEST
+// The locks that make the hardlink and owner tables are held across fork(): a child forked while
+// another thread of the parent was making one found it locked for good, and its next ln or chown
+// waited forever (the thread that would have let it go is not in the child)
+static void cortex_tables_prefork(void) {
+    pthread_mutex_lock(&g_hardlinks_lock);
+    pthread_mutex_lock(&g_ow_lock);
+}
+
+static void cortex_tables_postfork(void) {
+    pthread_mutex_unlock(&g_ow_lock);
+    pthread_mutex_unlock(&g_hardlinks_lock);
+}
+
+static void cortex_register_atfork(void) {
+    pthread_atfork(cortex_tables_prefork, cortex_tables_postfork, cortex_tables_postfork);
+}
+#endif
+
 static void init_cortex_hook(void) {
     if (g_initialized) return;
+#ifndef CORTEX_HOST_TEST
+    cortex_libc_syscall(SYS_getpid, 0); // looks up the C library's syscall() now, before any fork
+    static pthread_once_t atfork_once = PTHREAD_ONCE_INIT;
+    pthread_once(&atfork_once, cortex_register_atfork);
+#endif
     const char *root = cortex_libc_getenv("CORTEX_ROOT");
     if (root && strlen(root) > 0) {
         size_t len = strlen(root);
@@ -294,10 +318,14 @@ static const char *rewrite_unix_socket_path(const char *sun_path, char *out_buf,
     return out_buf;
 }
 
-static void unlink_mapped_unix_socket(const char *target) {
-    if (!target) return;
+// Removes the short socket that a bind() to `target` made in its place (a path too long for
+// sun_path, as rewrite_unix_socket_path() decides it: 108 bytes or more). Returns 1 when one was
+// removed: the caller's unlink() of the long name then succeeds, though no file of that name is there
+// (it failed with ENOENT, and servers that remove their old socket at start gave up).
+static int unlink_mapped_unix_socket(const char *target) {
+    if (!target) return 0;
     size_t t_len = strlen(target);
-    if (t_len >= 107) {
+    if (t_len >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
         unsigned long long hash = 14695981039346656037ULL;
         for (const char *p = target; *p; p++) {
             hash ^= (unsigned char)(*p);
@@ -312,8 +340,12 @@ static void unlink_mapped_unix_socket(const char *target) {
         }
         static int (*orig_unlink)(const char *) = NULL;
         if (!orig_unlink) orig_unlink = (int (*)(const char *))dlsym(RTLD_NEXT, "unlink");
-        if (orig_unlink) orig_unlink(short_path);
+        int saved_errno = errno;
+        int removed = orig_unlink && orig_unlink(short_path) == 0;
+        errno = saved_errno;
+        return removed;
     }
+    return 0;
 }
 
 #endif /* !CORTEX_HOST_TEST */

@@ -65,26 +65,12 @@ object Environment {
         val now = System.currentTimeMillis()
         val offsetMillis = tz?.getOffset(now) ?: 0
         val totalMinutes = offsetMillis / 60000
-        val posixSign = if (totalMinutes >= 0) "-" else "+"
-        val absMinutes = Math.abs(totalMinutes)
-        val hours = (absMinutes / 60).toInt()
-        val mins = (absMinutes % 60).toInt()
         val shortName = try {
-            val name = tz?.getDisplayName(tz.inDaylightTime(java.util.Date(now)), java.util.TimeZone.SHORT, java.util.Locale.US)
-            if (!name.isNullOrEmpty() && name.all { it.isLetter() }) name else "GMT"
+            tz?.getDisplayName(tz.inDaylightTime(java.util.Date(now)), java.util.TimeZone.SHORT, java.util.Locale.US)
         } catch (e: Exception) {
-            "GMT"
+            null
         }
-        val stdName = when {
-            shortName.length >= 3 && shortName.all { it.isLetter() } -> shortName
-            totalMinutes >= 0 -> "<+%02d>".format(hours)
-            else -> "<-%02d>".format(hours)
-        }
-        val posixTz = if (mins != 0) {
-            "%s%s%d:%02d".format(stdName, posixSign, hours, mins)
-        } else {
-            "%s%s%d".format(stdName, posixSign, hours)
-        }
+        val posixTz = BootstrapManager.posixTzFor(totalMinutes, shortName).first
         val effectiveTz = if (File(root, "usr/share/zoneinfo/$tzId").exists()) tzId else posixTz
 
         val certFile = File(root, "etc/ssl/certs/ca-certificates.crt").absolutePath

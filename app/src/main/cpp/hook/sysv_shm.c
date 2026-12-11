@@ -179,6 +179,10 @@ static void shm_collect(void) {
                     (!shm_process_alive(meta.pid) || (meta.removed && shm_grace_over(meta.removed)))) {
                     dead[ndead++] = id;
                 }
+            } else if (strncmp(entry, "new-", 4) == 0) {
+                // a description a process was writing when it ended: new-ID-PID-N
+                const char *pid_at = strchr(entry + 4, '-');
+                if (pid_at && !shm_process_alive(atoi(pid_at + 1))) shm_unlink_file(entry);
             }
             at += reclen;
         }
@@ -245,11 +249,16 @@ static int shm_create(long key, size_t size, unsigned mode) {
     return -1;
 }
 
-// Writes `text` to the file `name` at once: into "new-ID" first, then renamed over it (`exclusive`: only
-// when `name` does not exist yet, else -1 with EEXIST). Readers see the old file or the whole new one.
+// Writes `text` to the file `name` at once: into "new-ID-PID-N" first, then renamed over it
+// (`exclusive`: only when `name` does not exist yet, else -1 with EEXIST). Readers see the old file or
+// the whole new one. The temporary name is the writer's own: two processes that marked a segment
+// with IPC_RMID at once wrote the same "new-ID", one rename took the other's file, and the other then
+// removed the segment at once (an X client could no longer attach the image it had just made).
 static int shm_publish(const char *name, int id, const char *text, size_t len, int exclusive) {
-    char tmp_name[32], tmp[PATH_MAX], path[PATH_MAX];
-    snprintf(tmp_name, sizeof(tmp_name), "new-%d", id);
+    static unsigned g_publish_seq;
+    char tmp_name[64], tmp[PATH_MAX], path[PATH_MAX];
+    snprintf(tmp_name, sizeof(tmp_name), "new-%d-%ld-%u", id, (long)syscall(SYS_getpid),
+             __atomic_add_fetch(&g_publish_seq, 1, __ATOMIC_RELAXED));
     if (shm_path(tmp, sizeof(tmp), tmp_name) != 0 || shm_path(path, sizeof(path), name) != 0) {
         errno = ENAMETOOLONG;
         return -1;

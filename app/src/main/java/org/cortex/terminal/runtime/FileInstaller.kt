@@ -90,21 +90,47 @@ internal object FileInstaller {
  */
 internal class FileLocks private constructor(
     private val files: List<RandomAccessFile>,
-    private val locks: List<FileLock>
+    private val locks: List<FileLock>,
+    private val keys: List<String>
 ) : AutoCloseable {
+    private var closed = false
+
     override fun close() {
-        locks.forEach { try { it.release() } catch (_: Exception) {} }
-        files.forEach { try { it.close() } catch (_: Exception) {} }
+        synchronized(held) {
+            if (closed) return
+            closed = true
+            locks.forEach { try { it.release() } catch (_: Exception) {} }
+            files.forEach { try { it.close() } catch (_: Exception) {} }
+            held.removeAll(keys.toSet())
+        }
     }
 
     companion object {
         /**
-         * Locks every one of [paths] (creating the files like apt does), or returns null when another
-         * process holds one of them or one cannot be opened.
+         * The files this process has locked. fcntl locks belong to the process, not to a file
+         * descriptor: closing any descriptor of a locked file drops the lock, even one another
+         * thread took. So a file that a thread of this app holds is never opened again here; the
+         * second thread is told "busy" without touching it.
          */
-        fun tryLock(paths: List<File>): FileLocks? {
+        private val held = HashSet<String>()
+
+        private fun keyOf(path: File): String = try { path.canonicalPath } catch (_: IOException) { path.absolutePath }
+
+        /**
+         * Locks every one of [paths] (creating the files like apt does), or returns null when another
+         * process (or another thread of this one) holds one of them or one cannot be opened.
+         */
+        fun tryLock(paths: List<File>): FileLocks? = synchronized(held) {
+            val keys = paths.map { keyOf(it) }.distinct()
+            if (keys.any { it in held }) return null
             val files = mutableListOf<RandomAccessFile>()
             val locks = mutableListOf<FileLock>()
+            val abandon = {
+                // None of these files is locked by another thread here: closing them drops only
+                // the locks taken just now
+                locks.forEach { try { it.release() } catch (_: Exception) {} }
+                files.forEach { try { it.close() } catch (_: Exception) {} }
+            }
             try {
                 for (path in paths) {
                     path.parentFile?.mkdirs()
@@ -112,16 +138,17 @@ internal class FileLocks private constructor(
                     files.add(raf)
                     val lock = try { raf.channel.tryLock() } catch (_: OverlappingFileLockException) { null }
                     if (lock == null) {
-                        FileLocks(files, locks).close()
+                        abandon()
                         return null
                     }
                     locks.add(lock)
                 }
             } catch (e: IOException) {
-                FileLocks(files, locks).close()
+                abandon()
                 return null
             }
-            return FileLocks(files, locks)
+            held.addAll(keys)
+            return FileLocks(files, locks, keys)
         }
     }
 }
