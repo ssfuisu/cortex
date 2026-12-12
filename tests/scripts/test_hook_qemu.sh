@@ -1303,6 +1303,28 @@ want="$work/root/home/cortex/proj $work/root/home/cortex/proj"
 check "a program made with Bun gets the real path, from getcwd() and /proc/self/cwd" test "$out" = "$want"
 [ "$out" = "$want" ] || echo "$out" | sed 's/^/        /'
 
+# res_ninit is given uninitialized memory: apt's SRV lookup passes a fresh stack struct. Leftover
+# bytes that look like RES_INIT must not make the hook close that "state" first (it freed garbage
+# pointers: "free(): invalid pointer" in apt's http method, #95).
+cat > "$work/res_garbage.c" <<'EOC'
+#include <resolv.h>
+#include <stdio.h>
+#include <string.h>
+int main(void) {
+    struct __res_state res;
+    memset(&res, 0x41, sizeof(res));
+    res.options = ~0UL;
+    if (res_ninit(&res) != 0) { puts("res_ninit failed"); return 1; }
+    res_nclose(&res);
+    puts("res_ninit ok");
+    return 0;
+}
+EOC
+aarch64-linux-gnu-gcc -std=gnu11 -O2 -w -o "$work/res_garbage" "$work/res_garbage.c" -lresolv || { echo "res_garbage did not build"; exit 1; }
+out=$(run "$work/res_garbage")
+check "res_ninit on uninitialized memory does not free what is in it (#95)" test "$out" = "res_ninit ok"
+[ "$out" = "res_ninit ok" ] || echo "$out" | sed 's/^/        /'
+
 echo
 echo "$passed passed, $failed failed"
 [ "$failed" = 0 ]
