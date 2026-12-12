@@ -1418,15 +1418,10 @@ int res_ninit(res_state statp) {
     static int (*orig_res_ninit)(res_state) = NULL;
     if (!orig_res_ninit) orig_res_ninit = (int (*)(res_state))dlsym(RTLD_NEXT, "res_ninit");
     if (statp) {
-        // A state that was set up before is closed first, as glibc does it for _res: clearing it
-        // lost its sockets and its reference to the resolver configuration (a resolver that calls
-        // res_ninit for every query, as some do, ran out of descriptors)
-        if (statp->options & RES_INIT) {
-            static void (*orig_res_nclose)(res_state) = NULL;
-            if (!orig_res_nclose) orig_res_nclose = (void (*)(res_state))dlsym(RTLD_NEXT, "__res_nclose");
-            if (!orig_res_nclose) orig_res_nclose = (void (*)(res_state))dlsym(RTLD_NEXT, "res_nclose");
-            if (orig_res_nclose) orig_res_nclose(statp);
-        }
+        // Never closed first, whatever its options say: res_ninit is given uninitialized memory
+        // (apt's SRV lookup passes a fresh stack struct), and glibc's own res_ninit does not look
+        // at it either. Taking leftover bytes for RES_INIT and calling res_nclose freed garbage
+        // pointers: "free(): invalid pointer" in apt's http method, every other run (#95).
         memset(statp, 0, sizeof(*statp));
         statp->_vcsock = -1;
         for (int i = 0; i < MAXNS; i++) {

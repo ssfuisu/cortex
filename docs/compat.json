@@ -1,90 +1,90 @@
 {
- "version": "v1.30.2",
- "date": "2026-12-10",
+ "version": "v1.30.3",
+ "date": "2026-12-11",
  "where": "Android 14 emulator (API 34), arm64-v8a APK",
  "packages": [
   {
    "name": "python3",
-   "ok": true,
-   "seconds": 38,
-   "why": ""
+   "ok": false,
+   "seconds": 3,
+   "why": "apt-get install failed: E: Method https has died unexpectedly! E: Sub-process https received signal 6. apt-get failed (100)"
   },
   {
    "name": "python3-venv-pip",
    "ok": true,
-   "seconds": 127,
+   "seconds": 115,
    "why": ""
   },
   {
    "name": "nodejs-npm",
    "ok": true,
-   "seconds": 297,
+   "seconds": 200,
    "why": ""
   },
   {
    "name": "c-gcc",
-   "ok": true,
-   "seconds": 53,
-   "why": ""
+   "ok": false,
+   "seconds": 3,
+   "why": "apt-get install failed: E: Method https has died unexpectedly! E: Sub-process https received signal 6. apt-get failed (100)"
   },
   {
    "name": "cpp-g++",
    "ok": true,
-   "seconds": 6,
+   "seconds": 37,
    "why": ""
   },
   {
    "name": "cmake",
-   "ok": true,
-   "seconds": 35,
-   "why": ""
+   "ok": false,
+   "seconds": 3,
+   "why": "apt-get install failed: E: Method https has died unexpectedly! E: Sub-process https received signal 6. apt-get failed (100)"
   },
   {
    "name": "rust",
    "ok": false,
-   "seconds": 26,
-   "why": "the test failed: $ printf \"fn main() { println!(\\\"hello from Rust\\\"); }\\n\" > h.rs && rustc h.rs -o hrs && ./hrs bash: line 1: 13280 Illegal instruction rustc h.rs -o hrs exit status 132"
+   "seconds": 3,
+   "why": "apt-get install failed: E: Method https has died unexpectedly! E: Sub-process https received signal 6. apt-get failed (100)"
   },
   {
    "name": "go",
    "ok": false,
-   "seconds": 19,
-   "why": "the test failed: $ printf \"package main\\nimport \\\"fmt\\\"\\nfunc main() { fmt.Println(\\\"hello from Go\\\") }\\n\" > h.go && go run h.go Error running /data/app/~~2DF6rSk6FFYEVJQYOIlnXw==/org.cortex.terminal-O6cbzxItACFHcjj0G1h6Dw==/lib/arm64/libcortex-exec.so: Unable to get realpath of go exit status 255"
+   "seconds": 16,
+   "why": "the test failed: $ printf \"package main\\nimport \\\"fmt\\\"\\nfunc main() { fmt.Println(\\\"hello from Go\\\") }\\n\" > h.go && go run h.go Error running /data/app/~~pOLiCBCHzRjoyndQRo9Uhw==/org.cortex.terminal-m6bEGSDOrEfH101hAOPA7w==/lib/arm64/libcortex-exec.so: Unable to get realpath of go exit status 255"
   },
   {
    "name": "java",
    "ok": false,
-   "seconds": 30,
-   "why": "the test failed: # bash: line 1: 13620 Aborted javac H.java exit status 134"
+   "seconds": 28,
+   "why": "the test failed: # bash: line 1: 12954 Aborted javac H.java exit status 134"
   },
   {
    "name": "php",
    "ok": true,
-   "seconds": 270,
+   "seconds": 199,
    "why": ""
   },
   {
    "name": "ruby",
    "ok": true,
-   "seconds": 18,
+   "seconds": 14,
    "why": ""
   },
   {
    "name": "perl",
-   "ok": true,
-   "seconds": 3,
-   "why": ""
+   "ok": false,
+   "seconds": 2,
+   "why": "apt-get install failed: E: Method https has died unexpectedly! E: Sub-process https received signal 6. apt-get failed (100)"
   },
   {
    "name": "lua",
    "ok": true,
-   "seconds": 8,
+   "seconds": 7,
    "why": ""
   },
   {
    "name": "git",
    "ok": true,
-   "seconds": 11,
+   "seconds": 20,
    "why": ""
   },
   {
@@ -96,116 +96,116 @@
   {
    "name": "wget",
    "ok": true,
-   "seconds": 9,
+   "seconds": 6,
    "why": ""
   },
   {
    "name": "jq",
-   "ok": true,
-   "seconds": 9,
-   "why": ""
+   "ok": false,
+   "seconds": 3,
+   "why": "apt-get install failed: E: Method https has died unexpectedly! E: Sub-process https received signal 6. apt-get failed (100)"
   },
   {
    "name": "sqlite3",
-   "ok": true,
-   "seconds": 8,
-   "why": ""
+   "ok": false,
+   "seconds": 2,
+   "why": "apt-get install failed: E: Method https has died unexpectedly! E: Sub-process https received signal 6. apt-get failed (100)"
   },
   {
    "name": "zip-unzip",
    "ok": true,
-   "seconds": 8,
+   "seconds": 7,
    "why": ""
   },
   {
    "name": "xz-zstd",
-   "ok": true,
-   "seconds": 8,
-   "why": ""
+   "ok": false,
+   "seconds": 3,
+   "why": "apt-get install failed: E: Method https has died unexpectedly! E: Sub-process https received signal 6. apt-get failed (100)"
   },
   {
    "name": "rsync",
-   "ok": true,
-   "seconds": 11,
-   "why": ""
+   "ok": false,
+   "seconds": 2,
+   "why": "apt-get install failed: E: Method https has died unexpectedly! E: Sub-process https received signal 6. apt-get failed (100)"
   },
   {
    "name": "openssh-client",
    "ok": true,
-   "seconds": 13,
+   "seconds": 10,
    "why": ""
   },
   {
    "name": "htop",
-   "ok": true,
-   "seconds": 8,
-   "why": ""
+   "ok": false,
+   "seconds": 2,
+   "why": "apt-get install failed: E: Method https has died unexpectedly! E: Sub-process https received signal 6. apt-get failed (100)"
   },
   {
    "name": "ripgrep",
    "ok": false,
-   "seconds": 8,
+   "seconds": 6,
    "why": "the test failed: $ echo needle > n.txt && rg needle n.txt exit status 132"
   },
   {
    "name": "vim",
-   "ok": true,
-   "seconds": 14,
-   "why": ""
+   "ok": false,
+   "seconds": 3,
+   "why": "apt-get install failed: E: Method https has died unexpectedly! E: Sub-process https received signal 6. apt-get failed (100)"
   },
   {
    "name": "neovim",
-   "ok": true,
-   "seconds": 15,
-   "why": ""
+   "ok": false,
+   "seconds": 2,
+   "why": "apt-get install failed: E: Method https has died unexpectedly! E: Sub-process https received signal 6. apt-get failed (100)"
   },
   {
    "name": "tmux",
    "ok": true,
-   "seconds": 14,
+   "seconds": 10,
    "why": ""
   },
   {
    "name": "zsh",
+   "ok": false,
+   "seconds": 2,
+   "why": "apt-get install failed: E: Method https has died unexpectedly! E: Sub-process https received signal 6. apt-get failed (100)"
+  },
+  {
+   "name": "fish",
    "ok": true,
    "seconds": 17,
    "why": ""
   },
   {
-   "name": "fish",
-   "ok": true,
-   "seconds": 19,
-   "why": ""
-  },
-  {
    "name": "redis",
    "ok": true,
-   "seconds": 18,
+   "seconds": 13,
    "why": ""
   },
   {
    "name": "nginx",
    "ok": true,
-   "seconds": 18,
+   "seconds": 14,
    "why": ""
   },
   {
    "name": "mariadb",
    "ok": true,
-   "seconds": 83,
+   "seconds": 63,
    "why": ""
   },
   {
    "name": "postgresql-client",
-   "ok": true,
-   "seconds": 37,
-   "why": ""
+   "ok": false,
+   "seconds": 3,
+   "why": "apt-get install failed: E: Method https has died unexpectedly! E: Sub-process https received signal 6. apt-get failed (100)"
   },
   {
    "name": "postgresql",
-   "ok": true,
-   "seconds": 105,
-   "why": ""
+   "ok": false,
+   "seconds": 2,
+   "why": "apt-get install failed: E: Method https has died unexpectedly! E: Sub-process https received signal 6. apt-get failed (100)"
   }
  ]
 }

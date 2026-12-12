@@ -1,0 +1,1 @@
+Fixed: apt update failed every other run with "free(): invalid pointer" and "Method https has died unexpectedly" (a regression of 1.30.3).

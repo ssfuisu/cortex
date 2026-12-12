@@ -4,6 +4,19 @@ What changed in each version of Cortex Terminal, newest first. The release workf
 of a GitHub release from the section of its version here. Older versions are described on the
 [GitHub releases](https://github.com/ssfuisu/cortex/releases) page.
 
+## 1.30.4 (2026-12-12)
+
+### Fixed
+
+- **`apt update` failed every other run: `free(): invalid pointer`, `Method https has died
+  unexpectedly`** ([#95](https://github.com/ssfuisu/cortex/issues/95)). A regression of 1.30.3. Its
+  `res_ninit` closed the resolver state it was given first when that state looked initialized, but
+  callers pass uninitialized memory: apt's lookup of SRV records hands it a fresh struct from the
+  stack. Leftover bytes that looked like an initialized state made it free garbage pointers, and the
+  method process aborted. `res_ninit` no longer looks at what it is given, as glibc's own does not.
+  Checked under emulation: apt's update failed in 6 runs out of 6 with 1.30.3's hook and succeeds in
+  6 out of 6 now.
+
 ## 1.30.3 (2026-12-11)
 
 A release of fixes only: 113 of them, found in a review of the whole code. The most serious first.
