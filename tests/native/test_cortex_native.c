@@ -1600,6 +1600,78 @@ static void test_static_syscall_patching(void) {
     ASSERT_EQ(rd32(back + 0x1000 + 16), 0xd4000001u, "its code is untouched");
     unlink(path);
     ASSERT_EQ(prepare_static_program(path), -1, "a missing file is reported");
+
+    // Where a static program starts others (#99): "mov x8, #221|#281" ... "svc #0"
+    static const uint32_t ex[] = {
+        0xd2801ba8, 0xaa0203e1, 0xd4000001, // mov x8, #221; mov x1, x2; svc     -> execve
+        0x52802328, 0xd4000001,             // mov w8, #281; svc                 -> execveat
+        0xd2801ba8, 0x90000001, 0xd4000001, // mov x8, #221; adrp x1, 0; svc     refused: adrp moves badly
+        0xd2801ba8, 0xaa1003e1, 0xd4000001, // mov x8, #221; mov x1, x16; svc    refused: x16 is the branch's
+        0xd2800808, 0xd4000001,             // mov x8, #64; svc                  not an exec
+    };
+    unsigned char exb[sizeof(ex)];
+    for (size_t i = 0; i < sizeof(ex) / 4; i++) put32(exb + i * 4, ex[i]);
+    struct cortex_exec_site found[4];
+    uint32_t nfound = 0;
+    ASSERT_EQ(cxs_find_exec_sites(exb, 0, sizeof(exb), sizeof(exb), 0x1000, 0x1000, 0x400000, found, &nfound, 4), 2,
+              "two exec calls found");
+    ASSERT_EQ(nfound, 2, "both kept");
+    ASSERT_EQ(found[0].mov_va, 0x400000u, "execve's mov at its address");
+    ASSERT_EQ(found[0].svc_va, 0x400008u, "and its svc");
+    ASSERT_EQ(found[0].nr, 221, "execve");
+    ASSERT_EQ(found[1].mov_va, 0x40000cu, "execveat's mov");
+    ASSERT_EQ(found[1].nr, 281, "execveat");
+    nfound = 0;
+    ASSERT_EQ(cxs_find_exec_sites(exb, 0, sizeof(exb), sizeof(exb), 0, 0, 0, found, &nfound, 1), 2,
+              "found calls are counted when there is no room left");
+    ASSERT_EQ(nfound, 1, "only what fits is kept");
+    nfound = 0;
+    ASSERT_EQ(cxs_find_exec_sites(exb, 0, 8, 8, 0, 0, 0, found, &nfound, 4), 0, "an svc past the end read is not looked at");
+
+    // A call across two pieces of the file (it is read 8 MB at a time): mov at the end of one, svc in the next
+    {
+        size_t text = CORTEX_STATIC_CHUNK + 4096;
+        size_t at = 0x1000 + CORTEX_STATIC_CHUNK - 4; // the mov of clone3: the last word of the first piece
+        unsigned char *big = (unsigned char *)calloc(1, 0x1000 + text);
+        ASSERT_TRUE(big != NULL, "memory for a large program");
+        memcpy(big, elf, 64);
+        put16(big + 56, 1);
+        unsigned char *bph = big + 64;
+        memset(bph, 0, 56);
+        put32(bph, 1); put32(bph + 4, 5); put32(bph + 8, 0x1000);
+        put32(bph + 32, (uint32_t)text); put32(bph + 40, (uint32_t)text);
+        put32(big + at, 0xd2803668);      // mov x8, #435 (clone3)
+        put32(big + at + 4, 0xd503201f);  // nop
+        put32(big + at + 8, 0xd4000001);  // svc
+        put32(big + at + 12, 0xd2801ba8); // mov x8, #221 (execve)
+        put32(big + at + 16, 0xd4000001); // svc
+        chmod(path, 0755);
+        fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0755);
+        ASSERT_TRUE(fd >= 0, "create the large program");
+        ASSERT_EQ(write(fd, big, 0x1000 + text), (ssize_t)(0x1000 + text), "write it");
+        close(fd);
+        ASSERT_EQ(prepare_static_program(path), 1, "the call across the pieces is patched");
+        unsigned char word[4];
+        fd = open(path, O_RDONLY);
+        ASSERT_EQ(pread(fd, word, 4, (off_t)(at + 8)), 4, "read its svc back");
+        ASSERT_EQ(rd32(word), 0x928004a0u, "clone3 -> mov x0, #-38");
+        struct cortex_exec_sites sites;
+        ssize_t xl = fgetxattr(fd, CORTEX_EXEC_SITES_XATTR, &sites, sizeof(sites));
+        if (xl < 0 && (errno == ENOTSUP || errno == EOPNOTSUPP)) {
+            printf("  (no extended attributes in %s: the exec sites are not checked)\n", tmp);
+        } else {
+            ASSERT_EQ(xl, (ssize_t)(CORTEX_EXEC_SITES_HEAD + sizeof(struct cortex_exec_site)), "one exec site kept");
+            ASSERT_EQ(sites.magic, CORTEX_EXEC_SITES_MAGIC, "with its mark");
+            ASSERT_EQ(sites.site[0].mov_va, (uint64_t)(at + 12 - 0x1000), "the execve's mov, as the program sees it");
+            ASSERT_EQ(sites.site[0].nr, 221, "an execve");
+            struct stat bst;
+            fstat(fd, &bst);
+            ASSERT_EQ(sites.size, (int64_t)bst.st_size, "the file's size with it");
+        }
+        close(fd);
+        free(big);
+        unlink(path);
+    }
 }
 
 /* 9. Relative exec paths ("./script.sh") must be routed like absolute ones */

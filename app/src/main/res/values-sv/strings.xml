@@ -131,4 +131,8 @@
     <string name="desktop_retry">Försök igen</string>
     <string name="desktop_key_keyboard">Tangentbord</string>
     <string name="desktop_stop">Stoppa</string>
+    <string name="pref_cat_updates">Uppdateringar</string>
+    <string name="pref_update_prompt_title">Meddela vid start</string>
+    <string name="pref_update_prompt_summary">När en ny version kommer erbjuds den varje gång Cortex öppnas</string>
+    <string name="pref_update_check_summary">Installerad version: %1$s</string>
 </resources>

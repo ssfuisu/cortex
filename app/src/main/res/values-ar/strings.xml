@@ -131,4 +131,8 @@
     <string name="desktop_retry">إعادة المحاولة</string>
     <string name="desktop_key_keyboard">لوحة المفاتيح</string>
     <string name="desktop_stop">إيقاف</string>
+    <string name="pref_cat_updates">التحديثات</string>
+    <string name="pref_update_prompt_title">الإشعار عند البدء</string>
+    <string name="pref_update_prompt_summary">عند صدور إصدار جديد، يُعرض عليك في كل مرة يُفتح فيها Cortex</string>
+    <string name="pref_update_check_summary">الإصدار المثبت: %1$s</string>
 </resources>

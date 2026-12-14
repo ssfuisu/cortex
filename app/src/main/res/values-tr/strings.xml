@@ -131,4 +131,8 @@
     <string name="desktop_retry">Tekrar dene</string>
     <string name="desktop_key_keyboard">Klavye</string>
     <string name="desktop_stop">Durdur</string>
+    <string name="pref_cat_updates">Güncellemeler</string>
+    <string name="pref_update_prompt_title">Açılışta bildir</string>
+    <string name="pref_update_prompt_summary">Yeni sürüm çıktığında Cortex her açıldığında indirmeyi önerir</string>
+    <string name="pref_update_check_summary">Yüklü sürüm: %1$s</string>
 </resources>

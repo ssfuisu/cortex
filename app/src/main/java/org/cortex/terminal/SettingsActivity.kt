@@ -155,6 +155,19 @@ class SettingsActivity : AppCompatActivity() {
             findPreference<ListPreference>("terminal_font_size")?.summaryProvider =
                 Preference.SummaryProvider<ListPreference> { pref -> pref.entry ?: pref.value?.let { "$it sp" } }
 
+            // Updates: checked here too (most people look for them in the settings), with the
+            // version installed now
+            findPreference<Preference>("update_check")?.let { pref ->
+                pref.summary = getString(
+                    R.string.pref_update_check_summary,
+                    "v" + org.cortex.terminal.update.UpdateManager.getInstalledVersionName(requireContext())
+                )
+                pref.setOnPreferenceClickListener {
+                    activity?.let { org.cortex.terminal.update.UpdateManager.checkInteractively(it) }
+                    true
+                }
+            }
+
             findPreference<Preference>("telegram_contact_pref")?.setOnPreferenceClickListener {
                 try {
                     val intent = android.content.Intent(

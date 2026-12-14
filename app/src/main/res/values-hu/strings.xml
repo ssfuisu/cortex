@@ -131,4 +131,8 @@
     <string name="desktop_retry">Újra</string>
     <string name="desktop_key_keyboard">Billentyűzet</string>
     <string name="desktop_stop">Leállítás</string>
+    <string name="pref_cat_updates">Frissítések</string>
+    <string name="pref_update_prompt_title">Értesítés indításkor</string>
+    <string name="pref_update_prompt_summary">Ha új verzió jelenik meg, a Cortex minden megnyitásakor felajánlja</string>
+    <string name="pref_update_check_summary">Telepített verzió: %1$s</string>
 </resources>

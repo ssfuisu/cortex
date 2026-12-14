@@ -131,4 +131,8 @@
     <string name="desktop_retry">دوبارہ کوشش کریں</string>
     <string name="desktop_key_keyboard">کی بورڈ</string>
     <string name="desktop_stop">روکیں</string>
+    <string name="pref_cat_updates">اپ ڈیٹس</string>
+    <string name="pref_update_prompt_title">شروع ہونے پر مطلع کریں</string>
+    <string name="pref_update_prompt_summary">نیا ورژن آنے پر، Cortex کھلنے پر ہر بار اس کی پیشکش کی جائے گی</string>
+    <string name="pref_update_check_summary">انسٹال شدہ ورژن: %1$s</string>
 </resources>

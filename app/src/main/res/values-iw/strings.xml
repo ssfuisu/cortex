@@ -131,4 +131,8 @@
     <string name="desktop_retry">לנסות שוב</string>
     <string name="desktop_key_keyboard">מקלדת</string>
     <string name="desktop_stop">עצירה</string>
+    <string name="pref_cat_updates">עדכונים</string>
+    <string name="pref_update_prompt_title">הודעה בהפעלה</string>
+    <string name="pref_update_prompt_summary">כשיוצאת גרסה חדשה, היא מוצעת בכל פתיחה של Cortex</string>
+    <string name="pref_update_check_summary">הגרסה המותקנת: %1$s</string>
 </resources>

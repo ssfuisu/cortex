@@ -131,4 +131,8 @@
     <string name="desktop_retry">Torna-ho a provar</string>
     <string name="desktop_key_keyboard">Teclat</string>
     <string name="desktop_stop">Atura</string>
+    <string name="pref_cat_updates">Actualitzacions</string>
+    <string name="pref_update_prompt_title">Avisa en obrir</string>
+    <string name="pref_update_prompt_summary">Quan surti una versió nova, s\'oferirà cada cop que s\'obri Cortex</string>
+    <string name="pref_update_check_summary">Versió instal·lada: %1$s</string>
 </resources>

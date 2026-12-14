@@ -271,6 +271,68 @@ object UpdateManager {
             .showInChrome()
     }
 
+    /** The setting that turns the offer at startup (offerAtStartup) on and off. */
+    const val PREF_PROMPT_ON_START = "update_prompt_on_start"
+
+    // Set once the offer at startup was made in this process: not again when the activity is
+    // recreated (a rotation, a theme or language change), only the next time Cortex is started
+    @Volatile
+    private var startupOfferMade = false
+
+    /**
+     * When Cortex starts and a newer version is out, it is offered right away, with its notes and a
+     * button that downloads and installs it: most people never found the update button of the
+     * drawer or the settings, and stayed on old versions. Once per start of the app, unless turned off
+     * in the settings (PREF_PROMPT_ON_START). [canShow] is asked when the answer arrives: false while
+     * something else must not be interrupted (the first installation of the system). [onResult]
+     * gets whether an update is out, for the drawer's red dot.
+     */
+    fun offerAtStartup(activity: Activity, canShow: () -> Boolean, onResult: (Boolean) -> Unit) {
+        checkForUpdate(activity) { available, info, _ ->
+            if (activity.isFinishing || activity.isDestroyed) return@checkForUpdate
+            onResult(available)
+            if (!available || info == null || startupOfferMade) return@checkForUpdate
+            val enabled = androidx.preference.PreferenceManager.getDefaultSharedPreferences(activity)
+                .getBoolean(PREF_PROMPT_ON_START, true)
+            if (!enabled || isDownloading.get() || !canShow()) return@checkForUpdate
+            startupOfferMade = true
+            showUpdateDialog(activity, info)
+        }
+    }
+
+    /**
+     * The check a person asks for (the drawer's update button, the settings' item): the dialog to
+     * update, the one that says Cortex is up to date, or why the check failed. [onResult] gets
+     * whether an update is out.
+     */
+    fun checkInteractively(activity: Activity, onResult: ((Boolean) -> Unit)? = null) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.packageManager.canRequestPackageInstalls()) {
+            Toast.makeText(activity, activity.getString(R.string.update_allow_unknown_sources), Toast.LENGTH_LONG).show()
+            openUnknownAppSourcesSettings(activity)
+            return
+        }
+        val cached = cachedReleaseInfo
+        if (isUpdateAvailable && cached != null) {
+            showUpdateDialog(activity, cached)
+            return
+        }
+        val checkingToast = Toast.makeText(activity, R.string.update_checking, Toast.LENGTH_SHORT)
+        checkingToast.show()
+        checkForUpdate(activity) { isAvailable, info, error ->
+            if (activity.isFinishing || activity.isDestroyed) return@checkForUpdate
+            checkingToast.cancel()
+            if (isAvailable && info != null) {
+                onResult?.invoke(true)
+                showUpdateDialog(activity, info)
+            } else if (error != null) {
+                Toast.makeText(activity, activity.getString(R.string.update_check_failed, error), Toast.LENGTH_LONG).show()
+            } else {
+                onResult?.invoke(false)
+                showUpToDateDialog(activity, info?.tagName)
+            }
+        }
+    }
+
     fun showUpToDateDialog(activity: Activity, latestVersionTag: String?) {
         if (activity.isFinishing || activity.isDestroyed) return
 

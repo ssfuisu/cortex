@@ -237,12 +237,99 @@ static ssize_t handle_proc_self_exe(char *buf, size_t bufsiz) {
     return -1;
 }
 
+// How many directories the relative path p climbs above the one it starts from, by name ("../x" 1,
+// "a/../../.." 2), or 0.
+static int relative_path_climb(const char *p) {
+    int depth = 0, lowest = 0;
+    const char *c = p;
+    while (*c) {
+        while (*c == '/') c++;
+        if (!*c) break;
+        const char *e = c;
+        while (*e && *e != '/') e++;
+        size_t n = (size_t)(e - c);
+        if (n == 2 && c[0] == '.' && c[1] == '.') {
+            if (--depth < lowest) lowest = depth;
+        } else if (!(n == 1 && c[0] == '.')) {
+            depth++;
+        }
+        c = e;
+    }
+    return -lowest;
+}
+
+// A relative path whose ".." reach the rootfs's "/" from a directory in the rootfs. Programs work
+// out such paths against the directory as they see it, "/home/cortex/app", while the kernel follows
+// them from the real one, a few directories deeper: gyp's "../../../../../../../data/data/<app>/...",
+// made from the real path of a file in $HOME, ended in a directory under the rootfs and GNU make
+// failed with "No such file or directory" (#98). Such a path is put together with the directory as
+// the program sees it, as an absolute path, and mapped like one; any other is left to the kernel.
+static const char *rewrite_climbing_relative_path(int dirfd, const char *path, char *buffer, size_t bufsize) {
+    if (!path || path[0] == '/' || path[0] == '\0' || !strstr(path, "..")) return path;
+    int climb = relative_path_climb(path);
+    if (climb <= 0) return path;
+    init_cortex_hook();
+    if (g_cortex_root_len == 0) return path;
+    char dir[PATH_MAX];
+    long n;
+    if (dirfd == AT_FDCWD) {
+        n = syscall(SYS_getcwd, dir, sizeof(dir));
+        if (n <= 0) return path;
+        n = (long)strnlen(dir, sizeof(dir));
+    } else {
+        if (dirfd < 0) return path;
+        char link[32];
+        snprintf(link, sizeof(link), "/proc/self/fd/%d", dirfd);
+        n = syscall(SYS_readlinkat, (long)AT_FDCWD, (long)link, (long)dir, (long)(sizeof(dir) - 1), 0L, 0L);
+        if (n <= 0 || dir[0] != '/') return path;
+        dir[n] = '\0';
+    }
+    size_t pre = rootfs_prefix_len(dir);
+    if (pre == 0) return path;
+    const char *vdir = dir + pre;
+    int depth = 0;
+    for (const char *c = vdir; *c; ) {
+        while (*c == '/') c++;
+        if (!*c) break;
+        depth++;
+        while (*c && *c != '/') c++;
+    }
+    // Above the directories under the rootfs's "/" the kernel and the program part ways; below it
+    // they reach the same directory.
+    if (climb < depth) return path;
+    char joined[PATH_MAX];
+    size_t used = cortex_append(joined, sizeof(joined), 0, "/", 1);
+    used = cortex_append(joined, sizeof(joined), used, vdir, strlen(vdir));
+    used = cortex_append(joined, sizeof(joined), used, "/", 1);
+    size_t plen = strlen(path);
+    if (used + plen >= sizeof(joined)) return path;
+    cortex_append(joined, sizeof(joined), used, path, plen);
+    normalize_path(joined);
+    const char *r = rewrite_path_in_root(joined, buffer, bufsize);
+    if (r == joined) {
+        size_t jl = strlen(joined);
+        if (jl >= bufsize) return path;
+        memcpy(buffer, joined, jl + 1);
+        return buffer;
+    }
+    return r;
+}
+
 static const char *rewrite_path(const char *path, char *buffer, size_t bufsize) {
     if (!path) return NULL;
-    // Relative paths must NEVER be rewritten to rootfs root
-    if (path[0] != '/') return path;
+    // A relative path is the kernel's to follow from the working directory, unless it reaches
+    // the rootfs's "/" from there (see rewrite_climbing_relative_path).
+    if (path[0] != '/') return rewrite_climbing_relative_path(AT_FDCWD, path, buffer, bufsize);
     init_cortex_hook();
     return rewrite_path_in_root(path, buffer, bufsize);
+}
+
+// rewrite_path for the path of an *at call: an absolute path is mapped, a relative one only when it
+// reaches the rootfs's "/" from dirfd.
+static const char *rewrite_path_at(int dirfd, const char *path, char *buffer, size_t bufsize) {
+    if (!path) return NULL;
+    if (path[0] == '/') return rewrite_path(path, buffer, bufsize);
+    return rewrite_climbing_relative_path(dirfd, path, buffer, bufsize);
 }
 
 // Whether the rootfs keeps bin (pair CORTEX_USRMERGE_BIN) or sbin as a symlink into /usr, as

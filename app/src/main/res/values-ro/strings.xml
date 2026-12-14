@@ -131,4 +131,8 @@
     <string name="desktop_retry">Reîncearcă</string>
     <string name="desktop_key_keyboard">Tastatură</string>
     <string name="desktop_stop">Oprește</string>
+    <string name="pref_cat_updates">Actualizări</string>
+    <string name="pref_update_prompt_title">Anunță la pornire</string>
+    <string name="pref_update_prompt_summary">Când apare o versiune nouă, este propusă la fiecare deschidere a Cortex</string>
+    <string name="pref_update_check_summary">Versiune instalată: %1$s</string>
 </resources>

@@ -131,4 +131,8 @@
     <string name="desktop_retry">Thử lại</string>
     <string name="desktop_key_keyboard">Bàn phím</string>
     <string name="desktop_stop">Dừng</string>
+    <string name="pref_cat_updates">Cập nhật</string>
+    <string name="pref_update_prompt_title">Thông báo khi mở</string>
+    <string name="pref_update_prompt_summary">Khi có phiên bản mới, ứng dụng sẽ đề xuất mỗi lần mở Cortex</string>
+    <string name="pref_update_check_summary">Phiên bản đã cài: %1$s</string>
 </resources>

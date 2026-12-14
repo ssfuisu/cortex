@@ -46,6 +46,12 @@ target_compile_options(
     "-O2"
 )
 
+# The code that static programs' execve calls are sent to (exec_sites.h) keeps only the general
+# registers of the program: it must not use the vector ones
+if(CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
+    target_compile_options(cortex-exec PRIVATE "-mgeneral-regs-only")
+endif()
+
 target_link_options(
     cortex-exec
     PRIVATE

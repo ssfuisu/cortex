@@ -131,4 +131,8 @@
     <string name="desktop_retry">Yenidən cəhd et</string>
     <string name="desktop_key_keyboard">Klaviatura</string>
     <string name="desktop_stop">Dayandır</string>
+    <string name="pref_cat_updates">Yeniləmələr</string>
+    <string name="pref_update_prompt_title">Açılışda bildir</string>
+    <string name="pref_update_prompt_summary">Yeni versiya çıxanda Cortex hər açılanda təklif edilsin</string>
+    <string name="pref_update_check_summary">Quraşdırılmış versiya: %1$s</string>
 </resources>

@@ -131,4 +131,8 @@
     <string name="desktop_retry">تلاش دوباره</string>
     <string name="desktop_key_keyboard">صفحه‌کلید</string>
     <string name="desktop_stop">توقف</string>
+    <string name="pref_cat_updates">به‌روزرسانی‌ها</string>
+    <string name="pref_update_prompt_title">اعلان هنگام شروع</string>
+    <string name="pref_update_prompt_summary">وقتی نسخهٔ جدیدی منتشر شود، هر بار که Cortex باز می‌شود پیشنهاد می‌شود</string>
+    <string name="pref_update_check_summary">نسخهٔ نصب‌شده: %1$s</string>
 </resources>

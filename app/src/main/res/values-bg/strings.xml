@@ -131,4 +131,8 @@
     <string name="desktop_retry">Опитай пак</string>
     <string name="desktop_key_keyboard">Клавиатура</string>
     <string name="desktop_stop">Спиране</string>
+    <string name="pref_cat_updates">Актуализации</string>
+    <string name="pref_update_prompt_title">Известие при стартиране</string>
+    <string name="pref_update_prompt_summary">Когато излезе нова версия, тя се предлага при всяко отваряне на Cortex</string>
+    <string name="pref_update_check_summary">Инсталирана версия: %1$s</string>
 </resources>

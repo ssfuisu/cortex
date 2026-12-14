@@ -131,4 +131,8 @@
     <string name="desktop_retry">Pokušaj ponovno</string>
     <string name="desktop_key_keyboard">Tipkovnica</string>
     <string name="desktop_stop">Zaustavi</string>
+    <string name="pref_cat_updates">Ažuriranja</string>
+    <string name="pref_update_prompt_title">Obavijesti pri pokretanju</string>
+    <string name="pref_update_prompt_summary">Kad izađe nova verzija, nudi se pri svakom otvaranju Cortexa</string>
+    <string name="pref_update_check_summary">Instalirana verzija: %1$s</string>
 </resources>

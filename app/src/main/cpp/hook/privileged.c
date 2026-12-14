@@ -149,7 +149,7 @@ int lchown(const char *pathname, uid_t owner, gid_t group) {
 }
 int fchownat(int dirfd, const char *pathname, uid_t owner, gid_t group, int flags) {
     char buf[PATH_MAX];
-    const char *target = (pathname && pathname[0] == '/') ? rewrite_path(pathname, buf, sizeof(buf)) : pathname;
+    const char *target = rewrite_path_at(dirfd, pathname, buf, sizeof(buf));
     if (!target) {
         errno = EFAULT;
         return -1;
@@ -170,7 +170,7 @@ int mknodat(int dirfd, const char *pathname, mode_t mode, dev_t dev) {
         return -1;
     }
     char buf[PATH_MAX];
-    const char *target = (pathname[0] == '/') ? rewrite_path(pathname, buf, sizeof(buf)) : pathname;
+    const char *target = rewrite_path_at(dirfd, pathname, buf, sizeof(buf));
     // A file type of 0 means a regular file, as in mknod(2), which also fails with EEXIST instead
     // of touching an existing file.
     if (S_ISREG(mode) || (mode & S_IFMT) == 0) {
@@ -202,7 +202,7 @@ int mkfifoat(int dirfd, const char *pathname, mode_t mode) {
         return -1;
     }
     char buf[PATH_MAX];
-    const char *target = (pathname[0] == '/') ? rewrite_path(pathname, buf, sizeof(buf)) : pathname;
+    const char *target = rewrite_path_at(dirfd, pathname, buf, sizeof(buf));
     if (orig_mkfifoat) {
         return orig_mkfifoat(dirfd, target, mode);
     }

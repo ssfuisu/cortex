@@ -38,7 +38,7 @@ int faccessat(int dirfd, const char *pathname, int mode, int flags) {
     // writing then failed at the write.
     if (mode & W_OK) {
         char wbuf[PATH_MAX];
-        const char *target = pathname[0] == '/' ? rewrite_path(pathname, wbuf, sizeof(wbuf)) : pathname;
+        const char *target = rewrite_path_at(dirfd, pathname, wbuf, sizeof(wbuf));
         if (target && cortex_libc_syscall(SYS_faccessat, dirfd, target, W_OK) != 0) {
             int e = errno;
             if (e == EROFS || e == ETXTBSY) {
@@ -125,7 +125,7 @@ int fchmodat(int dirfd, const char *pathname, mode_t mode, int flags) {
     if (!orig_fchmodat) orig_fchmodat = (int (*)(int, const char *, mode_t, int))dlsym(RTLD_NEXT, "fchmodat");
     if (!orig_fchmodat) return -1;
     char buf[PATH_MAX];
-    const char *target = (pathname && pathname[0] == '/') ? rewrite_path(pathname, buf, sizeof(buf)) : pathname;
+    const char *target = rewrite_path_at(dirfd, pathname, buf, sizeof(buf));
     int ret = orig_fchmodat(dirfd, target, mode, flags);
     if (ret != 0 && ((mode & 06000) != 0 || errno == EPERM || errno == EACCES || errno == ENOSYS)) {
         ret = orig_fchmodat(dirfd, target, mode & 01777, flags);
@@ -166,7 +166,7 @@ int unlinkat(int dirfd, const char *pathname, int flags) {
     static int (*orig_unlinkat)(int, const char *, int) = NULL;
     if (!orig_unlinkat) orig_unlinkat = (int (*)(int, const char *, int))dlsym(RTLD_NEXT, "unlinkat");
     char buf[PATH_MAX];
-    const char *target = (pathname && pathname[0] == '/') ? rewrite_path(pathname, buf, sizeof(buf)) : pathname;
+    const char *target = rewrite_path_at(dirfd, pathname, buf, sizeof(buf));
     dev_t hl_dev = 0;
     ino_t hl_ino = 0;
     int hardlinked = 0, mapped_socket = 0;
@@ -225,7 +225,7 @@ int mkdirat(int dirfd, const char *pathname, mode_t mode) {
     static int (*orig_mkdirat)(int, const char *, mode_t) = NULL;
     if (!orig_mkdirat) orig_mkdirat = (int (*)(int, const char *, mode_t))dlsym(RTLD_NEXT, "mkdirat");
     char buf[PATH_MAX];
-    const char *target = (pathname && pathname[0] == '/') ? rewrite_path(pathname, buf, sizeof(buf)) : pathname;
+    const char *target = rewrite_path_at(dirfd, pathname, buf, sizeof(buf));
     int ret = orig_mkdirat(dirfd, target, mode | NEW_DIR_OWNER_RIGHTS);
     if (ret != 0 && refused_in_repaired_dir(dirfd, target)) ret = orig_mkdirat(dirfd, target, mode | NEW_DIR_OWNER_RIGHTS);
     if (ret == 0) ow_record_new_at(dirfd, target, AT_SYMLINK_NOFOLLOW);
@@ -280,8 +280,8 @@ int renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpat
     if (!orig_renameat) orig_renameat = (int (*)(int, const char *, int, const char *))dlsym(RTLD_NEXT, "renameat");
     char buf1[PATH_MAX];
     char buf2[PATH_MAX];
-    const char *target_old = (oldpath && oldpath[0] == '/') ? rewrite_path(oldpath, buf1, sizeof(buf1)) : oldpath;
-    const char *target_new = (newpath && newpath[0] == '/') ? rewrite_path(newpath, buf2, sizeof(buf2)) : newpath;
+    const char *target_old = rewrite_path_at(olddirfd, oldpath, buf1, sizeof(buf1));
+    const char *target_new = rewrite_path_at(newdirfd, newpath, buf2, sizeof(buf2));
     dev_t hl_dev = 0;
     ino_t hl_ino = 0;
     int hardlinked = lookup_emulated_hardlink_at(newdirfd, target_new, &hl_dev, &hl_ino);
@@ -330,8 +330,8 @@ int renameat2(int olddirfd, const char *oldpath, int newdirfd, const char *newpa
     }
     char buf1[PATH_MAX];
     char buf2[PATH_MAX];
-    const char *target_old = (oldpath && oldpath[0] == '/') ? rewrite_path(oldpath, buf1, sizeof(buf1)) : oldpath;
-    const char *target_new = (newpath && newpath[0] == '/') ? rewrite_path(newpath, buf2, sizeof(buf2)) : newpath;
+    const char *target_old = rewrite_path_at(olddirfd, oldpath, buf1, sizeof(buf1));
+    const char *target_new = rewrite_path_at(newdirfd, newpath, buf2, sizeof(buf2));
     dev_t hl_dev = 0;
     ino_t hl_ino = 0;
     // RENAME_EXCHANGE keeps both files, so nothing is replaced.
@@ -412,7 +412,7 @@ ssize_t readlinkat(int dirfd, const char *pathname, char *buf, size_t bufsiz) {
     static ssize_t (*orig_readlinkat)(int, const char *, char *, size_t) = NULL;
     if (!orig_readlinkat) orig_readlinkat = (ssize_t (*)(int, const char *, char *, size_t))dlsym(RTLD_NEXT, "readlinkat");
     char pbuf[PATH_MAX];
-    const char *target = (pathname && pathname[0] == '/') ? rewrite_path(pathname, pbuf, sizeof(pbuf)) : pathname;
+    const char *target = rewrite_path_at(dirfd, pathname, pbuf, sizeof(pbuf));
     char full[PATH_MAX];
     char *into = bufsiz < sizeof(full) ? full : buf;
     size_t into_size = bufsiz < sizeof(full) ? sizeof(full) : bufsiz;
@@ -561,8 +561,8 @@ int linkat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath,
     static int (*orig_linkat)(int, const char *, int, const char *, int) = NULL;
     if (!orig_linkat) orig_linkat = (int (*)(int, const char *, int, const char *, int))dlsym(RTLD_NEXT, "linkat");
     char obuf[PATH_MAX], nbuf[PATH_MAX];
-    const char *rold = (oldpath && oldpath[0] == '/') ? rewrite_path(oldpath, obuf, sizeof(obuf)) : oldpath;
-    const char *rnew = (newpath && newpath[0] == '/') ? rewrite_path(newpath, nbuf, sizeof(nbuf)) : newpath;
+    const char *rold = rewrite_path_at(olddirfd, oldpath, obuf, sizeof(obuf));
+    const char *rnew = rewrite_path_at(newdirfd, newpath, nbuf, sizeof(nbuf));
     int ret = orig_linkat ? orig_linkat(olddirfd, rold, newdirfd, rnew, flags) : -1;
     if (ret != 0 && orig_linkat && refused_in_repaired_dir(newdirfd, rnew)) ret = orig_linkat(olddirfd, rold, newdirfd, rnew, flags);
     if (ret != 0 && (errno == EXDEV || errno == EPERM || errno == EACCES || errno == ENOTSUP || errno == ENOSYS)) {
@@ -605,7 +605,7 @@ int futimesat(int dirfd, const char *pathname, const struct timeval times[2]) {
     static int (*orig_futimesat)(int, const char *, const struct timeval[2]) = NULL;
     if (!orig_futimesat) orig_futimesat = (int (*)(int, const char *, const struct timeval[2]))cortex_next((void *)futimesat, "futimesat");
     char buf[PATH_MAX];
-    const char *target = (pathname && pathname[0] == '/') ? rewrite_path(pathname, buf, sizeof(buf)) : pathname;
+    const char *target = rewrite_path_at(dirfd, pathname, buf, sizeof(buf));
     return orig_futimesat ? orig_futimesat(dirfd, target, times) : -1;
 }
 
@@ -613,7 +613,7 @@ int utimensat(int dirfd, const char *pathname, const struct timespec times[2], i
     static int (*orig_utimensat)(int, const char *, const struct timespec[2], int) = NULL;
     if (!orig_utimensat) orig_utimensat = (int (*)(int, const char *, const struct timespec[2], int))cortex_next((void *)utimensat, "utimensat");
     char buf[PATH_MAX];
-    const char *target = (pathname && pathname[0] == '/') ? rewrite_path(pathname, buf, sizeof(buf)) : pathname;
+    const char *target = rewrite_path_at(dirfd, pathname, buf, sizeof(buf));
     return orig_utimensat ? orig_utimensat(dirfd, target, times, flags) : -1;
 }
 

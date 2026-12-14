@@ -131,4 +131,8 @@
     <string name="desktop_retry">ફરી પ્રયાસ કરો</string>
     <string name="desktop_key_keyboard">કીબોર્ડ</string>
     <string name="desktop_stop">રોકો</string>
+    <string name="pref_cat_updates">અપડેટ્સ</string>
+    <string name="pref_update_prompt_title">શરૂઆતમાં સૂચના આપો</string>
+    <string name="pref_update_prompt_summary">નવું સંસ્કરણ આવે ત્યારે Cortex દર વખતે ખુલે ત્યારે તે બતાવવામાં આવશે</string>
+    <string name="pref_update_check_summary">ઇન્સ્ટોલ કરેલું સંસ્કરણ: %1$s</string>
 </resources>

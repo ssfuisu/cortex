@@ -4,6 +4,50 @@ What changed in each version of Cortex Terminal, newest first. The release workf
 of a GitHub release from the section of its version here. Older versions are described on the
 [GitHub releases](https://github.com/ssfuisu/cortex/releases) page.
 
+## 1.30.5 (2026-12-14)
+
+### New
+
+- **New versions are offered when Cortex opens.** When a newer release is out, a dialog shows its
+  notes as the app starts, with a button that downloads and installs it. Once per start of the app;
+  it can be turned off in Settings → Updates, where "Check for updates" is now too (with the
+  version installed).
+- **One D-Bus session bus and GNOME Keyring for every terminal**
+  ([#97](https://github.com/ssfuisu/cortex/issues/97)). When `dbus-daemon` is installed, the first
+  terminal starts a session bus that all others share (`DBUS_SESSION_BUS_ADDRESS` is set), and with
+  `gnome-keyring` installed the Secret Service runs on it: libsecret, `secret-tool`, Python's
+  `keyring`, the `keyring` crate, VS Code and `git-credential-libsecret` keep their secrets across
+  terminals. A login keyring with a password is unlocked with `cortex-session-bus unlock`;
+  `cortex-session-bus status` and `stop` show and end them.
+
+### Fixed
+
+- **Codex could not run any command** ([#99](https://github.com/ssfuisu/cortex/issues/99)). Codex is a
+  static musl program: the hook is never loaded into it, so its `posix_spawn` of `/bin/bash` went to
+  Android (`/lib/ld-linux-aarch64.so.1: not found`, `cannot open target ELF`). The hook now finds
+  where a static AArch64 program calls `execve`, and the runner (`libcortex-exec.so`) makes those
+  calls start the program the way Cortex starts every program, also for `/proc/self/exe` (Codex's
+  sandbox helper). `codex exec` runs its commands, with and without unified exec and with a TTY.
+  The same goes for every static program (BusyBox, `gcc -static`, Rust musl builds). Codex's own
+  sandbox needs bubblewrap and Linux namespaces, which Android does not give apps: use
+  `--dangerously-bypass-approvals-and-sandbox` (or `sandbox_mode = "danger-full-access"`).
+- **The NDK's ARM64 clang, lld and llvm-* work fully**
+  ([#90](https://github.com/ssfuisu/cortex/issues/90)). These are musl programs that load their own
+  loader. The runner now loads `libc_musl.so` for them and routes its system calls: Ubuntu paths
+  (`/home/...`) are found, `/proc/self/exe` names the program (clang finds its headers and the
+  sysroot by itself), and the programs they start run (the clang driver starting `ld.lld`). Checked
+  with NDK r31 beta1: compiling and linking C and C++ executables and shared libraries for Android.
+- **`sudo` ran Ubuntu's real sudo when `//bin` or `/usr/bin` came first in `PATH`**
+  ([#96](https://github.com/ssfuisu/cortex/issues/96)): "no new privileges" errors. However it is
+  spelled (`//bin/sudo`, `/usr/bin/./sudo`, `/sbin/su`), `sudo` and `su` now start Cortex's own.
+- **node-gyp and GNU Make failed on relative paths that climb to the top**
+  ([#98](https://github.com/ssfuisu/cortex/issues/98)): `../../../../usr/include/node` from a project
+  went above Cortex's root, so native Node.js modules did not build. A relative path that climbs to
+  the root is now followed as the program sees it, for every call that takes one (and with a
+  directory descriptor).
+- The code of a static AArch64 program is now read 8 MB at a time when it is prepared, instead of
+  all at once: one with more than 256 MB of code was left as it was.
+
 ## 1.30.4 (2026-12-12)
 
 ### Fixed

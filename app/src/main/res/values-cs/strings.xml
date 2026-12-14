@@ -131,4 +131,8 @@
     <string name="desktop_retry">Zkusit znovu</string>
     <string name="desktop_key_keyboard">Klávesnice</string>
     <string name="desktop_stop">Zastavit</string>
+    <string name="pref_cat_updates">Aktualizace</string>
+    <string name="pref_update_prompt_title">Upozornit při spuštění</string>
+    <string name="pref_update_prompt_summary">Když vyjde nová verze, nabídne se při každém otevření Cortexu</string>
+    <string name="pref_update_check_summary">Nainstalovaná verze: %1$s</string>
 </resources>

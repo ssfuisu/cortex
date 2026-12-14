@@ -1620,6 +1620,13 @@ object BootstrapManager {
                 "    elif [ -S /tmp/.cortex-desktop/pulse.sock ]; then\n" +
                 "        export PULSE_SERVER=\"unix:/tmp/.cortex-desktop/pulse.sock\"\n" +
                 "    fi\n" +
+                "fi\n" +
+                "# One D-Bus session bus for every terminal, with GNOME Keyring's Secret Service when it is\n" +
+                "# installed (cortex-session-bus). The desktop's terminals keep the desktop's bus.\n" +
+                "if [ -z \"\${DBUS_SESSION_BUS_ADDRESS:-}\" ] && [ -x /usr/local/bin/cortex-session-bus ] && command -v dbus-daemon >/dev/null 2>&1; then\n" +
+                "    __cortex_bus=\"\$(/usr/local/bin/cortex-session-bus ensure 2>/dev/null)\"\n" +
+                "    [ -n \"\$__cortex_bus\" ] && export DBUS_SESSION_BUS_ADDRESS=\"\$__cortex_bus\"\n" +
+                "    unset __cortex_bus\n" +
                 "fi\n"
             FileInstaller.install(envSh, envContent, 420) // 0644
         } catch (e: Exception) {

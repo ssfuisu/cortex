@@ -131,4 +131,8 @@
     <string name="desktop_retry">Ξανά</string>
     <string name="desktop_key_keyboard">Πληκτρολόγιο</string>
     <string name="desktop_stop">Διακοπή</string>
+    <string name="pref_cat_updates">Ενημερώσεις</string>
+    <string name="pref_update_prompt_title">Ειδοποίηση κατά την εκκίνηση</string>
+    <string name="pref_update_prompt_summary">Όταν κυκλοφορεί νέα έκδοση, προτείνεται κάθε φορά που ανοίγει το Cortex</string>
+    <string name="pref_update_check_summary">Εγκατεστημένη έκδοση: %1$s</string>
 </resources>

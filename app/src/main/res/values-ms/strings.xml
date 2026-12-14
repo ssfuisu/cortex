@@ -131,4 +131,8 @@
     <string name="desktop_retry">Cuba lagi</string>
     <string name="desktop_key_keyboard">Papan kekunci</string>
     <string name="desktop_stop">Henti</string>
+    <string name="pref_cat_updates">Kemas kini</string>
+    <string name="pref_update_prompt_title">Maklumkan semasa dibuka</string>
+    <string name="pref_update_prompt_summary">Apabila versi baharu keluar, ia ditawarkan setiap kali Cortex dibuka</string>
+    <string name="pref_update_check_summary">Versi dipasang: %1$s</string>
 </resources>
