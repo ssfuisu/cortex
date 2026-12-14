@@ -312,13 +312,14 @@ object ShellScriptsInstaller {
 
     /**
      * Installs cortex-api (Android features for the shell) and what uses it: notify-send, cortex-sshd,
-     * cortex-desktop (the X11 desktop) and
+     * cortex-desktop (the X11 desktop), cortex-session-bus (the terminals' D-Bus session bus and keyring) and
      * the clipboard commands that editors look for (termux-clipboard-get/-set, one script by two names).
      */
     private fun ensureApiTools(localBin: File, context: Context?) {
         val tools = listOf(
             "cortex-api" to "cortex-api.sh",
             "cortex-audio" to "cortex-audio.sh",
+            "cortex-session-bus" to "cortex-session-bus.sh",
             "notify-send" to "notify-send.sh",
             "cortex-sshd" to "cortex-sshd.sh",
             "cortex-desktop" to "cortex-desktop.sh",

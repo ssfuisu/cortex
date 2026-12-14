@@ -131,4 +131,8 @@
     <string name="desktop_retry">ลองอีกครั้ง</string>
     <string name="desktop_key_keyboard">แป้นพิมพ์</string>
     <string name="desktop_stop">หยุด</string>
+    <string name="pref_cat_updates">อัปเดต</string>
+    <string name="pref_update_prompt_title">แจ้งเมื่อเปิดแอป</string>
+    <string name="pref_update_prompt_summary">เมื่อมีเวอร์ชันใหม่ จะเสนอให้ทุกครั้งที่เปิด Cortex</string>
+    <string name="pref_update_check_summary">เวอร์ชันที่ติดตั้ง: %1$s</string>
 </resources>

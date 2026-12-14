@@ -1,0 +1,1 @@
+New: new versions are offered when Cortex opens (can be turned off in Settings → Updates). One D-Bus session bus and GNOME Keyring for all terminals. Fixed: Codex can run commands; the NDK's ARM64 clang and lld work fully; sudo always starts Cortex's own; node-gyp and make with relative paths to the top.

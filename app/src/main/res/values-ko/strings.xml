@@ -131,4 +131,8 @@
     <string name="desktop_retry">다시 시도</string>
     <string name="desktop_key_keyboard">키보드</string>
     <string name="desktop_stop">중지</string>
+    <string name="pref_cat_updates">업데이트</string>
+    <string name="pref_update_prompt_title">시작 시 알림</string>
+    <string name="pref_update_prompt_summary">새 버전이 나오면 Cortex를 열 때마다 안내합니다</string>
+    <string name="pref_update_check_summary">설치된 버전: %1$s</string>
 </resources>

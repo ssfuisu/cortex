@@ -131,4 +131,8 @@
     <string name="desktop_retry">Prøv igen</string>
     <string name="desktop_key_keyboard">Tastatur</string>
     <string name="desktop_stop">Stop</string>
+    <string name="pref_cat_updates">Opdateringer</string>
+    <string name="pref_update_prompt_title">Giv besked ved start</string>
+    <string name="pref_update_prompt_summary">Når en ny version udkommer, tilbydes den hver gang Cortex åbnes</string>
+    <string name="pref_update_check_summary">Installeret version: %1$s</string>
 </resources>

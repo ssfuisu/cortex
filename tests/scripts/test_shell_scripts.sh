@@ -27,7 +27,7 @@ cleanup() {
 trap cleanup EXIT
 
 echo "=== 0. Checking LF line endings and syntax ==="
-for script_name in reload.sh service.sh systemctl.sh systemd-sysusers.sh su.sh cortex-shell.sh cortex-backup.sh cortex-api.sh cortex-audio.sh notify-send.sh apt-autoupdate.sh cortex-sshd.sh cortex-desktop.sh termux-clipboard.sh bwrap.sh; do
+for script_name in reload.sh service.sh systemctl.sh systemd-sysusers.sh su.sh cortex-shell.sh cortex-backup.sh cortex-api.sh cortex-audio.sh cortex-session-bus.sh notify-send.sh apt-autoupdate.sh cortex-sshd.sh cortex-desktop.sh termux-clipboard.sh bwrap.sh; do
     script_path="$ASSETS_SCRIPTS/$script_name"
     if LC_ALL=C grep -q $'\r' "$script_path"; then
         fail "$script_name contains CRLF line endings"
@@ -1269,6 +1269,64 @@ if [[ "$REMOVE_CALL" == *" xfce4 "* ]] && [[ "$REMOVE_CALL" != *" 7zip"* ]] && [
     pass "cortex-desktop remove leaves what the user had or installed afterwards"
 else
     fail "cortex-desktop remove: $REMOVE_CALL"
+fi
+
+echo "=== 6f. Testing cortex-session-bus.sh (one D-Bus session bus and keyring for all terminals, #97) ==="
+BUS_SH="$ASSETS_SCRIPTS/cortex-session-bus.sh"
+if command -v dbus-daemon >/dev/null 2>&1 && command -v dbus-send >/dev/null 2>&1; then
+    BSTATE="$TEST_TMP/sb"
+    KBIN="$TEST_TMP/sb_bin"
+    mkdir -p "$KBIN"
+    # A stand-in for gnome-keyring-daemon: notes the password it is given and leaves a daemon behind
+    cat > "$KBIN/gnome-keyring-daemon" <<'EOS'
+#!/bin/bash
+pw="$(cat; echo x)"
+printf '%s' "${pw%x}" > "$KR_LOG.pw"
+echo start >> "$KR_LOG"
+( exec -a gnome-keyring-daemon sleep 300 ) </dev/null >/dev/null 2>&1 &
+echo "GNOME_KEYRING_CONTROL=/nowhere"
+EOS
+    chmod +x "$KBIN/gnome-keyring-daemon"
+    # Alive and not a zombie (nothing here waits for the daemons the script leaves behind)
+    sb_alive() { kill -0 "$1" 2>/dev/null && ! grep -q '^State:[[:space:]]*Z' "/proc/$1/status" 2>/dev/null; }
+    sb_() { CORTEX_SESSION_STATE="$BSTATE" KR_LOG="$TEST_TMP/kr" PATH="$KBIN:$PATH" bash "$BUS_SH" "$@"; }
+    ADDR="$(sb_ ensure 2>&1)"
+    if [ "$ADDR" = "unix:path=$BSTATE/bus" ] && [ -S "$BSTATE/bus" ] \
+        && DBUS_SESSION_BUS_ADDRESS="$ADDR" timeout 10 dbus-send --session --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames >/dev/null 2>&1 \
+        && [ "$(cat "$TEST_TMP/kr.pw")" = "$(printf '\n')" ] && [ "$(wc -l < "$TEST_TMP/kr")" = 1 ]; then
+        pass "cortex-session-bus ensure starts a session bus and the keyring (a lone Enter as its password)"
+    else
+        fail "cortex-session-bus ensure: $ADDR / $(cat "$TEST_TMP/kr" 2>/dev/null)"
+    fi
+    BUS_PID_1="$(cat "$BSTATE/bus.pid" 2>/dev/null)"
+    ADDR2="$(sb_ ensure 2>&1)"
+    if [ "$ADDR2" = "$ADDR" ] && [ "$(cat "$BSTATE/bus.pid")" = "$BUS_PID_1" ] && [ "$(wc -l < "$TEST_TMP/kr")" = 1 ]; then
+        pass "cortex-session-bus ensure in the next terminal finds the bus and keyring that run"
+    else
+        fail "cortex-session-bus ensure started them again: $ADDR2 / $(cat "$TEST_TMP/kr")"
+    fi
+    KR_PID_1="$(cat "$BSTATE/keyring.pid" 2>/dev/null)"
+    if echo "pass word" | sb_ unlock >/dev/null 2>&1 && [ "$(cat "$TEST_TMP/kr.pw")" = "pass word" ] \
+        && ! sb_alive "$KR_PID_1" && sb_alive "$(cat "$BSTATE/keyring.pid")"; then
+        pass "cortex-session-bus unlock starts the keyring again with the password"
+    else
+        fail "cortex-session-bus unlock: $(od -c "$TEST_TMP/kr.pw" | head -2)"
+    fi
+    KR_PID_2="$(cat "$BSTATE/keyring.pid" 2>/dev/null)"
+    sb_ stop
+    sleep 0.3
+    if ! sb_ status >/dev/null 2>&1 && [ ! -e "$BSTATE/bus" ] && ! sb_alive "$BUS_PID_1" && ! sb_alive "$KR_PID_2"; then
+        pass "cortex-session-bus stop ends the bus and the keyring"
+    else
+        fail "cortex-session-bus stop left them running: $(sb_ status 2>&1)"
+    fi
+    if [ -z "$(CORTEX_SESSION_STATE="$BSTATE" PATH=/nonexistent /bin/bash "$BUS_SH" ensure 2>/dev/null)" ]; then
+        pass "cortex-session-bus ensure gives no address while dbus-daemon is not installed"
+    else
+        fail "cortex-session-bus ensure without dbus-daemon gave an address"
+    fi
+else
+    echo "  [SKIP] dbus-daemon is not installed"
 fi
 
 echo "=== 7. Checking translations ==="

@@ -107,42 +107,15 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) {}
 
         layoutUpdateBadge.setOnClickListener {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
-                Toast.makeText(
-                    this,
-                    getString(R.string.update_allow_unknown_sources),
-                    Toast.LENGTH_LONG
-                ).show()
-                UpdateManager.openUnknownAppSourcesSettings(this)
-                return@setOnClickListener
-            }
-            val cached = UpdateManager.cachedReleaseInfo
-            if (UpdateManager.isUpdateAvailable && cached != null) {
-                UpdateManager.showUpdateDialog(this, cached)
-            } else {
-                val checkingToast = Toast.makeText(this, R.string.update_checking, Toast.LENGTH_SHORT)
-                checkingToast.show()
-                UpdateManager.checkForUpdate(this) { isAvailable, info, error ->
-                    if (isFinishing || isDestroyed) return@checkForUpdate
-                    checkingToast.cancel()
-                    if (isAvailable && info != null) {
-                        updateRedDot.visibility = android.view.View.VISIBLE
-                        UpdateManager.showUpdateDialog(this, info)
-                    } else if (error != null) {
-                        Toast.makeText(this, getString(R.string.update_check_failed, error), Toast.LENGTH_LONG).show()
-                    } else {
-                        updateRedDot.visibility = android.view.View.GONE
-                        UpdateManager.showUpToDateDialog(this, info?.tagName)
-                    }
-                }
+            UpdateManager.checkInteractively(this) { available ->
+                updateRedDot.visibility = if (available) android.view.View.VISIBLE else android.view.View.GONE
             }
         }
 
         UpdateManager.cleanUpdates(this)
-        UpdateManager.checkForUpdate(this) { isAvailable, _, _ ->
-            if (!isFinishing && !isDestroyed) {
-                updateRedDot.visibility = if (isAvailable) android.view.View.VISIBLE else android.view.View.GONE
-            }
+        // A newer version is offered as Cortex opens (not while the system is being installed)
+        UpdateManager.offerAtStartup(this, canShow = { bootstrapDialog?.isShowing != true }) { isAvailable ->
+            updateRedDot.visibility = if (isAvailable) android.view.View.VISIBLE else android.view.View.GONE
         }
 
         terminalView.onTerminalTouchWhenDrawerOpen = {

@@ -131,4 +131,8 @@
     <string name="desktop_retry">Қайталау</string>
     <string name="desktop_key_keyboard">Пернетақта</string>
     <string name="desktop_stop">Тоқтату</string>
+    <string name="pref_cat_updates">Жаңартулар</string>
+    <string name="pref_update_prompt_title">Іске қосқанда хабарлау</string>
+    <string name="pref_update_prompt_summary">Жаңа нұсқа шыққанда, Cortex ашылған сайын ұсынылады</string>
+    <string name="pref_update_check_summary">Орнатылған нұсқа: %1$s</string>
 </resources>

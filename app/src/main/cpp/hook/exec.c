@@ -270,6 +270,55 @@ static int is_ldconfig_name(const char *name) {
     return strcmp(name, "ldconfig") == 0 || strcmp(name, "ldconfig.real") == 0;
 }
 
+// Ubuntu's own sudo and su (packages sudo, util-linux) cannot work in an app: they need setuid
+// root, and Android starts every app with "no new privileges". Cortex's sudo and su are scripts in
+// /usr/local/bin, which come first in the PATH a session starts with; a PATH that puts /bin or
+// /usr/bin first (a line some installer added to ~/.bashrc) found Ubuntu's instead: "sudo: The
+// 'no new privileges' flag is set" (#96). Whatever the PATH, starting one of those two programs
+// starts Cortex's. `path` is absolute (Ubuntu's or Android's spelling); the wrapper's Ubuntu path is
+// returned, or NULL to start `path` itself. Only an ELF file is replaced: a script put there on
+// purpose is left alone.
+static const char *privileged_wrapper(const char *path, char *buf, size_t bufsz) {
+    if (!path || g_cortex_root_len == 0) return NULL;
+    size_t pre = rootfs_prefix_len(path);
+    // "//bin/sudo" and "/usr//bin/./sudo" name it too
+    char norm[PATH_MAX];
+    size_t k = 0;
+    for (const char *c = path + pre; *c && k < sizeof(norm) - 1; c++) {
+        if (*c == '/' && c[1] == '/') continue;
+        if (*c == '/' && c[1] == '.' && (c[2] == '/' || c[2] == '\0')) { c++; continue; }
+        norm[k++] = *c;
+    }
+    norm[k] = '\0';
+    const char *u = norm;
+    if (u[0] != '/') return NULL;
+    const char *base = strrchr(u, '/');
+    if (!base) return NULL;
+    size_t dirlen = (size_t)(base - u);
+    base++;
+    if (strcmp(base, "sudo") != 0 && strcmp(base, "su") != 0) return NULL;
+    if (!((dirlen == 4 && strncmp(u, "/bin", 4) == 0) || (dirlen == 8 && strncmp(u, "/usr/bin", 8) == 0) ||
+          (dirlen == 5 && strncmp(u, "/sbin", 5) == 0) || (dirlen == 9 && strncmp(u, "/usr/sbin", 9) == 0)))
+        return NULL;
+    char real[PATH_MAX];
+    size_t n = cortex_append(real, sizeof(real), 0, g_cortex_root, g_cortex_root_len);
+    n = cortex_append(real, sizeof(real), n, u, strlen(u));
+    if (n == 0 || n >= sizeof(real) - 1) return NULL;
+    int fd = (int)syscall(SYS_openat, AT_FDCWD, real, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return NULL;
+    unsigned char magic[4] = {0};
+    ssize_t got = syscall(SYS_read, fd, magic, sizeof(magic));
+    syscall(SYS_close, fd);
+    if (got != 4 || memcmp(magic, "\x7f" "ELF", 4) != 0) return NULL;
+    int w = snprintf(buf, bufsz, "/usr/local/bin/%s", base);
+    if (w <= 0 || (size_t)w >= bufsz) return NULL;
+    n = cortex_append(real, sizeof(real), 0, g_cortex_root, g_cortex_root_len);
+    n = cortex_append(real, sizeof(real), n, buf, (size_t)w);
+    if (n == 0 || n >= sizeof(real) - 1) return NULL;
+    if (syscall(SYS_faccessat, AT_FDCWD, real, F_OK) != 0) return NULL;
+    return buf;
+}
+
 static int cortex_execve(const char *filename, char *const argv[], char *const envp[], int depth) {
     orig_execve_f_type orig_execve = real_execve();
     if (!orig_execve) {
@@ -283,10 +332,13 @@ static int cortex_execve(const char *filename, char *const argv[], char *const e
     char abs_buf[PATH_MAX];
     filename = absolutize_exec_path(filename, abs_buf, sizeof(abs_buf));
 
+    init_cortex_hook();
+    char wrapper_buf[64];
+    const char *wrapper = privileged_wrapper(filename, wrapper_buf, sizeof(wrapper_buf));
+    if (wrapper) filename = caller_path = wrapper;
+
     char buf[PATH_MAX];
     const char *target = rewrite_path(filename, buf, sizeof(buf));
-
-    init_cortex_hook();
 
     const char *f_base = (filename != NULL) ? strrchr(filename, '/') : NULL;
     f_base = (f_base != NULL) ? f_base + 1 : (filename != NULL ? filename : "");
@@ -983,10 +1035,13 @@ static int cortex_posix_spawn(pid_t *pid, const char *path,
     char abs_buf[PATH_MAX];
     path = absolutize_exec_path(path, abs_buf, sizeof(abs_buf));
 
+    init_cortex_hook();
+    char wrapper_buf[64];
+    const char *wrapper = privileged_wrapper(path, wrapper_buf, sizeof(wrapper_buf));
+    if (wrapper) path = caller_path = wrapper;
+
     char buf[PATH_MAX];
     const char *target = rewrite_path(path, buf, sizeof(buf));
-
-    init_cortex_hook();
 
     const char *f_base = (path != NULL) ? strrchr(path, '/') : NULL;
     f_base = (f_base != NULL) ? f_base + 1 : (path != NULL ? path : "");

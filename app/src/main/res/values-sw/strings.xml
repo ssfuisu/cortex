@@ -131,4 +131,8 @@
     <string name="desktop_retry">Jaribu tena</string>
     <string name="desktop_key_keyboard">Kibodi</string>
     <string name="desktop_stop">Simamisha</string>
+    <string name="pref_cat_updates">Masasisho</string>
+    <string name="pref_update_prompt_title">Arifu wakati wa kufungua</string>
+    <string name="pref_update_prompt_summary">Toleo jipya likitoka, litapendekezwa kila mara Cortex inapofunguliwa</string>
+    <string name="pref_update_check_summary">Toleo lililosakinishwa: %1$s</string>
 </resources>

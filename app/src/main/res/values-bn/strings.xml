@@ -131,4 +131,8 @@
     <string name="desktop_retry">আবার চেষ্টা করুন</string>
     <string name="desktop_key_keyboard">কিবোর্ড</string>
     <string name="desktop_stop">থামান</string>
+    <string name="pref_cat_updates">আপডেট</string>
+    <string name="pref_update_prompt_title">চালুর সময় জানান</string>
+    <string name="pref_update_prompt_summary">নতুন সংস্করণ এলে Cortex প্রতিবার খোলার সময় তা দেখানো হবে</string>
+    <string name="pref_update_check_summary">ইনস্টল করা সংস্করণ: %1$s</string>
 </resources>

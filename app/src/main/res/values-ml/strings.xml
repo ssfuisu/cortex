@@ -131,4 +131,8 @@
     <string name="desktop_retry">വീണ്ടും ശ്രമിക്കുക</string>
     <string name="desktop_key_keyboard">കീബോർഡ്</string>
     <string name="desktop_stop">നിർത്തുക</string>
+    <string name="pref_cat_updates">അപ്‌ഡേറ്റുകൾ</string>
+    <string name="pref_update_prompt_title">തുടങ്ങുമ്പോൾ അറിയിക്കുക</string>
+    <string name="pref_update_prompt_summary">പുതിയ പതിപ്പ് വന്നാൽ, Cortex തുറക്കുമ്പോഴെല്ലാം അത് നിർദ്ദേശിക്കും</string>
+    <string name="pref_update_check_summary">ഇൻസ്റ്റാൾ ചെയ്ത പതിപ്പ്: %1$s</string>
 </resources>

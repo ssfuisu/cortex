@@ -131,4 +131,8 @@
     <string name="desktop_retry">Spróbuj ponownie</string>
     <string name="desktop_key_keyboard">Klawiatura</string>
     <string name="desktop_stop">Zatrzymaj</string>
+    <string name="pref_cat_updates">Aktualizacje</string>
+    <string name="pref_update_prompt_title">Powiadamiaj przy uruchomieniu</string>
+    <string name="pref_update_prompt_summary">Gdy pojawi się nowa wersja, będzie proponowana przy każdym otwarciu Cortexa</string>
+    <string name="pref_update_check_summary">Zainstalowana wersja: %1$s</string>
 </resources>

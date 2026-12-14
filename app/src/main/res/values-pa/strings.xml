@@ -131,4 +131,8 @@
     <string name="desktop_retry">ਮੁੜ ਕੋਸ਼ਿਸ਼ ਕਰੋ</string>
     <string name="desktop_key_keyboard">ਕੀਬੋਰਡ</string>
     <string name="desktop_stop">ਰੋਕੋ</string>
+    <string name="pref_cat_updates">ਅੱਪਡੇਟ</string>
+    <string name="pref_update_prompt_title">ਸ਼ੁਰੂ ਹੋਣ ’ਤੇ ਸੂਚਿਤ ਕਰੋ</string>
+    <string name="pref_update_prompt_summary">ਨਵਾਂ ਸੰਸਕਰਣ ਆਉਣ ’ਤੇ, Cortex ਖੁੱਲ੍ਹਣ ’ਤੇ ਹਰ ਵਾਰ ਇਸਦੀ ਪੇਸ਼ਕਸ਼ ਕੀਤੀ ਜਾਵੇਗੀ</string>
+    <string name="pref_update_check_summary">ਇੰਸਟਾਲ ਕੀਤਾ ਸੰਸਕਰਣ: %1$s</string>
 </resources>

@@ -159,4 +159,8 @@
     <string name="desktop_retry">Try again</string>
     <string name="desktop_key_keyboard">Keyboard</string>
     <string name="desktop_stop">Stop</string>
+    <string name="pref_cat_updates">Updates</string>
+    <string name="pref_update_prompt_title">Notify at startup</string>
+    <string name="pref_update_prompt_summary">When a new version is out, offer it every time Cortex opens</string>
+    <string name="pref_update_check_summary">Installed version: %1$s</string>
 </resources>

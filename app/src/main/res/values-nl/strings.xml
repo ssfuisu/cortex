@@ -131,4 +131,8 @@
     <string name="desktop_retry">Opnieuw proberen</string>
     <string name="desktop_key_keyboard">Toetsenbord</string>
     <string name="desktop_stop">Stoppen</string>
+    <string name="pref_cat_updates">Updates</string>
+    <string name="pref_update_prompt_title">Melden bij het starten</string>
+    <string name="pref_update_prompt_summary">Als er een nieuwe versie is, wordt die elke keer aangeboden als Cortex opent</string>
+    <string name="pref_update_check_summary">Geïnstalleerde versie: %1$s</string>
 </resources>

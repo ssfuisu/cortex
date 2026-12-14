@@ -131,4 +131,8 @@
     <string name="desktop_retry">Yritä uudelleen</string>
     <string name="desktop_key_keyboard">Näppäimistö</string>
     <string name="desktop_stop">Pysäytä</string>
+    <string name="pref_cat_updates">Päivitykset</string>
+    <string name="pref_update_prompt_title">Ilmoita käynnistyksessä</string>
+    <string name="pref_update_prompt_summary">Kun uusi versio julkaistaan, sitä tarjotaan aina Cortexin avautuessa</string>
+    <string name="pref_update_check_summary">Asennettu versio: %1$s</string>
 </resources>

@@ -131,4 +131,8 @@
     <string name="desktop_retry">மீண்டும் முயல்</string>
     <string name="desktop_key_keyboard">விசைப்பலகை</string>
     <string name="desktop_stop">நிறுத்து</string>
+    <string name="pref_cat_updates">புதுப்பிப்புகள்</string>
+    <string name="pref_update_prompt_title">தொடக்கத்தில் தெரிவி</string>
+    <string name="pref_update_prompt_summary">புதிய பதிப்பு வந்தால், Cortex திறக்கும் ஒவ்வொரு முறையும் அது வழங்கப்படும்</string>
+    <string name="pref_update_check_summary">நிறுவிய பதிப்பு: %1$s</string>
 </resources>

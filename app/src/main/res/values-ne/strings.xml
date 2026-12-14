@@ -131,4 +131,8 @@
     <string name="desktop_retry">फेरि प्रयास गर्नुहोस्</string>
     <string name="desktop_key_keyboard">किबोर्ड</string>
     <string name="desktop_stop">रोक्नुहोस्</string>
+    <string name="pref_cat_updates">अपडेटहरू</string>
+    <string name="pref_update_prompt_title">सुरु हुँदा सूचित गर्नुहोस्</string>
+    <string name="pref_update_prompt_summary">नयाँ संस्करण आएपछि, Cortex खोल्दा हरेक पटक प्रस्ताव गरिन्छ</string>
+    <string name="pref_update_check_summary">स्थापित संस्करण: %1$s</string>
 </resources>

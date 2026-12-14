@@ -64,6 +64,17 @@
             app:useSimpleSummaryProvider="true" />
     </PreferenceCategory>
 
+    <PreferenceCategory app:title="@string/pref_cat_updates">
+        <Preference
+            app:key="update_check"
+            app:title="@string/check_for_updates" />
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:key="update_prompt_on_start"
+            app:summary="@string/pref_update_prompt_summary"
+            app:title="@string/pref_update_prompt_title" />
+    </PreferenceCategory>
+
     <PreferenceCategory app:title="@string/pref_cat_support">
         <Preference
             app:key="telegram_contact_pref"

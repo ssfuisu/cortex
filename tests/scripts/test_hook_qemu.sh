@@ -1303,6 +1303,73 @@ want="$work/root/home/cortex/proj $work/root/home/cortex/proj"
 check "a program made with Bun gets the real path, from getcwd() and /proc/self/cwd" test "$out" = "$want"
 [ "$out" = "$want" ] || echo "$out" | sed 's/^/        /'
 
+# Ubuntu's sudo and su cannot work in an app (setuid, "no new privileges"): whatever PATH found them,
+# Cortex's in /usr/local/bin start instead (#96). A script in their place is left alone.
+mkdir -p "$work/root/usr/local/bin" "$work/root/usr/bin"
+for who in ubuntu cortex; do
+  printf '#include <stdio.h>\nint main(int c, char **v){ printf("%s %%s\\n", v[0]); return 0; }\n' "$who" |
+    aarch64-linux-gnu-gcc -O2 -w -o "$work/sudo_$who" -x c - || { echo "sudo_$who did not build"; exit 1; }
+done
+cp "$work/sudo_ubuntu" "$work/root/usr/bin/sudo"
+cp "$work/sudo_cortex" "$work/root/usr/local/bin/sudo"
+prog sudo_starter <<'EOC'
+#include <spawn.h>
+#include <stdio.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char **environ;
+int main(void) {
+    char *a[] = {"sudo", NULL};
+    pid_t pid;
+    if (posix_spawn(&pid, "/usr/bin/sudo", NULL, NULL, a, environ) == 0) waitpid(pid, NULL, 0);
+    fflush(stdout);
+    execv("//usr/bin/./sudo", a);
+    perror("execv");
+    return 1;
+}
+EOC
+out=$(run "$work/sudo_starter")
+check "Ubuntu's sudo, however spelled, starts Cortex's (#96)" test "$out" = "cortex sudo
+cortex sudo"
+[ "$out" = "cortex sudo
+cortex sudo" ] || echo "$out" | sed 's/^/        /'
+
+# A relative path that climbs to the rootfs's "/" from a directory in the rootfs is followed from the
+# directory as the program sees it: gyp writes "../../../../data/data/<app>/files/cortex/home/x" from
+# "/home/projects/m", and the kernel, a few directories deeper in the real tree, did not reach "/" (#98).
+mkdir -p "$work/root/home/cortex/proj/a/b"
+echo climbed > "$work/root/home/cortex/climb.txt"
+prog climb_rel <<'EOC'
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    char rel[4096], buf[64];
+    snprintf(rel, sizeof(rel), "../../../../..%s/home/cortex/climb.txt", argv[1]);
+    int fd = open(rel, O_RDONLY);
+    ssize_t n = fd >= 0 ? read(fd, buf, sizeof(buf) - 1) : -1;
+    buf[n > 0 ? n - 1 : 0] = '\0';
+    printf("open %s\n", n > 0 ? buf : "failed");
+    struct stat st;
+    printf("fstatat %s\n", fstatat(AT_FDCWD, rel, &st, 0) == 0 ? "ok" : "failed");
+    int dir = open(".", O_RDONLY | O_DIRECTORY);
+    int fd2 = openat(dir, rel, O_RDONLY);
+    printf("openat %s\n", fd2 >= 0 ? "ok" : "failed");
+    printf("inside %s\n", access("../../../climb.txt", R_OK) == 0 ? "ok" : "failed");
+    return 0;
+}
+EOC
+out=$(cd "$work/root/home/cortex/proj/a/b" && env -i CORTEX_ROOT="$work/root" HOME="$work" timeout 60 qemu-aarch64 "$cross/ld-linux-aarch64.so.1" \
+  --preload "$work/hook.so" --library-path "$cross" "$work/climb_rel" "$work/root" 2>&1 | grep -v "cannot be preloaded")
+want="open climbed
+fstatat ok
+openat ok
+inside ok"
+check "a relative path that climbs to the rootfs's / is followed as the program sees it (#98)" test "$out" = "$want"
+[ "$out" = "$want" ] || echo "$out" | sed 's/^/        /'
+
 # res_ninit is given uninitialized memory: apt's SRV lookup passes a fresh stack struct. Leftover
 # bytes that look like RES_INIT must not make the hook close that "state" first (it freed garbage
 # pointers: "free(): invalid pointer" in apt's http method, #95).
@@ -1324,6 +1391,62 @@ aarch64-linux-gnu-gcc -std=gnu11 -O2 -w -o "$work/res_garbage" "$work/res_garbag
 out=$(run "$work/res_garbage")
 check "res_ninit on uninitialized memory does not free what is in it (#95)" test "$out" = "res_ninit ok"
 [ "$out" = "res_ninit ok" ] || echo "$out" | sed 's/^/        /'
+
+# libcortex-exec.so with a musl program that loads its own loader (#90): the NDK's linux-arm64 clang,
+# lld and llvm-* are built so (relinterp). The runner loads libc_musl.so itself and makes its system
+# calls go through code of its own: paths of the rootfs are mapped, getcwd and /proc/self/exe give
+# what the program would see. A stand-in libc_musl.so makes the calls; the program only names it.
+runner_flags="-std=gnu11 -ffreestanding -fno-builtin -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -fvisibility=hidden -O2 -mgeneral-regs-only -fPIC -shared -nostdlib -Wl,-e,_start -Wl,-Bsymbolic -Wl,--no-undefined -Wl,-z,max-page-size=16384"
+# shellcheck disable=SC2086
+aarch64-linux-gnu-gcc $runner_flags -w -o "$work/libcortex-exec.so" "$here/app/src/main/cpp/cortex-exec.c" || { echo "the runner did not build"; exit 1; }
+mkdir -p "$work/root/usr/local/bin" "$work/root/etc"
+printf 'hello-musl\n' > "$work/root/etc/cortex-musl-test"
+cat > "$work/fake_musl.c" <<'EOC'
+static long sc(long n, long a, long b, long c, long d) {
+    register long x8 __asm__("x8") = n;
+    register long x0 __asm__("x0") = a;
+    register long x1 __asm__("x1") = b;
+    register long x2 __asm__("x2") = c;
+    register long x3 __asm__("x3") = d;
+    __asm__ volatile("svc 0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3) : "memory", "cc");
+    return x0;
+}
+static unsigned long len(const char *s) { unsigned long n = 0; while (s[n]) n++; return n; }
+static void out(const char *s, unsigned long n) { sc(64, 1, (long)s, (long)n, 0); }
+static void say(const char *s) { out(s, len(s)); }
+void musl_entry(void) {
+    char buf[512];
+    long fd = sc(56, -100, (long)"/etc/cortex-musl-test", 0, 0);       /* openat */
+    long n = fd >= 0 ? sc(63, fd, (long)buf, sizeof(buf), 0) : -1;     /* read */
+    if (n > 0) out(buf, (unsigned long)n); else say("open failed\n");
+    n = sc(78, -100, (long)"/proc/self/exe", (long)buf, sizeof(buf));  /* readlinkat */
+    say("exe="); if (n > 0) out(buf, (unsigned long)n); say("\n");
+    sc(49, (long)"/etc", 0, 0, 0);                                       /* chdir */
+    n = sc(17, (long)buf, sizeof(buf), 0, 0);                            /* getcwd */
+    say("cwd="); if (n > 0) say(buf); say("\n");
+    say(sc(79, -100, (long)"/etc/cortex-musl-test", (long)buf, 0) == 0 ? "stat ok\n" : "stat failed\n");
+    say(sc(48, -100, (long)"/etc/no-such-file", 0, 0) == -2 ? "enoent ok\n" : "enoent wrong\n");
+    sc(94, 0, 0, 0, 0);                                                  /* exit_group */
+}
+EOC
+printf 'void _start(void) {}\n' > "$work/musl_prog.c"
+if aarch64-linux-gnu-gcc -O2 -w -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -fPIC -shared -Wl,-soname,libc_musl.so -Wl,-e,musl_entry \
+     -o "$work/root/usr/local/bin/libc_musl.so" "$work/fake_musl.c" &&
+   aarch64-linux-gnu-gcc -O2 -w -nostdlib -fPIE -pie -Wl,--no-dynamic-linker -Wl,--enable-new-dtags -Wl,--no-as-needed \
+     -Wl,-rpath,'$ORIGIN' -o "$work/root/usr/local/bin/musl_prog" "$work/musl_prog.c" \
+     "$work/root/usr/local/bin/libc_musl.so"; then
+  out=$(cd "$work" && env -i CORTEX_ROOT="$work/root" CORTEX_EXEC_BIN="$work/root/usr/local/bin/musl_prog" \
+          timeout 60 qemu-aarch64 "$work/libcortex-exec.so" musl_prog 2>&1)
+  want="hello-musl
+exe=/usr/local/bin/musl_prog
+cwd=/etc
+stat ok
+enoent ok"
+  check "a musl program's own loader is loaded and its system calls see the rootfs (#90)" test "$out" = "$want"
+  [ "$out" = "$want" ] || echo "$out" | sed 's/^/        /'
+else
+  bad "the musl stand-in did not build"
+fi
 
 echo
 echo "$passed passed, $failed failed"

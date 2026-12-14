@@ -131,4 +131,8 @@
     <string name="desktop_retry">Subukan ulit</string>
     <string name="desktop_key_keyboard">Keyboard</string>
     <string name="desktop_stop">Ihinto</string>
+    <string name="pref_cat_updates">Mga update</string>
+    <string name="pref_update_prompt_title">Abisuhan sa pagbukas</string>
+    <string name="pref_update_prompt_summary">Kapag may bagong bersyon, iaalok ito tuwing bubuksan ang Cortex</string>
+    <string name="pref_update_check_summary">Naka-install na bersyon: %1$s</string>
 </resources>
