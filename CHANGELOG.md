@@ -4,6 +4,23 @@ What changed in each version of Cortex Terminal, newest first. The release workf
 of a GitHub release from the section of its version here. Older versions are described on the
 [GitHub releases](https://github.com/ssfuisu/cortex/releases) page.
 
+## 1.30.6 (2026-12-16)
+
+### Fixed
+
+- **Programs made with Bun see the paths of Ubuntu** ([#100](https://github.com/ssfuisu/cortex/issues/100)).
+  Bun, and the single executables made with it (opencode, oh-my-pi, Claude Code, Kilo...), open,
+  read and check files with system calls of their own, which did not know `/home/...`: opencode
+  failed on every message sent in a project under `/home` (`NotFound: FileSystem.realPath
+  (/home/proj)`), and `omp` ran itself again and again until `E2BIG: Argument list too long
+  (posix_spawn())`. When such a program starts, the hook now makes those few hundred calls map
+  their paths into the rootfs as it does for every other program, in memory (the program's file is
+  not changed). Such a program now also sees its working directory and the paths it resolves as
+  Ubuntu's (`/home/proj`, as `pwd` and `git` show them), no longer as
+  `/data/user/0/org.cortex.terminal/files/cortex/home/proj`; a tool that keeps its history by
+  directory (Claude Code's `--resume`) lists earlier sessions under the old spelling.
+  `CORTEX_BUN_RAW_PATHS=0` gives the old behaviour.
+
 ## 1.30.5 (2026-12-14)
 
 ### New

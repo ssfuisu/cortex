@@ -689,8 +689,8 @@ char *getcwd(char *buf, size_t size) {
     }
     init_cortex_hook();
     const char *shown = real;
-    // A program made with Bun gets the real path (see cortex_is_bun_program())
-    size_t rlen = cortex_is_bun_program() ? 0 : rootfs_prefix_len(real);
+    // A program made with Bun may get the real path (see cortex_bun_real_paths())
+    size_t rlen = cortex_bun_real_paths() ? 0 : rootfs_prefix_len(real);
     if (rlen > 0) {
         const char *sub = real + rlen;
         if (sub[0] == '\0') shown = "/";

@@ -99,6 +99,7 @@ static void *cortex_next(void *own, const char *name) {
 #include "hook/static_programs.c"
 #include "hook/go_programs.c"
 #include "hook/exec.c"
+#include "hook/bun_syscalls.c"
 #include "hook/net.c"
 #include "hook/sockets.c"
 #include "hook/ifaddrs.c"

@@ -1303,6 +1303,79 @@ want="$work/root/home/cortex/proj $work/root/home/cortex/proj"
 check "a program made with Bun gets the real path, from getcwd() and /proc/self/cwd" test "$out" = "$want"
 [ "$out" = "$want" ] || echo "$out" | sed 's/^/        /'
 
+# Unless its own system calls with a path can be made to map them (#100): each "mov x8, #nr; svc #0"
+# of the program becomes a branch to code that maps the path, makes the call and comes back with every
+# register but x0 as it was (the flags, x9, x10 and the vector registers here). The program then sees
+# the rootfs's paths as every other one does. With CORTEX_BUN_RAW_PATHS=0 it is left as it was.
+printf 'bun-raw-ok\n' > "$work/root/etc/cortex-bun-test"
+cat > "$work/bun_raw.c" <<'EOC'
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+void bun_marker(void) {}
+#define RAW(nr, a, b, c, d, z, sum, v) ({                                                            \
+    register long x0 __asm__("x0") = (long)(a);                                                       \
+    register long x1 __asm__("x1") = (long)(b);                                                       \
+    register long x2 __asm__("x2") = (long)(c);                                                       \
+    register long x3 __asm__("x3") = (long)(d);                                                       \
+    __asm__ volatile("fmov d16, %[five]\n\tmov x9, #7\n\tmov x10, #9\n\tcmp xzr, xzr\n\t"              \
+                     "mov x8, #" #nr "\n\tsvc #0\n\tcset %[zz], eq\n\tadd %[ss], x9, x10\n\tfmov %[vv], d16" \
+                     : "+r"(x0), [zz] "=&r"(z), [ss] "=&r"(sum), [vv] "=&r"(v)                          \
+                     : "r"(x1), "r"(x2), "r"(x3), [five] "r"(0x4014000000000000L)                       \
+                     : "x8", "x9", "x10", "v16", "memory", "cc");                                       \
+    x0; })
+int main(void) {
+    long z, sum, v, okregs = 1;
+    char buf[256], cwd[4096], link[4096];
+    long fd = RAW(56, -100, "/etc/cortex-bun-test", 0, 0, z, sum, v);
+    okregs &= z == 1 && sum == 16 && v == 0x4014000000000000L;
+    long n = fd >= 0 ? read((int)fd, buf, sizeof(buf) - 1) : -1;
+    buf[n > 0 ? n : 0] = '\0';
+    printf("open %s", fd >= 0 ? buf : "failed\n");
+    printf("stat %ld\n", RAW(79, -100, "/etc/cortex-bun-test", buf, 0, z, sum, v));
+    okregs &= z == 1 && sum == 16 && v == 0x4014000000000000L;
+    printf("access %ld\n", RAW(48, -100, "/etc/no-such-file", 0, 0, z, sum, v));
+    okregs &= z == 1 && sum == 16 && v == 0x4014000000000000L;
+    printf("registers %s\n", okregs ? "kept" : "changed");
+    char fdl[64];
+    snprintf(fdl, sizeof(fdl), "/proc/self/fd/%ld", fd);
+    ssize_t l = fd >= 0 ? readlink(fdl, link, sizeof(link) - 1) : -1;
+    link[l > 0 ? l : 0] = '\0';
+    printf("cwd %s\nfd %s\n", getcwd(cwd, sizeof(cwd)) ? cwd : "-", link);
+    long cl = RAW(17, cwd, sizeof(cwd), 0, 0, z, sum, v);
+    printf("raw cwd %s %ld\n", cl > 0 ? cwd : "-", cl > 0 ? (long)strlen(cwd) + 1 == cl : cl);
+    long ll = RAW(78, -100, fdl, link, sizeof(link) - 1, z, sum, v);
+    link[ll > 0 ? ll : 0] = '\0';
+    printf("raw fd %s\n", link);
+    return 0;
+}
+EOC
+aarch64-linux-gnu-gcc -std=gnu11 -O2 -w -rdynamic -Wl,--version-script="$work/bun.map" -o "$work/bun_raw" "$work/bun_raw.c" ||
+  { echo "bun_raw did not build"; exit 1; }
+out=$(cwd_of bun_raw)
+want="open bun-raw-ok
+stat 0
+access -2
+registers kept
+cwd /home/cortex/proj
+fd /etc/cortex-bun-test
+raw cwd /home/cortex/proj 1
+raw fd /etc/cortex-bun-test"
+check "the system calls of a program made with Bun see the rootfs's paths, and so does the program (#100)" test "$out" = "$want"
+[ "$out" = "$want" ] || echo "$out" | sed 's/^/        /'
+out=$(cd "$work/root/home/cortex/proj" && env -i CORTEX_ROOT="$work/root" HOME="$work" CORTEX_BUN_RAW_PATHS=0 timeout 60 qemu-aarch64 \
+        "$cross/ld-linux-aarch64.so.1" --preload "$work/hook.so" --library-path "$cross" "$work/bun_raw" 2>&1 | grep -v "cannot be preloaded")
+want="open failed
+stat -2
+access -2
+registers kept
+cwd $work/root/home/cortex/proj
+fd 
+raw cwd $work/root/home/cortex/proj 1
+raw fd "
+check "CORTEX_BUN_RAW_PATHS=0 leaves them as they were, with the real working directory" test "$out" = "$want"
+[ "$out" = "$want" ] || echo "$out" | sed 's/^/        /'
+
 # Ubuntu's sudo and su cannot work in an app (setuid, "no new privileges"): whatever PATH found them,
 # Cortex's in /usr/local/bin start instead (#96). A script in their place is left alone.
 mkdir -p "$work/root/usr/local/bin" "$work/root/usr/bin"
