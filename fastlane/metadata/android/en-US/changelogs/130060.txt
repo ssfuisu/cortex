@@ -1,0 +1,1 @@
+Fixed: programs made with Bun (opencode, oh-my-pi, Claude Code, Kilo) now work with Ubuntu paths such as /home/project. opencode no longer fails when a message is sent in a project under /home, and oh-my-pi (omp) no longer restarts itself until "Argument list too long".

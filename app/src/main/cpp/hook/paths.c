@@ -420,11 +420,21 @@ static int cortex_is_bun_program(void) {
     return found;
 }
 
+// Set when the system calls of a program made with Bun were made to map paths as the hook does
+// (bun_syscalls.c): the program then sees the paths of the rootfs as every other program does.
+static int g_bun_syscalls_mapped = 0;
+
+// Whether this program is given real paths: one made with Bun whose own calls do not map them
+static int cortex_bun_real_paths(void) {
+    return !__atomic_load_n(&g_bun_syscalls_mapped, __ATOMIC_RELAXED) && cortex_is_bun_program();
+}
+
 // /proc/self/fd/N, /proc/thread-self/fd/N and /proc/PID/fd/N: the real path of an open file. A program
 // that finds a path this way (Bun and Zig programs do: their realpath() is an open and a readlink of
 // this) goes on with system calls of its own, which the hook does not see, so a path inside the rootfs
 // has to keep its real beginning there: "/home" for $CORTEX_ROOT/home is a path that does not exist
-// for them ("ENOENT, realpath '/home'" in Kilo). It is what getcwd() answers, too.
+// for them ("ENOENT, realpath '/home'" in Kilo). It is what getcwd() answers, too. Not in a program
+// made with Bun whose calls were made to map paths (bun_syscalls.c): it gets the paths of the rootfs.
 static int is_proc_fd_link(const char *path) {
     if (!path || strncmp(path, "/proc/", 6) != 0) return 0;
     const char *p = path + 6;
@@ -438,10 +448,12 @@ static int is_proc_fd_link(const char *path) {
         if (*p != '/') return 0;
         p++;
     }
-    // cwd, the working directory, in a program made with Bun (see cortex_is_bun_program())
-    if (strcmp(p, "cwd") == 0) return cortex_is_bun_program();
+    // cwd, the working directory, in a program made with Bun (see cortex_bun_real_paths())
+    if (strcmp(p, "cwd") == 0) return cortex_bun_real_paths();
     // fd/N and nothing after it: a path beneath the link goes through it to somewhere else
     if (strncmp(p, "fd/", 3) != 0) return 0;
+    // A program made with Bun whose calls map paths sees them as the rest of the system does
+    if (__atomic_load_n(&g_bun_syscalls_mapped, __ATOMIC_RELAXED)) return 0;
     p += 3;
     if (*p < '0' || *p > '9') return 0;
     while (*p >= '0' && *p <= '9') p++;
