@@ -1376,6 +1376,34 @@ raw fd "
 check "CORTEX_BUN_RAW_PATHS=0 leaves them as they were, with the real working directory" test "$out" = "$want"
 [ "$out" = "$want" ] || echo "$out" | sed 's/^/        /'
 
+# Any other program's own system calls are mapped the same way (#105: cargo's rustix renames a file into
+# /home with renameat; #101: a cgo Go program's fork/exec). As the hook's readlink() does for such a
+# program, a /proc/self/fd link keeps the real path. CORTEX_RAW_PATHS=0 leaves them as they were.
+aarch64-linux-gnu-gcc -std=gnu11 -O2 -w -o "$work/raw_plain" "$work/bun_raw.c" || { echo "raw_plain did not build"; exit 1; }
+out=$(cwd_of raw_plain)
+want="open bun-raw-ok
+stat 0
+access -2
+registers kept
+cwd /home/cortex/proj
+fd $work/root/etc/cortex-bun-test
+raw cwd /home/cortex/proj 1
+raw fd $work/root/etc/cortex-bun-test"
+check "the system calls of any other dynamic program see the rootfs's paths as well (#105)" test "$out" = "$want"
+[ "$out" = "$want" ] || echo "$out" | sed 's/^/        /'
+out=$(cd "$work/root/home/cortex/proj" && env -i CORTEX_ROOT="$work/root" HOME="$work" CORTEX_RAW_PATHS=0 timeout 60 qemu-aarch64 \
+        "$cross/ld-linux-aarch64.so.1" --preload "$work/hook.so" --library-path "$cross" "$work/raw_plain" 2>&1 | grep -v "cannot be preloaded")
+want="open failed
+stat -2
+access -2
+registers kept
+cwd /home/cortex/proj
+fd 
+raw cwd $work/root/home/cortex/proj 1
+raw fd "
+check "CORTEX_RAW_PATHS=0 leaves them as they were" test "$out" = "$want"
+[ "$out" = "$want" ] || echo "$out" | sed 's/^/        /'
+
 # Ubuntu's sudo and su cannot work in an app (setuid, "no new privileges"): whatever PATH found them,
 # Cortex's in /usr/local/bin start instead (#96). A script in their place is left alone.
 mkdir -p "$work/root/usr/local/bin" "$work/root/usr/bin"
@@ -1519,6 +1547,51 @@ enoent ok"
   [ "$out" = "$want" ] || echo "$out" | sed 's/^/        /'
 else
   bad "the musl stand-in did not build"
+fi
+
+# A static glibc program (busybox-static, #104) or a static Rust one (#107) gets the same through the
+# runner: its own system calls with a path are mapped, and /proc/self/exe and getcwd() give what it would
+# see. Its set*id calls, which Android's seccomp kills it for, answer 0.
+cat > "$work/static_prog.c" <<'EOC'
+#include <fcntl.h>
+#include <stdio.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+int main(void) {
+    char buf[512];
+    int fd = open("/etc/cortex-musl-test", O_RDONLY);
+    ssize_t n = fd >= 0 ? read(fd, buf, sizeof(buf) - 1) : -1;
+    buf[n > 0 ? n : 0] = '\0';
+    printf("%s", fd >= 0 ? buf : "open failed\n");
+    n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    buf[n > 0 ? n : 0] = '\0';
+    printf("exe=%s\n", buf);
+    if (chdir("/etc") != 0) puts("chdir failed");
+    printf("cwd=%s\n", getcwd(buf, sizeof(buf)) ? buf : "-");
+    struct stat st;
+    puts(stat("/etc/cortex-musl-test", &st) == 0 ? "stat ok" : "stat failed");
+    puts(access("/etc/no-such-file", F_OK) != 0 ? "enoent ok" : "enoent wrong");
+    printf("setresuid %ld\n", syscall(SYS_setresuid, 0, 0, 0));
+    return 0;
+}
+EOC
+if aarch64-linux-gnu-gcc -O2 -w -static -o "$work/root/usr/local/bin/static_prog" "$work/static_prog.c"; then
+  out=$(cd "$work" && env -i CORTEX_ROOT="$work/root" CORTEX_EXEC_BIN="$work/root/usr/local/bin/static_prog" \
+          timeout 60 qemu-aarch64 "$work/libcortex-exec.so" static_prog 2>&1)
+  want="hello-musl
+exe=/usr/local/bin/static_prog
+cwd=/etc
+stat ok
+enoent ok
+setresuid 0"
+  check "a static glibc program's system calls see the rootfs, through the runner (#104, #107)" test "$out" = "$want"
+  [ "$out" = "$want" ] || echo "$out" | sed 's/^/        /'
+  out=$(cd "$work" && env -i CORTEX_ROOT="$work/root" CORTEX_STATIC_PATHS=0 CORTEX_EXEC_BIN="$work/root/usr/local/bin/static_prog" \
+          timeout 60 qemu-aarch64 "$work/libcortex-exec.so" static_prog 2>&1 | head -1)
+  check "CORTEX_STATIC_PATHS=0 leaves them as they were" test "$out" = "open failed"
+else
+  bad "the static program did not build"
 fi
 
 echo

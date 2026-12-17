@@ -506,8 +506,22 @@ static i64 with_execve(const struct gosys_hdr *h, u32 *held, i64 a0, i64 a1, i64
     for (u32 i = 1; i < argc; i++) v[n++] = argv[i];
     v[n] = 0;
     i64 er = sc(NR_EXECVE, (i64)ldso, (i64)v, (i64)env, 0, 0, 0);
-    if (er == -13 /* -EACCES */ && h->exec_runner_len != 0)
-        return sc(NR_EXECVE, (i64)hstr(h, h->exec_runner_off), (i64)v, (i64)env, 0, 0, 0);
+    if (er != -13 /* -EACCES */) return er;
+    // Android refuses the files of the app's storage: through the runner, the one the environment
+    // names first (the app's library directory changes with every update of the app), else the one
+    // this code was given
+    for (u32 i = 0; i < envc; i++) {
+        const char *e = envp[i];
+        static const char key[] = "CORTEX_EXEC_RUNNER=";
+        u32 k = 0;
+        while (k < sizeof(key) - 1 && e[k] == key[k]) k++;
+        if (k == sizeof(key) - 1 && e[k] == '/') {
+            i64 r2 = sc(NR_EXECVE, (i64)(e + k), (i64)v, (i64)env, 0, 0, 0);
+            if (r2 != -2 /* -ENOENT */ && r2 != -13) return r2;
+            break;
+        }
+    }
+    if (h->exec_runner_len != 0) return sc(NR_EXECVE, (i64)hstr(h, h->exec_runner_off), (i64)v, (i64)env, 0, 0, 0);
     return er;
 }
 
@@ -525,65 +539,142 @@ static int is_proc_version(const char *p) {
 #define NR_READ 63
 
 
+// Whether the n bytes at p name the runner: the one this code was given, or any file called
+// libcortex-exec.so (the app's library directory is another one after every update of the app, and
+// a program patched before it still has the old one written in it: Go found no GOROOT, #102)
+static int is_runner(const struct gosys_hdr *h, const char *p, u64 n) {
+    static const char base[] = "/libcortex-exec.so";
+    const u64 bl = sizeof(base) - 1;
+    u64 rl = h->exec_runner_len;
+    if (rl != 0 && n == rl) {
+        const char *runner = hstr(h, h->exec_runner_off);
+        u64 i = 0;
+        while (i < rl && p[i] == runner[i]) i++;
+        if (i == rl) return 1;
+    }
+    if (n <= bl || p[0] != '/') return 0;
+    for (u64 i = 0; i < bl; i++)
+        if (p[n - bl + i] != base[i]) return 0;
+    return 1;
+}
+
 // A program started through libcortex-exec.so (Android 10 and newer refuse to start the files of an
 // app's storage directly) is, for the kernel, that library: /proc/self/exe names it, and Go found
 // neither its GOROOT ("go: cannot find GOROOT directory: 'go' binary is trimmed") nor itself in
 // os.Executable(). The kernel's /proc/self/auxv names the runner too (AT_EXECFN is the path given to
 // execve()), so the program's path is taken where the hook gave it to the runner: CORTEX_EXEC_BIN in
 // the environment the process started with (the runner drops it from the list, the text stays), or
-// else argv[0] (the hook passes the full path there). `buf` holds the n bytes readlink() gave;
-// returns the new length.
+// else argv[0] (the hook passes the full path there). A program of the rootfs's dynamic linker (Go
+// with cgo, #101) was given to the runner as that linker: the program is then the first word after
+// the linker's options ("ld.so --preload <hook> --library-path <dirs> <program> ..."). `buf` holds
+// the n bytes readlink() gave; returns the new length.
+static int is_ldso_name(const char *p, u64 n) {
+    u64 b = 0;
+    for (u64 i = 0; i < n; i++)
+        if (p[i] == '/') b = i + 1;
+    static const char ld[] = "ld-linux";
+    if (n - b < sizeof(ld) - 1) return 0;
+    for (u64 i = 0; i < sizeof(ld) - 1; i++)
+        if (p[b + i] != ld[i]) return 0;
+    return 1;
+}
+
+static int ldso_option_takes_value(const char *o) {
+    // one string, NUL between the words: an array of pointers would need relocations
+    static const char opts[] = "--library-path\0--preload\0--audit\0--argv0\0--inhibit-rpath\0"
+                               "--glibc-hwcaps-prepend\0--glibc-hwcaps-mask\0";
+    for (const char *w = opts; *w;) {
+        u64 i = 0;
+        while (w[i] && o[i] == w[i]) i++;
+        if (!w[i] && o[i] == '\0') return 1;
+        while (*w) w++;
+        w++;
+    }
+    return 0;
+}
+
 static i64 exe_behind_runner(const struct gosys_hdr *h, const char *link, char *buf, i64 n, i64 bufsiz, char *slot, int *shown) {
-    u64 rl = h->exec_runner_len;
-    if (rl == 0 || (u64)n != rl || !link || !slot) return n;
-    if (!(pre(link, "/proc/self/exe", 14) && link[14] == '\0') &&
-        !(pre(link, "/proc/thread-self/exe", 21) && link[21] == '\0')) return n;
-    const char *runner = hstr(h, h->exec_runner_off);
-    for (u64 i = 0; i < rl; i++)
-        if (buf[i] != runner[i]) return n;
+    if (n <= 0 || !link || !slot) return n;
+    // /proc/self/exe, or /proc/PID/exe of another program of Cortex's (#108): the directory of
+    // its environ and cmdline
+    char dir[32];
+    u64 dl = 0;
+    if ((pre(link, "/proc/self/exe", 14) && link[14] == '\0') ||
+        (pre(link, "/proc/thread-self/exe", 21) && link[21] == '\0')) {
+        mcopy(dir, "/proc/self/", 12);
+        dl = 11;
+    } else {
+        if (!(link[0] == '/' && link[1] == 'p' && link[2] == 'r' && link[3] == 'o' && link[4] == 'c' && link[5] == '/')) return n;
+        u64 i = 6;
+        while (link[i] >= '0' && link[i] <= '9' && i < 16) i++;
+        if (i == 6 || link[i] != '/' || link[i + 1] != 'e' || link[i + 2] != 'x' || link[i + 3] != 'e' || link[i + 4] != '\0') return n;
+        mcopy(dir, link, i + 1);
+        dl = i + 1;
+    }
+    if (!is_runner(h, buf, (u64)n) && !is_ldso_name(buf, (u64)n)) return n;
     char *mem = slot + SLOT_ENV;
     const i64 cap = 16384;
     for (int pass = 0; pass < 2; pass++) {
-        i64 fd = sc(NR_OPENAT, AT_FDCWD, (i64)(pass == 0 ? "/proc/self/environ" : "/proc/self/cmdline"),
-                    0 /* O_RDONLY */ | 02000000 /* O_CLOEXEC */, 0, 0, 0);
+        char file[48];
+        mcopy(file, dir, dl);
+        mcopy(file + dl, pass == 0 ? "environ" : "cmdline", 8);
+        i64 fd = sc(NR_OPENAT, AT_FDCWD, (i64)file, 0 /* O_RDONLY */ | 02000000 /* O_CLOEXEC */, 0, 0, 0);
         if (fd < 0) continue;
         i64 have = 0;
         const char *found = 0;
         u64 flen = 0;
+        int done = 0, skip = 0;
+        u32 idx = 0;
         for (;;) {
             i64 k = sc(NR_READ, fd, (i64)(mem + have), cap - have, 0, 0, 0);
             if (k > 0) have += k;
             int eof = k <= 0;
             // whole entries in mem[0..have)
             i64 s = 0;
-            while (!found) {
+            while (!found && !done) {
                 i64 e = s;
                 while (e < have && mem[e] != '\0') e++;
                 if (e >= have && !eof) break; // cut entry: read more
                 const char *ent = mem + s;
                 if (pass == 0) {
                     if (e - s > 16 && pre(ent, "CORTEX_EXEC_BIN=", 16) && ent[16] == '/') {
-                        found = ent + 16;
-                        flen = (u64)(e - s - 16);
+                        if (is_ldso_name(ent + 16, (u64)(e - s - 16))) {
+                            done = 1; // the dynamic linker: the program is in the command line
+                        } else {
+                            found = ent + 16;
+                            flen = (u64)(e - s - 16);
+                        }
                     }
+                } else if (idx++ == 0) {
+                    if (!is_ldso_name(ent, (u64)(e - s))) {
+                        if (e > s && ent[0] == '/') {
+                            found = ent;
+                            flen = (u64)(e - s);
+                        }
+                        done = 1;
+                    }
+                } else if (skip) {
+                    skip = 0;
+                } else if (ent[0] == '-' && ent[1] == '-') {
+                    skip = ldso_option_takes_value(ent);
                 } else {
                     if (e > s && ent[0] == '/') {
                         found = ent;
                         flen = (u64)(e - s);
                     }
-                    s = have; // only argv[0]
-                    break;
+                    done = 1;
                 }
                 s = e + 1;
                 if (s >= have) break;
             }
-            if (found || eof || pass == 1) break;
+            if (found || eof || done) break;
             if (s == 0) {
                 if (have < cap) continue; // a short read: the rest of the entry comes next
                 // an entry longer than the buffer: skip it
                 have = 0;
                 continue;
             }
+            if (s > have) s = have;
             for (i64 i = s; i < have; i++) mem[i - s] = mem[i];
             have -= s;
         }

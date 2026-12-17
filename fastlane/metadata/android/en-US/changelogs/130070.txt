@@ -1,0 +1,1 @@
+Fixed: static programs (busybox-static, static Rust and C) and programs that make their own system calls (cgo Go such as agy, cargo add) now see Ubuntu paths and can start other programs. Go keeps working after an app update. NDK r31 clang and make work. cortex-session-bus unlock reports a wrong password. /proc/PID/exe names the real program.

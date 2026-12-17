@@ -147,12 +147,39 @@ ensure() {
     echo "$ADDRESS"
 }
 
+# Whether the login keyring is locked, as the keyring on our bus answers it: 0 locked, 1 unlocked,
+# 2 no answer (no keyring there, no login keyring, or no dbus-send to ask with). Waits up to $1 tenths
+# of a second for a keyring that is starting.
+login_locked() {
+    command -v dbus-send >/dev/null 2>&1 || return 2
+    local i out tries="${1:-1}"
+    for i in $(seq 1 "$tries"); do
+        out="$(DBUS_SESSION_BUS_ADDRESS="$ADDRESS" dbus-send --session --print-reply --reply-timeout=2000 \
+            --dest=org.freedesktop.secrets /org/freedesktop/secrets/collection/login \
+            org.freedesktop.DBus.Properties.Get string:org.freedesktop.Secret.Collection string:Locked 2>/dev/null)"
+        case "$out" in
+            *"boolean true"*) return 0 ;;
+            *"boolean false"*) return 1 ;;
+        esac
+        [ "$i" -lt "$tries" ] && sleep 0.1
+    done
+    return 2
+}
+
 unlock() {
     command -v gnome-keyring-daemon >/dev/null 2>&1 || {
         echo "gnome-keyring is not installed (sudo apt install gnome-keyring)" >&2
         return 1
     }
     ensure >/dev/null || return 1
+    # Already unlocked (the login keyring Cortex made has an empty password): nothing to ask, and a
+    # wrong password must not lock it
+    local state=2
+    login_locked 10; state=$?
+    if [ "$state" -eq 1 ]; then
+        echo "The login keyring is already unlocked." >&2
+        return 0
+    fi
     local password=""
     if [ -t 0 ]; then
         printf 'Login keyring password: ' >&2
@@ -180,6 +207,13 @@ unlock() {
         return 1
     fi
     echo "$pid" >"$KEYRING_PID"
+    # The daemon starts whatever the password: whether it took it is the login keyring's state (#106)
+    login_locked 30; state=$?
+    if [ "$state" -eq 0 ]; then
+        echo "cortex-session-bus: wrong password: the login keyring stays locked" >&2
+        [ -n "$password" ] && echo "(the login keyring Cortex makes has an empty password: press Enter alone)" >&2
+        return 1
+    fi
     return 0
 }
 
@@ -190,7 +224,16 @@ status() {
         echo "session bus: stopped"
     fi
     if command -v gnome-keyring-daemon >/dev/null 2>&1; then
-        if keyring_running; then echo "keyring: running"; else echo "keyring: stopped"; fi
+        if keyring_running; then
+            login_locked 1
+            case $? in
+                0) echo "keyring: running (login keyring locked: cortex-session-bus unlock)" ;;
+                1) echo "keyring: running (login keyring unlocked)" ;;
+                *) echo "keyring: running" ;;
+            esac
+        else
+            echo "keyring: stopped"
+        fi
     else
         echo "keyring: not installed"
     fi

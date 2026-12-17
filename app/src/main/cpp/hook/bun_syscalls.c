@@ -1,19 +1,24 @@
 // Part of libcortex-hook.so, included by cortex-hook.c (one translation unit, so the
 // parts share their static functions and are built with the same command as before).
 //
-// Programs made with Bun (bun itself, and the single files "bun build --compile" makes: opencode,
-// Claude Code, oh-my-pi, ...) open, stat and check files with system calls of their own (Zig's
-// "svc #0"), which the hook does not see: "/home/proj/README.md" was a path that did not exist for
-// them. Their readFile, readdir, writeFile, Bun.file, import and require failed with ENOENT on any
-// path of the rootfs spelled as Ubuntu spells it, the paths users type, the ones git prints and the
-// ones in their configuration. "bun /home/.bun/bin/omp" did not find the script and ran "omp" as a
-// command instead: the script again, until the arguments were too long for the kernel (E2BIG).
+// Programs that make system calls of their own ("svc #0" in their code, not the C library's
+// functions): those made with Bun (bun itself, and the single files "bun build --compile" makes:
+// opencode, Claude Code, oh-my-pi, ...: Zig's calls), and the Rust programs that use rustix (cargo,
+// through the tempfile crate: "cargo add" wrote Cargo.toml with a rename of its own, #105). The hook
+// does not see those calls: "/home/proj/README.md" was a path that did not exist for them. Bun's
+// readFile, readdir, writeFile, Bun.file, import and require failed with ENOENT on any path of the
+// rootfs spelled as Ubuntu spells it, the paths users type, the ones git prints and the ones in their
+// configuration; "bun /home/.bun/bin/omp" did not find the script and ran "omp" as a command instead:
+// the script again, until the arguments were too long for the kernel (E2BIG).
 //
-// When the hook is loaded into such a program (AArch64), the few hundred "svc #0" of its code that
-// make a call with a path are changed, in memory, into branches to a few instructions each, which
-// map the path into the rootfs as the hook does for C programs, make the call and go back. Only the
-// pages with such an instruction become memory of the process's own; the rest stays the file's.
-// CORTEX_BUN_RAW_PATHS=0 leaves the program as it is.
+// When the hook is loaded into a program (AArch64), the "svc #0" of its own code that make a call
+// with a path are changed, in memory, into branches to a few instructions each, which map the path
+// into the rootfs as the hook does for C programs, make the call and go back. Only the pages with such
+// an instruction become memory of the process's own; the rest stays the file's. Where they are is kept
+// in an extended attribute of the program's file, with its size and time, so that a program is looked
+// through once (most have none). Go's programs are left alone: their stacks are too small for this
+// code, and they get code of their own (go_programs.c). CORTEX_RAW_PATHS=0 (or CORTEX_BUN_RAW_PATHS=0)
+// leaves every program as it is.
 
 #if defined(__aarch64__)
 
@@ -66,6 +71,10 @@ static unsigned bun_path_args(long nr) {
     }
 }
 
+// Set when every call of the program's own code with a path maps it (getcwd and readlinkat then
+// answer with the rootfs's paths, as the C library's functions do)
+static int g_raw_syscalls_mapped = 0;
+
 static long bun_map_path_arg(long arg, char *buf, size_t bufsz) {
     const char *p = (const char *)arg;
     if (!p || p[0] != '/') return arg; // relative: the working directory is the real one already
@@ -96,7 +105,7 @@ __attribute__((visibility("hidden"), used)) long cortex_bun_raw_syscall(long a0,
     register long x8 __asm__("x8") = nr;
     __asm__ volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5), "r"(x8) : "memory");
     long r = x0;
-    if ((args & BUN_PATH_RESULT) && r > 0 && g_cortex_root_len > 0 && __atomic_load_n(&g_bun_syscalls_mapped, __ATOMIC_RELAXED)) {
+    if ((args & BUN_PATH_RESULT) && r > 0 && g_cortex_root_len > 0 && __atomic_load_n(&g_raw_syscalls_mapped, __ATOMIC_RELAXED)) {
         if (nr == 78) {
             r = postprocess_readlink((const char *)link_path, (char *)a2, r, (size_t)a3);
         } else if (nr == 17) {
@@ -225,6 +234,7 @@ struct bun_image {
     uintptr_t lo, hi;     // the code: from its first to its last byte
     uintptr_t base, end;  // all of the program's segments
     int found;
+    int go;               // it has Go's build-ID note
 };
 
 static int bun_image_cb(struct dl_phdr_info *info, size_t size, void *data) {
@@ -241,6 +251,30 @@ static int bun_image_cb(struct dl_phdr_info *info, size_t size, void *data) {
         if (!(ph->p_flags & PF_X) || (ph->p_flags & PF_W)) continue;
         if (s < im->lo) im->lo = s;
         if (s + ph->p_filesz > im->hi) im->hi = s + ph->p_filesz;
+    }
+    // Go's note (after the GNU ones when the system's linker made the program: cgo), in memory when a
+    // loaded segment holds it
+    for (int i = 0; i < info->dlpi_phnum && !im->go; i++) {
+        const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+        if (ph->p_type != PT_NOTE || ph->p_filesz < 16) continue;
+        int loaded = 0;
+        for (int j = 0; j < info->dlpi_phnum; j++) {
+            const ElfW(Phdr) *l = &info->dlpi_phdr[j];
+            if (l->p_type == PT_LOAD && ph->p_vaddr >= l->p_vaddr && ph->p_vaddr + ph->p_filesz <= l->p_vaddr + l->p_filesz) loaded = 1;
+        }
+        if (!loaded) continue;
+        const unsigned char *n = (const unsigned char *)(info->dlpi_addr + ph->p_vaddr);
+        for (size_t at = 0; at + 16 <= ph->p_filesz && at < 4096;) {
+            uint32_t namesz, descsz;
+            memcpy(&namesz, n + at, 4);
+            memcpy(&descsz, n + at + 4, 4);
+            if ((namesz == 3 || namesz == 4) && memcmp(n + at + 12, "Go\0", 3) == 0) {
+                im->go = 1;
+                break;
+            }
+            if (namesz > 256 || descsz > 4096) break;
+            at += 12 + ((namesz + 3) & ~3u) + ((descsz + 3) & ~3u);
+        }
     }
     im->found = im->lo < im->hi;
     return 1; // the first object is the program
@@ -284,29 +318,133 @@ static int bun_patch_page(uintptr_t page, size_t pagesz, const uintptr_t *sites,
     return 1;
 }
 
-static void cortex_patch_bun_syscalls(void) {
-    const char *off = cortex_libc_getenv("CORTEX_BUN_RAW_PATHS");
+// Where the sites of a program are (see above): the extended attribute of its file
+#define RAW_XATTR "user.cortex.rawsvc"
+#define RAW_CACHE_MAX 640
+#define RAW_CACHE_SCAN 0xffffffffu // too many to keep: looked for at every start
+struct raw_cache {
+    char magic[4];     // "CRS1": the calls handled (bun_path_args) and how sites are found
+    uint32_t count;    // the sites, or RAW_CACHE_SCAN
+    int64_t size, mtime_sec, mtime_nsec;
+    uint32_t off[RAW_CACHE_MAX]; // each one's address minus the start of the code
+};
+#define RAW_CACHE_HEAD (sizeof(struct raw_cache) - RAW_CACHE_MAX * sizeof(uint32_t))
+
+// The program's file, from the mapping that holds its code (/proc/self/maps)
+static int raw_open_program(uintptr_t addr) {
+    int mfd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+    if (mfd < 0) return -1;
+    char buf[8192 + PATH_MAX];
+    size_t have = 0;
+    int fd = -1, done = 0;
+    while (!done) {
+        ssize_t k = read(mfd, buf + have, sizeof(buf) - 1 - have);
+        if (k <= 0) done = 1; else have += (size_t)k;
+        buf[have] = '\0';
+        char *line = buf, *nl;
+        while ((nl = strchr(line, '\n')) != NULL || (done && *line)) {
+            if (nl) *nl = '\0';
+            unsigned long lo = 0, hi = 0;
+            char *path = strchr(line, '/');
+            if (sscanf(line, "%lx-%lx", &lo, &hi) == 2 && addr >= lo && addr < hi) {
+                if (path) fd = open(path, O_RDONLY | O_CLOEXEC);
+                done = 1;
+                break;
+            }
+            if (!nl) { line += strlen(line); break; }
+            line = nl + 1;
+        }
+        if (done) break;
+        size_t rest = have - (size_t)(line - buf);
+        memmove(buf, line, rest);
+        have = rest;
+        if (have >= sizeof(buf) - 1) have = 0; // a line longer than the buffer
+    }
+    close(mfd);
+    return fd;
+}
+
+static int raw_is_site(uintptr_t a, uintptr_t start) {
+    if (*(const uint32_t *)a != 0xd4000001u) return 0;
+    long nr = bun_site_nr(a, start);
+    return nr >= 0 && bun_path_args(nr);
+}
+
+static void cortex_patch_raw_syscalls(void) {
+    const char *off = cortex_libc_getenv("CORTEX_RAW_PATHS");
     if (off && strcmp(off, "0") == 0) return;
-    if (g_cortex_root_len == 0 || !cortex_is_bun_program()) return;
+    off = cortex_libc_getenv("CORTEX_BUN_RAW_PATHS");
+    if (off && strcmp(off, "0") == 0) return;
+    if (g_cortex_root_len == 0) return;
     struct bun_image im = { 0 };
     dl_iterate_phdr(bun_image_cb, &im);
-    if (!im.found) return;
+    if (!im.found || im.go) return;
+    int is_bun = cortex_is_bun_program();
 
     size_t pagesz = (size_t)sysconf(_SC_PAGESIZE);
     if (pagesz < 4096 || (pagesz & (pagesz - 1))) return;
     uintptr_t start = (im.lo + 3) & ~(uintptr_t)3;
+
+    // What the program's file says, when it is the file as it was looked through
+    struct raw_cache *cache = mmap(NULL, sizeof(struct raw_cache), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (cache == MAP_FAILED) return;
+    int fd = raw_open_program(start);
+    struct stat st;
+    int have_st = fd >= 0 && fstat(fd, &st) == 0;
+    int cached = 0;
+    if (have_st) {
+        ssize_t n = fgetxattr(fd, RAW_XATTR, cache, sizeof(*cache));
+        cached = n >= (ssize_t)RAW_CACHE_HEAD && memcmp(cache->magic, "CRS1", 4) == 0 && cache->size == (int64_t)st.st_size &&
+                 cache->mtime_sec == (int64_t)st.st_mtim.tv_sec && cache->mtime_nsec == (int64_t)st.st_mtim.tv_nsec &&
+                 (cache->count == RAW_CACHE_SCAN || (cache->count <= RAW_CACHE_MAX && n == (ssize_t)(RAW_CACHE_HEAD + cache->count * 4)));
+    }
+    if (cached && cache->count == 0) {
+        if (fd >= 0) close(fd);
+        munmap(cache, sizeof(*cache));
+        return;
+    }
+
     size_t nsites = 0;
     uintptr_t *sites = mmap(NULL, BUN_MAX_SITES * (sizeof(uintptr_t) + sizeof(uint32_t)), PROT_READ | PROT_WRITE,
                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (sites == MAP_FAILED) return;
-    uint32_t *words = (uint32_t *)(sites + BUN_MAX_SITES);
-    for (uintptr_t a = start; a + 4 <= im.hi; a += 4) {
-        if (*(const uint32_t *)a != 0xd4000001u) continue;
-        long nr = bun_site_nr(a, start);
-        if (nr < 0 || !bun_path_args(nr)) continue;
-        if (nsites == BUN_MAX_SITES) { nsites = 0; break; }
-        sites[nsites++] = a;
+    if (sites == MAP_FAILED) {
+        if (fd >= 0) close(fd);
+        munmap(cache, sizeof(*cache));
+        return;
     }
+    uint32_t *words = (uint32_t *)(sites + BUN_MAX_SITES);
+    if (cached && cache->count != RAW_CACHE_SCAN) {
+        for (uint32_t i = 0; i < cache->count; i++) {
+            uintptr_t a = start + cache->off[i];
+            if ((a & 3) || a < start || a + 4 > im.hi || !raw_is_site(a, start)) {
+                cached = 0; // not what was found: look again
+                nsites = 0;
+                break;
+            }
+            sites[nsites++] = a;
+        }
+    }
+    if (!cached || cache->count == RAW_CACHE_SCAN) {
+        nsites = 0;
+        for (uintptr_t a = start; a + 4 <= im.hi; a += 4) {
+            if (!raw_is_site(a, start)) continue;
+            if (nsites == BUN_MAX_SITES) { nsites = 0; break; }
+            sites[nsites++] = a;
+        }
+    }
+    if (!cached && have_st) {
+        memcpy(cache->magic, "CRS1", 4);
+        cache->size = (int64_t)st.st_size;
+        cache->mtime_sec = (int64_t)st.st_mtim.tv_sec;
+        cache->mtime_nsec = (int64_t)st.st_mtim.tv_nsec;
+        cache->count = nsites <= RAW_CACHE_MAX ? (uint32_t)nsites : RAW_CACHE_SCAN;
+        for (size_t i = 0; i < nsites && i < RAW_CACHE_MAX; i++) cache->off[i] = (uint32_t)(sites[i] - start);
+        size_t len = RAW_CACHE_HEAD + (cache->count == RAW_CACHE_SCAN ? 0 : cache->count * 4);
+        fsetxattr(fd, RAW_XATTR, cache, len, 0); // a file of someone else's, or no extended attributes: next time again
+    }
+    if (fd >= 0) close(fd);
+    munmap(cache, sizeof(*cache));
+
     // A stub per site: keep x9 and x30, go to the code below, take them back, go on after the "svc"
     //   stp x9, x30, [sp, #-16]! ; bl dispatch ; ldp x9, x30, [sp], #16 ; b site+4
     // dispatch: whether x8 is a call with a path (the bitmap; the flags are not touched), else the call
@@ -369,12 +507,15 @@ static void cortex_patch_bun_syscalls(void) {
     }
     // The program sees the rootfs's paths only when every call maps them; else it keeps the real ones,
     // which all of its calls understand (cortex_bun_real_paths())
-    if (all) __atomic_store_n(&g_bun_syscalls_mapped, 1, __ATOMIC_RELAXED);
+    if (all) {
+        __atomic_store_n(&g_raw_syscalls_mapped, 1, __ATOMIC_RELAXED);
+        if (is_bun) __atomic_store_n(&g_bun_syscalls_mapped, 1, __ATOMIC_RELAXED);
+    }
     munmap(sites, BUN_MAX_SITES * (sizeof(uintptr_t) + sizeof(uint32_t)));
 }
 
-__attribute__((constructor(104))) static void cortex_bun_syscalls_init(void) {
-    cortex_patch_bun_syscalls();
+__attribute__((constructor(104))) static void cortex_raw_syscalls_init(void) {
+    cortex_patch_raw_syscalls();
 }
 
 #endif
