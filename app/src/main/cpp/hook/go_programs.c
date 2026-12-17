@@ -412,7 +412,10 @@ static int prepare_go_program(int fd, const char *path, const struct stat *st) {
             if (s->memsz != s->filesz || s->filesz == 0) continue;
             uint64_t v = go_align_up(s->vaddr + s->filesz, 64);
             uint64_t off = s->offset + (v - s->vaddr);
-            if (v + total > nx->vaddr || (nx->vaddr & 0x3fff) != 0) continue;
+            // The next segment starts a page of its own (Go's linker), or the code ends a page (of
+            // 64 KB, the largest) before the one where it starts (the system's linker, for cgo: #101)
+            if ((nx->vaddr & 0x3fff) == 0 ? v + total > nx->vaddr : go_align_up(v + total, 0x10000) > (nx->vaddr & ~(uint64_t)0xffff))
+                continue;
             if (off + total > nx->offset || off + total > (uint64_t)st->st_size) continue;
             // Only padding may be written over
             uint64_t pad_from = s->offset + s->filesz, pad_len = off + total - pad_from;

@@ -237,6 +237,99 @@ static ssize_t handle_proc_self_exe(char *buf, size_t bufsiz) {
     return -1;
 }
 
+// Reads /proc/PID/<name> (NUL-separated entries) into buf; its length, or -1
+static ssize_t read_proc_entries(int pid, const char *name, char *buf, size_t size) {
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%d/%s", pid, name);
+    int fd = (int)cortex_libc_syscall(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    size_t have = 0;
+    while (have < size - 1) {
+        ssize_t k = cortex_libc_syscall(SYS_read, fd, buf + have, size - 1 - have);
+        if (k <= 0) break;
+        have += (size_t)k;
+    }
+    cortex_libc_syscall(SYS_close, fd);
+    buf[have] = '\0';
+    return (ssize_t)have;
+}
+
+static int is_ldso_name(const char *path) {
+    const char *b = strrchr(path, '/');
+    b = b ? b + 1 : path;
+    return strncmp(b, "ld-linux", 8) == 0 || strncmp(b, "ld-2.", 5) == 0;
+}
+
+// /proc/PID/exe of another program of Cortex's (#108). Every one is started through the runner
+// (libcortex-exec.so) and the dynamic ones through ld.so as well, so the kernel names one of those for
+// all of them: a program that looks for itself among the running ones by its file (pidof, a
+// daemon's "stop" and "status") found none. The program is where the hook gave it to the runner:
+// CORTEX_EXEC_BIN in the environment it started with, or the command line (argv[0], or the first word
+// after ld.so's options). Its length in buf as readlink() gives it, or -1 to answer as the kernel does.
+static ssize_t handle_proc_pid_exe(const char *path, char *buf, size_t bufsiz) {
+    if (!path || strncmp(path, "/proc/", 6) != 0 || path[6] < '1' || path[6] > '9') return -1;
+    const char *p = path + 6;
+    int pid = 0;
+    while (*p >= '0' && *p <= '9' && pid < 100000000) pid = pid * 10 + (*p++ - '0');
+    if (strcmp(p, "/exe") != 0 || pid == getpid()) return -1;
+    char real[PATH_MAX];
+    char link[64];
+    snprintf(link, sizeof(link), "/proc/%d/exe", pid);
+    long n = cortex_libc_syscall(SYS_readlinkat, AT_FDCWD, link, real, sizeof(real) - 1);
+    if (n <= 0) return -1;
+    real[n] = '\0';
+    const char *base = strrchr(real, '/');
+    base = base ? base + 1 : real;
+    if (strcmp(base, "libcortex-exec.so") != 0 && !is_ldso_name(real)) return -1;
+
+    char *mem = (char *)malloc(65536);
+    if (!mem) return -1;
+    char prog[PATH_MAX];
+    prog[0] = '\0';
+    ssize_t len = read_proc_entries(pid, "environ", mem, 65536);
+    for (ssize_t i = 0; len > 0 && i < len; i += (ssize_t)strlen(mem + i) + 1) {
+        if (strncmp(mem + i, "CORTEX_EXEC_BIN=/", 17) == 0) {
+            if (!is_ldso_name(mem + i + 16)) snprintf(prog, sizeof(prog), "%s", mem + i + 16);
+            break;
+        }
+    }
+    if (prog[0] == '\0' && (len = read_proc_entries(pid, "cmdline", mem, 65536)) > 0) {
+        int idx = 0, skip = 0, ldso = 0;
+        for (ssize_t i = 0; i < len; i += (ssize_t)strlen(mem + i) + 1, idx++) {
+            const char *a = mem + i;
+            if (idx == 0) {
+                if (!is_ldso_name(a)) {
+                    if (a[0] == '/') snprintf(prog, sizeof(prog), "%s", a);
+                    break;
+                }
+                ldso = 1;
+            } else if (skip) {
+                skip = 0;
+            } else if (a[0] == '-' && a[1] == '-') {
+                skip = strcmp(a, "--library-path") == 0 || strcmp(a, "--preload") == 0 || strcmp(a, "--audit") == 0 ||
+                       strcmp(a, "--argv0") == 0 || strcmp(a, "--inhibit-rpath") == 0 ||
+                       strcmp(a, "--glibc-hwcaps-prepend") == 0 || strcmp(a, "--glibc-hwcaps-mask") == 0;
+            } else {
+                if (ldso && a[0] == '/') snprintf(prog, sizeof(prog), "%s", a);
+                break;
+            }
+        }
+    }
+    free(mem);
+    if (prog[0] != '/') return -1;
+    init_cortex_hook();
+    const char *out = prog;
+    size_t rlen = rootfs_prefix_len(prog);
+    if (rlen > 0) {
+        out = prog + rlen;
+        if (out[0] == '\0') out = "/";
+    }
+    size_t l = strlen(out);
+    if (l > bufsiz) l = bufsiz;
+    memcpy(buf, out, l);
+    return (ssize_t)l;
+}
+
 // How many directories the relative path p climbs above the one it starts from, by name ("../x" 1,
 // "a/../../.." 2), or 0.
 static int relative_path_climb(const char *p) {

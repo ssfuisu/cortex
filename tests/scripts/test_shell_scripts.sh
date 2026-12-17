@@ -1312,6 +1312,41 @@ EOS
     else
         fail "cortex-session-bus unlock: $(od -c "$TEST_TMP/kr.pw" | head -2)"
     fi
+    # Whether the keyring took the password is the login keyring's Locked property (#106): a stand-in
+    # dbus-send answers it from a file, and the keyring stand-in unlocks it only for "good"
+    cat > "$KBIN/dbus-send" <<'EOS'
+#!/bin/bash
+case "$*" in
+    *org.freedesktop.secrets*Locked*)
+        [ -f "$KR_LOG.locked" ] || exit 1
+        echo "   variant       boolean $(cat "$KR_LOG.locked")" ;;
+    *) PATH="${PATH#*:}" exec dbus-send "$@" ;;
+esac
+EOS
+    chmod +x "$KBIN/dbus-send"
+    sed -i 's|^echo start >> "\$KR_LOG"$|echo start >> "$KR_LOG"; [ -f "$KR_LOG.locked" ] \&\& [ "$(printf %s "${pw%x}")" = good ] \&\& echo false > "$KR_LOG.locked"|' "$KBIN/gnome-keyring-daemon"
+    echo false > "$TEST_TMP/kr.locked"
+    KR_PID_A="$(cat "$BSTATE/keyring.pid" 2>/dev/null)"
+    OUT="$(echo wrong | sb_ unlock 2>&1)"; RC=$?
+    if [ "$RC" = 0 ] && [[ "$OUT" == *"already unlocked"* ]] && [ "$(cat "$BSTATE/keyring.pid")" = "$KR_PID_A" ]; then
+        pass "cortex-session-bus unlock leaves an unlocked login keyring as it is (#106)"
+    else
+        fail "cortex-session-bus unlock of an unlocked keyring: rc=$RC $OUT"
+    fi
+    echo true > "$TEST_TMP/kr.locked"
+    OUT="$(echo wrong | sb_ unlock 2>&1)"; RC=$?
+    if [ "$RC" = 1 ] && [[ "$OUT" == *"wrong password"* ]] && [ "$(cat "$TEST_TMP/kr.locked")" = true ]; then
+        pass "cortex-session-bus unlock with a wrong password fails and says so (#106)"
+    else
+        fail "cortex-session-bus unlock with a wrong password: rc=$RC $OUT"
+    fi
+    OUT="$(echo good | sb_ unlock 2>&1)"; RC=$?
+    if [ "$RC" = 0 ] && [ "$(cat "$TEST_TMP/kr.locked")" = false ] && [[ "$(sb_ status 2>&1)" == *"login keyring unlocked"* ]]; then
+        pass "cortex-session-bus unlock with the right password unlocks it, and status says so (#106)"
+    else
+        fail "cortex-session-bus unlock with the right password: rc=$RC $OUT"
+    fi
+    rm -f "$KBIN/dbus-send" "$TEST_TMP/kr.locked"
     KR_PID_2="$(cat "$BSTATE/keyring.pid" 2>/dev/null)"
     sb_ stop
     sleep 0.3

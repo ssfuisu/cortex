@@ -4,6 +4,47 @@ What changed in each version of Cortex Terminal, newest first. The release workf
 of a GitHub release from the section of its version here. Older versions are described on the
 [GitHub releases](https://github.com/ssfuisu/cortex/releases) page.
 
+## 1.30.7 (2026-12-17)
+
+### Fixed
+
+- **Go works again after an app update** ([#102](https://github.com/ssfuisu/cortex/issues/102)).
+  An official Go toolchain (`go version`, `go build`) failed with `go: cannot find GOROOT directory:
+  'go' binary is trimmed` once Cortex had been updated: the path of the app's program runner changes
+  with each installation, and the code put into Go programs still named the old one. It now finds
+  the runner wherever it is, and Go programs are prepared again after an update.
+- **Static programs see Ubuntu's paths and start others**
+  ([#104](https://github.com/ssfuisu/cortex/issues/104),
+  [#107](https://github.com/ssfuisu/cortex/issues/107)). A statically linked program (busybox-static,
+  a static C program, a static Rust/musl one such as xsbox) now opens `/etc/...`, `/home/...` and the
+  rest of the rootfs, sees its working directory and `/proc/self/exe` as Ubuntu's, and can start
+  other programs (`spawn`, `system()`, `kill`, `setsid`) instead of failing with `EACCES` or
+  running Android's `/system/bin/kill`. System calls Android forbids an app (changing user or group
+  ids, which killed the program with "Bad system call") answer as Ubuntu would.
+  `CORTEX_STATIC_PATHS=0` gives the old behaviour.
+- **Programs with system calls of their own see Ubuntu's paths**
+  ([#101](https://github.com/ssfuisu/cortex/issues/101),
+  [#105](https://github.com/ssfuisu/cortex/issues/105)). What 1.30.6 did for Bun now holds for every
+  dynamically linked program: Rust's rustix (`cargo add` failed with `No such file or directory` when
+  it renamed `Cargo.toml` under `/home`) and cgo Go programs such as agy (`fork/exec .../bash:
+  permission denied`) work. The places are found once and kept on the program's file, so it starts as
+  fast as before. `CORTEX_RAW_PATHS=0` gives the old behaviour.
+- **The Android NDK r31's clang and make work** ([#103](https://github.com/ssfuisu/cortex/issues/103)).
+  clang could not run its own subprocesses ("unable to execute command", `InstalledDir` naming the
+  app's library directory) and the NDK's make died with "Bad system call": the runner's code for such
+  programs had no room in the address space Android gives, and now finds it on either side.
+  `ndk-build` builds again.
+- **`cortex-session-bus unlock` says when the password is wrong**
+  ([#106](https://github.com/ssfuisu/cortex/issues/106)). It ended with 0 and left the login keyring
+  locked; it now checks the keyring and ends with 1 and "wrong password: the login keyring stays
+  locked". An unlocked keyring is left as it is, and `cortex-session-bus status` shows whether it is
+  locked.
+- **`/proc/PID/exe` of another program names that program**
+  ([#108](https://github.com/ssfuisu/cortex/issues/108)). It named the app's runner or `ld.so` for
+  every process, so a program that finds its own running copy by its file (a daemon's `stop` and
+  `status`, `pidof`) found none. Android does not let apps read the system's socket tables, so
+  `lsof -i`, `fuser` and `ss -p` still cannot tell which process holds a port.
+
 ## 1.30.6 (2026-12-16)
 
 ### Fixed

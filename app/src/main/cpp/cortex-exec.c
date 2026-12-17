@@ -830,51 +830,72 @@ static void cx_patch_exec_sites(const char *path, uword bias, uword pagesz, uwor
     }
 }
 
-// ---- Programs linked with musl that load their own loader (#90) ----------------------------
-// The NDK's linux-arm64 tools (clang, lld, llvm-*) are musl programs built with relinterp: no
+// ---- System calls made by the program's own code: musl (#90), static programs (#104, #107) ----
+// The NDK's linux-arm64 tools (clang, lld, make, llvm-*) are musl programs built with relinterp: no
 // PT_INTERP; a small start-up of their own finds the musl loader (libc_musl.so) through their
-// RUNPATH and hands over to it as the kernel would have. The hook is a glibc library and cannot be
-// loaded into them, so their system calls went to the kernel as they were written: /proc/self/exe
-// named this runner (clang looked for its headers and sysroot under the APK's directory), an Ubuntu
-// path (/home/...) was looked for in Android's tree, and a program they started themselves (clang
-// starting ld.lld) was refused by Android.
+// RUNPATH and hands over to it as the kernel would have. Static programs (glibc's, musl's: Rust's
+// aarch64-unknown-linux-musl, BusyBox) carry their C library in themselves. The hook is a glibc
+// library and cannot be loaded into either, so their system calls went to the kernel as they were
+// written: /proc/self/exe named this runner (clang looked for its headers and sysroot under the APK's
+// directory), an Ubuntu path (/home/..., /etc/os-release) was looked for in Android's tree, a program
+// they started themselves was refused by Android (or was Android's own: "kill" ran /system/bin/kill
+// with the rootfs's libraries), and a call Android's seccomp filter forbids (setgid in musl's
+// posix_spawn, as make uses it) killed them ("Bad system call").
 //
-// This runner does what relinterp does (it loads libc_musl.so and starts it with the program in the
-// auxiliary vector), so it holds the C library before any of its code runs. Every "svc #0" in it
-// becomes a branch to code of its own here, which compares the call's number with the few that take
-// a path or start a program; those go to cx_sys_handler (the others are made right there, with no
-// use of the stack: clone's child and the thread that unmaps its own stack go on as before).
-// musl declares the flags clobbered by its system calls, so the comparisons change nothing the code
-// relies on. One thing is lost: a thread cancelled while blocked in a call notices it only at its
-// next cancellation point (musl looks for the address of its own "svc" to act at once).
+// This runner loads them, so it holds their code before any of it runs. Each "svc #0" whose number
+// is set right before it ("mov w8, #nr") and is one of those calls becomes a branch to a few
+// instructions of its own here, which call cx_sys_handler; one whose number comes from a register
+// ("mov x8, x1": musl's syscall() and its cancellable calls, glibc's syscall()) goes through a check
+// of that number first, which changes no flags; the others are left as they are (clone and vfork
+// among them: their child must not find anything of ours on the stack). Every register but x0 is
+// kept, the flags included. Only the pages with such a call become memory of the process's own. One
+// thing is lost: a thread cancelled while blocked in a call notices it only at its next cancellation
+// point (musl looks for the address of its own "svc" to act at once). CORTEX_STATIC_PATHS=0 leaves
+// static programs as they are (their execve calls are then handled as before, exec_sites.h).
 
 #define SYS_getcwd 17
 #define SYS_readlinkat 78
 #define CX_ENAMETOOLONG_ERR 36
+#define CX_ENOSYS 38
 
-static int g_cx_musl; // the process's C library was patched: paths are translated
+static int g_cx_paths; // the program's calls were patched: its paths are translated
 static char g_cx_exe[4096]; // the program's file with links followed, as /proc/self/exe names it
-
-// The system calls handled: those that take a path (and where it is), and the two that start programs
-static const uint16_t g_cx_trap_nrs[] = {
-    17 /* getcwd */, 27 /* inotify_add_watch */, 33 /* mknodat */, 34 /* mkdirat */, 35 /* unlinkat */,
-    36 /* symlinkat */, 37 /* linkat */, 38 /* renameat */, 43 /* statfs */, 45 /* truncate */,
-    48 /* faccessat */, 49 /* chdir */, 53 /* fchmodat */, 54 /* fchownat */, 56 /* openat */,
-    78 /* readlinkat */, 79 /* newfstatat */, 88 /* utimensat */, 221 /* execve */, 276 /* renameat2 */,
-    281 /* execveat */, 291 /* statx */, 439 /* faccessat2 */, 452 /* fchmodat2 */,
-};
-#define CX_NTRAP (sizeof(g_cx_trap_nrs) / sizeof(g_cx_trap_nrs[0]))
 
 // Which arguments of call `nr` are paths: a bit for each (bit i: argument i)
 static unsigned cx_path_args(long nr) {
     switch (nr) {
-    case 43: case 45: case 49: return 1u << 0;
-    case 36: return 1u << 2;
-    case 37: case 38: case 276: return (1u << 1) | (1u << 3);
+    case 5: case 6: case 8: case 9: case 11: case 12: case 14: case 15: // *xattr
+    case 43: case 45: case 49: case 51: return 1u << 0; // statfs truncate chdir chroot
+    case 36: return 1u << 2; // symlinkat: the link's contents stay as they are
+    case 37: case 38: case 276: return (1u << 1) | (1u << 3); // linkat renameat renameat2
     case 27: case 33: case 34: case 35: case 48: case 53: case 54: case 56: case 79: case 88:
-    case 291: case 439: case 452: return 1u << 1;
+    case 264: case 291: return 1u << 1;
     default: return 0;
     }
+}
+
+// Calls Android's seccomp filter does not let an app make (hook/static_programs.c): 1 answers 0 (the
+// IDs are the app's already, the list is not needed), 2 answers -ENOSYS (the C libraries then do
+// without, as on an older kernel)
+static int cx_blocked(long nr) {
+    switch (nr) {
+    case 99: case 100:                                      // set_robust_list get_robust_list
+    case 143: case 144: case 145: case 146: case 147: case 149: // setregid setgid setreuid setuid setresuid setresgid
+    case 151: case 152: case 159:                           // setfsuid setfsgid setgroups
+        return 1;
+    case 97: case 217: case 218: case 219:                  // unshare add_key request_key keyctl
+    case 268: case 277: case 280: case 293:                 // setns seccomp bpf rseq
+        return 2;
+    default:
+        return (nr >= 424 && nr < 512) ? 2 : 0;             // newer than Android's filter (clone3, faccessat2, ...)
+    }
+}
+
+// The calls cx_sys_handler takes: those with a path, the two that answer with one (getcwd,
+// readlinkat), the two that start programs, and the blocked ones
+static int cx_handled(long nr) {
+    return cx_path_args(nr) || nr == SYS_getcwd || nr == SYS_readlinkat || nr == SYS_execve ||
+           nr == SYS_execveat || cx_blocked(nr) || nr == 200 || nr == 203;
 }
 
 static int cx_is_self_exe(const char *p) {
@@ -914,11 +935,46 @@ static uword cx_unmap(char *p, uword n) {
     return n - k;
 }
 
+// bind/connect with a Unix socket of the rootfs (/run/user/..., /tmp/.X11-unix/...): its path mapped
+// when that fits, else the call as it was
+static long cx_sock_call(long nr, long fd, const unsigned char *addr, long len) {
+    if (!addr || len <= 2 || len > 110 || addr[0] != 1 || addr[1] != 0 || addr[2] != '/') return sc6(nr, fd, (long)addr, len, 0, 0, 0);
+    char path[112], buf[4200];
+    uword n = 0;
+    while (n < (uword)len - 2 && n < sizeof(path) - 1 && addr[2 + n]) {
+        path[n] = (char)addr[2 + n];
+        n++;
+    }
+    path[n] = '\0';
+    const char *m = cx_map(path, buf, sizeof(buf));
+    uword ml = m ? c_strlen(m) : 0;
+    if (!m || m == path || ml > 107) return sc6(nr, fd, (long)addr, len, 0, 0, 0);
+    unsigned char sa[112];
+    sa[0] = 1;
+    sa[1] = 0;
+    memcpy(sa + 2, m, ml + 1);
+    return sc6(nr, fd, (long)sa, (long)(2 + ml + 1), 0, 0, 0);
+}
+
 __attribute__((used, noinline))
 long cx_sys_handler(long a0, long a1, long a2, long a3, long a4, long a5, long nr) {
+    int blocked = cx_blocked(nr);
+    if (blocked) {
+        // faccessat2 and fchmodat2 with the flags the older calls know: those (an app's IDs are all
+        // the same, so AT_EACCESS changes nothing)
+        if (nr == 439 && (a3 & ~0x200L) == 0) {
+            nr = SYS_faccessat;
+            a3 = 0;
+        } else if (nr == 452 && a3 == 0) {
+            nr = 53;
+        } else {
+            return blocked == 1 ? 0 : -CX_ENOSYS;
+        }
+    }
     if (nr == SYS_execve || nr == SYS_execveat) return cx_exec_handler(a0, a1, a2, a3, a4, a5, nr);
     long a[6] = { a0, a1, a2, a3, a4, a5 };
-    if (!g_cx_musl || g_cx_root_len == 0) return sc6(nr, a0, a1, a2, a3, a4, a5);
+    if (!g_cx_paths || g_cx_root_len == 0) return sc6(nr, a0, a1, a2, a3, a4, a5);
+    if (nr == 200 || nr == 203) return cx_sock_call(nr, a0, (const unsigned char *)a1, a2);
 
     if (nr == SYS_getcwd) {
         long r = sc6(nr, a0, a1, 0, 0, 0, 0);
@@ -980,124 +1036,284 @@ static int cx_near_b(uword a, uword b) { // within reach of a "b"
     return d < ((uword)1 << 27) - ((uword)1 << 20);
 }
 
-// The code that every patched call branches to (see above): per call, the comparisons, then its
-// own "svc" and the way back; the calls handled go through one shared piece that keeps every
-// register but x0
-static uword cx_write_common(uword a) {
-    static const uint32_t code[] = {
-        0xd10283ffu, // sub sp, sp, #160
-        0xa9000be1u, // stp x1, x2, [sp]
-        0xa90113e3u, // stp x3, x4, [sp, #16]
-        0xa9021be5u, // stp x5, x6, [sp, #32]
-        0xa90323e7u, // stp x7, x8, [sp, #48]
-        0xa9042be9u, // stp x9, x10, [sp, #64]
-        0xa90533ebu, // stp x11, x12, [sp, #80]
-        0xa9063bedu, // stp x13, x14, [sp, #96]
-        0xa90743efu, // stp x15, x16, [sp, #112]
-        0xa9084bf1u, // stp x17, x18, [sp, #128]
-        0xf9004bfeu, // str x30, [sp, #144] (the way back to the call's own code)
-        0xaa0803e6u, // mov x6, x8
-        0x580001d0u, // ldr x16, lit (14 instructions on: offset 104)
-        0xd63f0200u, // blr x16
-        0xa9400be1u, // ldp x1, x2, [sp]
-        0xa94113e3u, // ldp x3, x4, [sp, #16]
-        0xa9421be5u, // ldp x5, x6, [sp, #32]
-        0xa94323e7u, // ldp x7, x8, [sp, #48]
-        0xa9442be9u, // ldp x9, x10, [sp, #64]
-        0xa94533ebu, // ldp x11, x12, [sp, #80]
-        0xa9463bedu, // ldp x13, x14, [sp, #96]
-        0xa94743efu, // ldp x15, x16, [sp, #112]
-        0xa9484bf1u, // ldp x17, x18, [sp, #128]
-        0xf9404bfeu, // ldr x30, [sp, #144]
-        0x910283ffu, // add sp, sp, #160
-        0xd65f03c0u, // ret
-    };
-    for (uword i = 0; i < sizeof(code) / 4; i++) cx_put32(a + i * 4, code[i]);
-    *(volatile uint64_t *)(a + 104) = (uint64_t)(uword)&cx_sys_handler;
-    return a + 112;
-}
+// The code the patched calls branch to, at the start of a stub area (its offsets are fixed):
+//   0:   dispatch, for a call whose number is in x8 only when it runs (x9 and x30 kept by the site's
+//        stub): whether cx_handled() takes it, from the bitmap; the flags are not touched
+//   64:  the bitmap (512 bits)
+//   128: common: keeps every register but x0 (x29 and x30 by the stub), the flags included, and
+//        calls cx_sys_handler (the number in x6)
+//   240: cx_sys_handler's address
+//   256: the stubs, 16 bytes each
+#define CX_AREA_STUBS 256
+static const uint32_t k_cx_area_code[] = {
+    0xd349fd09u, // 0:   lsr x9, x8, #9
+    0xb5000109u, //      cbnz x9, plain
+    0xf81f0feau, //      str x10, [sp, #-16]!
+    0xd346fd09u, //      lsr x9, x8, #6
+    0x1000018au, //      adr x10, bitmap
+    0xf869794au, //      ldr x10, [x10, x9, lsl #3]
+    0x9ac8254au, //      lsr x10, x10, x8
+    0x3700008au, //      tbnz w10, #0, slow
+    0xf84107eau, //      ldr x10, [sp], #16
+    0xd4000001u, //      plain: svc #0
+    0xd65f03c0u, //      ret
+    0xf84107eau, //      slow: ldr x10, [sp], #16
+    0x14000014u, //      b common
+    0xd503201fu, 0xd503201fu, 0xd503201fu,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 64: bitmap
+    0xd10283ffu, // 128: common: sub sp, sp, #160
+    0xa9000be1u, //      stp x1, x2, [sp]
+    0xa90113e3u, //      stp x3, x4, [sp, #16]
+    0xa9021be5u, //      stp x5, x6, [sp, #32]
+    0xa90323e7u, //      stp x7, x8, [sp, #48]
+    0xa9042be9u, //      stp x9, x10, [sp, #64]
+    0xa90533ebu, //      stp x11, x12, [sp, #80]
+    0xa9063bedu, //      stp x13, x14, [sp, #96]
+    0xa90743efu, //      stp x15, x16, [sp, #112]
+    0xa9084bf1u, //      stp x17, x18, [sp, #128]
+    0xd53b4210u, //      mrs x16, nzcv
+    0xa90943feu, //      stp x30, x16, [sp, #144]
+    0xaa0803e6u, //      mov x6, x8
+    0x580001f0u, //      ldr x16, handler (at 240)
+    0xd63f0200u, //      blr x16
+    0xa94943feu, //      ldp x30, x16, [sp, #144]
+    0xd51b4210u, //      msr nzcv, x16
+    0xa9400be1u, //      ldp x1, x2, [sp]
+    0xa94113e3u, //      ldp x3, x4, [sp, #16]
+    0xa9421be5u, //      ldp x5, x6, [sp, #32]
+    0xa94323e7u, //      ldp x7, x8, [sp, #48]
+    0xa9442be9u, //      ldp x9, x10, [sp, #64]
+    0xa94533ebu, //      ldp x11, x12, [sp, #80]
+    0xa9463bedu, //      ldp x13, x14, [sp, #96]
+    0xa94743efu, //      ldp x15, x16, [sp, #112]
+    0xa9484bf1u, //      ldp x17, x18, [sp, #128]
+    0x910283ffu, //      add sp, sp, #160
+    0xd65f03c0u, //      ret
+};
 
-#define CX_STUB_WORDS (2 * CX_NTRAP + 6)
+#define CX_SITE_SKIP 0
+#define CX_SITE_SLOW 1     // the number is known and handled: straight to common
+#define CX_SITE_DISPATCH 2 // the number comes from a register: through dispatch
 
-static void cx_write_stub(uword s, uword back, uword common) {
-    uword a = s;
-    uword slow = s + 4 * (2 * CX_NTRAP + 2);
-    for (unsigned i = 0; i < CX_NTRAP; i++) {
-        cx_put32(a, 0xf100011fu | ((uint32_t)g_cx_trap_nrs[i] << 10)); a += 4;   // cmp x8, #nr
-        cx_put32(a, 0x54000000u | ((uint32_t)(((slow - a) >> 2) & 0x7ffff) << 5)); a += 4; // b.eq slow
+// What to do with the "svc #0" at a: the last instruction before it that writes x8 tells the number.
+// A branch on the way back, or anything else that has x8 for its first register, leaves it alone.
+static int cx_site_kind(uword a, uword start) {
+    for (int k = 1; k <= 12 && a >= start + 4 * (uword)k; k++) {
+        uint32_t w = cx_get32(a - 4 * (uword)k);
+        if ((w & 0x7c000000u) == 0x14000000u || (w & 0xfe000000u) == 0xd6000000u) return CX_SITE_SKIP; // b bl br blr ret
+        if ((w & 0x1fu) != 8) continue;
+        if ((w & 0x7fe0001fu) == 0x52800008u) // movz w8/x8, #nr
+            return cx_handled((long)((w >> 5) & 0xffffu)) ? CX_SITE_SLOW : CX_SITE_SKIP;
+        if (((w & 0xffe0ffffu) == 0xaa0003e8u || (w & 0xffe0ffffu) == 0x2a0003e8u) && ((w >> 16) & 31) != 8 && ((w >> 16) & 31) != 31)
+            return CX_SITE_DISPATCH; // mov x8, xN / mov w8, wN (uxtw)
+        return CX_SITE_SKIP;
     }
-    cx_put32(a, 0xd4000001u); a += 4;                  // svc #0
-    cx_put32(a, cx_b(a, back, 0x14000000u)); a += 4;   // b back
-    cx_put32(a, 0xa9bf7bfdu); a += 4;                  // slow: stp x29, x30, [sp, #-16]!
-    cx_put32(a, cx_b(a, common, 0x94000000u)); a += 4; // bl common
-    cx_put32(a, 0xa8c17bfdu); a += 4;                  // ldp x29, x30, [sp], #16
-    cx_put32(a, cx_b(a, back, 0x14000000u));           // b back
+    return CX_SITE_SKIP;
 }
 
-// Patches every system call of the loaded C library (img). Anything unexpected leaves it as it is.
-static int cx_patch_musl(const struct loaded_image *img, uword pagesz) {
+// The code to look through: the executable sections, else the executable segments (pieces of an
+// image, by address)
+#define CX_MAX_RANGES 16
+struct cx_ranges {
+    uword lo[CX_MAX_RANGES], hi[CX_MAX_RANGES];
+    unsigned n;
+};
+
+static void cx_add_range(struct cx_ranges *r, uword lo, uword hi) {
+    lo = (lo + 3) & ~(uword)3;
+    if (hi <= lo || r->n >= CX_MAX_RANGES) return;
+    unsigned i = r->n++;
+    while (i > 0 && r->lo[i - 1] > lo) {
+        r->lo[i] = r->lo[i - 1];
+        r->hi[i] = r->hi[i - 1];
+        i--;
+    }
+    r->lo[i] = lo;
+    r->hi[i] = hi;
+}
+
+static void cx_code_ranges(const char *path, const struct loaded_image *img, struct cx_ranges *r) {
+    r->n = 0;
     const Elf_Phdr *ph = (const Elf_Phdr *)img->phdr;
-    uword lo = (uword)-1, hi = 0, nsites = 0;
-    for (uword i = 0; i < img->phnum; i++) {
-        if (ph[i].p_type != PT_LOAD || !(ph[i].p_flags & PF_X)) continue;
-        uword s = (img->bias + ph[i].p_vaddr + 3) & ~(uword)3, e = img->bias + ph[i].p_vaddr + ph[i].p_filesz;
-        if (s < lo) lo = s;
-        if (e > hi) hi = e;
-        for (uword a = s; a + 4 <= e; a += 4)
-            if (cx_get32(a) == 0xd4000001u && !(a > s && (cx_get32(a - 4) & 0x7fffffffu) == 0x52801168u)) nsites++; // not rt_sigreturn
+    // the executable sections, when the file still has its section headers
+    int fd = path ? (int)sc6(SYS_openat, AT_FDCWD, (long)path, O_RDONLY, 0, 0, 0) : -1;
+    if (fd >= 0) {
+        Elf_Ehdr eh;
+        if (pread_all(fd, &eh, sizeof(eh), 0) == (long)sizeof(eh) && eh.e_shoff && eh.e_shentsize == sizeof(Elf64_Shdr) &&
+            eh.e_shnum > 0 && eh.e_shnum <= 512) {
+            Elf64_Shdr sh;
+            for (uword i = 0; i < eh.e_shnum; i++) {
+                if (pread_all(fd, &sh, sizeof(sh), eh.e_shoff + i * sizeof(sh)) != (long)sizeof(sh)) {
+                    r->n = 0;
+                    break;
+                }
+                if (sh.sh_type == SHT_PROGBITS && (sh.sh_flags & SHF_EXECINSTR) && (sh.sh_flags & SHF_ALLOC) && sh.sh_size)
+                    cx_add_range(r, img->bias + sh.sh_addr, img->bias + sh.sh_addr + sh.sh_size);
+            }
+        }
+        sc6(SYS_close, fd, 0, 0, 0, 0, 0);
     }
-    if (nsites == 0 || nsites > 100000) return 0;
-    uword plo = lo & ~(pagesz - 1), phi = (hi + pagesz - 1) & ~(pagesz - 1);
-    // the pages of code must hold nothing writable
-    for (uword i = 0; i < img->phnum; i++) {
-        if (ph[i].p_type != PT_LOAD || !(ph[i].p_flags & PF_W)) continue;
-        uword s = (img->bias + ph[i].p_vaddr) & ~(pagesz - 1), e = img->bias + ph[i].p_vaddr + ph[i].p_memsz;
-        if (s < phi && e > plo) return 0;
+    // each one must lie in an executable segment that is not writable, else the segments are taken
+    for (unsigned k = 0; k < r->n; k++) {
+        int ok = 0;
+        for (uword i = 0; i < img->phnum; i++) {
+            if (ph[i].p_type != PT_LOAD || !(ph[i].p_flags & PF_X) || (ph[i].p_flags & PF_W)) continue;
+            uword s = img->bias + ph[i].p_vaddr, e = s + ph[i].p_filesz;
+            if (r->lo[k] >= s && r->hi[k] <= e) ok = 1;
+        }
+        if (!ok) r->n = 0;
     }
+    if (r->n > 0) return;
+    for (uword i = 0; i < img->phnum; i++) {
+        if (ph[i].p_type != PT_LOAD || !(ph[i].p_flags & PF_X) || (ph[i].p_flags & PF_W)) continue;
+        uword s = img->bias + ph[i].p_vaddr;
+        cx_add_range(r, s, s + ph[i].p_filesz);
+    }
+}
 
-    uword size = (112 + nsites * 4 * CX_STUB_WORDS + pagesz - 1) & ~(pagesz - 1);
-    uword stubs = 0;
-    uword hint = (img->end + ((uword)1 << 20) - 1) & ~(((uword)1 << 20) - 1);
-    for (int k = 0; k < 16 && !stubs; k++, hint += ((uword)1 << 20)) {
-        void *m = sys_mmap((void *)hint, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+// Memory for stubs that the code in [lo, hi) reaches with a "b": right below the image, or after it
+static uword cx_stub_area(uword lo, uword hi, uword base, uword end, uword size, uword pagesz, int after) {
+    const uword step = (uword)1 << 20;
+    for (uword k = 0; k < 64; k++) {
+        uword a;
+        if (after) {
+            a = ((end + pagesz - 1) & ~(pagesz - 1)) + k * step;
+        } else {
+            if (base < k * step + size + 0x10000) break;
+            a = (base - k * step - size) & ~(pagesz - 1);
+        }
+        if (!cx_near_b(lo, a) && !cx_near_b(hi, a + size)) break; // farther on, it can only be worse
+        void *m = sys_mmap((void *)a, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
         if (m == MAP_FAILED) continue;
-        if ((uword)m == hint && cx_near_b((uword)m, plo) && cx_near_b((uword)m + size, plo)) stubs = (uword)m;
-        else sc6(SYS_munmap, (long)m, (long)size, 0, 0, 0, 0);
+        if ((uword)m == a) return a;
+        sc6(SYS_munmap, (long)m, (long)size, 0, 0, 0, 0); // an old kernel took it as a hint only
     }
-    if (!stubs) return 0;
+    return 0;
+}
 
-    // The code into memory of its own (a file's pages made writable could not run again)
-    uword clen = phi - plo;
-    void *copy = sys_mmap(0, clen, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (copy == MAP_FAILED) {
-        sc6(SYS_munmap, (long)stubs, (long)size, 0, 0, 0, 0);
+static void cx_area_init(uword area) {
+    for (uword i = 0; i < sizeof(k_cx_area_code) / 4; i++) cx_put32(area + i * 4, k_cx_area_code[i]);
+    for (long nr = 0; nr < 512; nr++)
+        if (cx_handled(nr)) *(volatile uint64_t *)(area + 64 + (nr >> 6) * 8) |= (uint64_t)1 << (nr & 63);
+    *(volatile uint64_t *)(area + 240) = (uint64_t)(uword)&cx_sys_handler;
+}
+
+// Patches the calls (see above) in the code of an image. 1 when every call to handle was patched,
+// 0 when none was (it is then left as it was: an area out of reach, memory refused, ...).
+static int cx_patch_svcs(const struct cx_ranges *r, uword base, uword end, uword pagesz) {
+    if (r->n == 0 || pagesz > sizeof(g_cx_pagebuf)) return 0;
+    uword nsites = 0;
+    for (unsigned k = 0; k < r->n; k++)
+        for (uword a = r->lo[k]; a + 4 <= r->hi[k]; a += 4)
+            if (cx_get32(a) == 0xd4000001u && cx_site_kind(a, r->lo[k]) != CX_SITE_SKIP) nsites++;
+    if (nsites == 0) return 1;
+    if (nsites > 200000) return 0;
+    uword lo = r->lo[0], hi = r->hi[r->n - 1];
+    uword size = (CX_AREA_STUBS + nsites * 16 + pagesz - 1) & ~(pagesz - 1);
+    // Two areas, below and after the code, for code too long for one to reach all of it
+    uword area[2] = { cx_stub_area(lo, hi, base, end, size, pagesz, 0), 0 };
+    int need_after = !area[0] || !cx_near_b(hi, area[0] + size);
+    if (need_after) area[1] = cx_stub_area(lo, hi, base, end, size, pagesz, 1);
+    // every site must reach one of them
+    int ok = area[0] || area[1];
+    for (unsigned k = 0; k < r->n && ok; k++)
+        for (uword a = r->lo[k]; a + 4 <= r->hi[k] && ok; a += 4) {
+            if (cx_get32(a) != 0xd4000001u || cx_site_kind(a, r->lo[k]) == CX_SITE_SKIP) continue;
+            if (!(area[0] && cx_near_b(a, area[0]) && cx_near_b(a, area[0] + size)) &&
+                !(area[1] && cx_near_b(a, area[1]) && cx_near_b(a, area[1] + size)))
+                ok = 0;
+        }
+    if (!ok) {
+        for (int i = 0; i < 2; i++)
+            if (area[i]) sc6(SYS_munmap, (long)area[i], (long)size, 0, 0, 0, 0);
         return 0;
     }
-    memcpy(copy, (const void *)plo, clen);
-    if (sys_mmap((void *)plo, clen, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS, -1, 0) == MAP_FAILED) {
-        sc6(SYS_munmap, (long)copy, (long)clen, 0, 0, 0, 0); // the library is gone: nothing can go on
-        die_msg("cortex-exec: cannot patch the C library\n", 126);
+    uword next[2];
+    for (int i = 0; i < 2; i++) {
+        if (!area[i]) continue;
+        cx_area_init(area[i]);
+        next[i] = area[i] + CX_AREA_STUBS;
     }
-    memcpy((void *)plo, copy, clen);
-    sc6(SYS_munmap, (long)copy, (long)clen, 0, 0, 0, 0);
 
-    uword common = stubs;
-    uword s = cx_write_common(common);
-    for (uword i = 0; i < img->phnum; i++) {
-        if (ph[i].p_type != PT_LOAD || !(ph[i].p_flags & PF_X)) continue;
-        uword st = (img->bias + ph[i].p_vaddr + 3) & ~(uword)3, e = img->bias + ph[i].p_vaddr + ph[i].p_filesz;
-        for (uword a = st; a + 4 <= e; a += 4) {
-            if (cx_get32(a) != 0xd4000001u || (a > st && (cx_get32(a - 4) & 0x7fffffffu) == 0x52801168u)) continue;
-            cx_write_stub(s, a + 4, common);
-            cx_put32(a, cx_b(a, s, 0x14000000u));
-            s += 4 * CX_STUB_WORDS;
+    // Page by page, in the order of the code: a page becomes memory of its own (the same contents),
+    // its sites are changed, and it is code again before the next one
+    uword cur = 0;
+    for (unsigned k = 0; k < r->n; k++) {
+        for (uword a = r->lo[k]; a + 4 <= r->hi[k]; a += 4) {
+            if (cx_get32(a) != 0xd4000001u) continue;
+            int kind = cx_site_kind(a, r->lo[k]);
+            if (kind == CX_SITE_SKIP) continue;
+            uword page = a & ~(pagesz - 1);
+            if (page != cur) {
+                if (cur) {
+                    sc6(SYS_mprotect, (long)cur, (long)pagesz, PROT_READ | PROT_EXEC, 0, 0, 0);
+                    cx_flush_code(cur, cur + pagesz);
+                }
+                memcpy(g_cx_pagebuf, (const void *)page, pagesz);
+                if (sys_mmap((void *)page, pagesz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS, -1, 0) == MAP_FAILED)
+                    die_msg("cortex-exec: cannot patch the program\n", 126); // the page is gone: nothing can go on
+                memcpy((void *)page, g_cx_pagebuf, pagesz);
+                cur = page;
+            }
+            int i = (area[0] && cx_near_b(a, area[0]) && cx_near_b(a, area[0] + size)) ? 0 : 1;
+            uword s = next[i];
+            next[i] += 16;
+            if (kind == CX_SITE_SLOW) {
+                cx_put32(s, 0xa9bf7bfdu);                                  // stp x29, x30, [sp, #-16]!
+                cx_put32(s + 4, cx_b(s + 4, area[i] + 128, 0x94000000u));  // bl common
+                cx_put32(s + 8, 0xa8c17bfdu);                              // ldp x29, x30, [sp], #16
+            } else {
+                cx_put32(s, 0xa9bf7be9u);                                  // stp x9, x30, [sp, #-16]!
+                cx_put32(s + 4, cx_b(s + 4, area[i], 0x94000000u));        // bl dispatch
+                cx_put32(s + 8, 0xa8c17be9u);                              // ldp x9, x30, [sp], #16
+            }
+            cx_put32(s + 12, cx_b(s + 12, a + 4, 0x14000000u));            // b site + 4
+            cx_put32(a, cx_b(a, s, 0x14000000u));                          // b stub
         }
     }
-    sc6(SYS_mprotect, (long)stubs, (long)size, PROT_READ | PROT_EXEC, 0, 0, 0);
-    cx_flush_code(stubs, stubs + size);
-    sc6(SYS_mprotect, (long)plo, (long)clen, PROT_READ | PROT_EXEC, 0, 0, 0);
-    cx_flush_code(plo, phi);
+    if (cur) {
+        sc6(SYS_mprotect, (long)cur, (long)pagesz, PROT_READ | PROT_EXEC, 0, 0, 0);
+        cx_flush_code(cur, cur + pagesz);
+    }
+    for (int i = 0; i < 2; i++) {
+        if (!area[i]) continue;
+        sc6(SYS_mprotect, (long)area[i], (long)size, PROT_READ | PROT_EXEC, 0, 0, 0);
+        cx_flush_code(area[i], area[i] + size);
+    }
     return 1;
+}
+
+static int cx_is_ldso(const char *path) {
+    const char *base = path;
+    for (const char *p = path; *p; p++)
+        if (*p == '/') base = p + 1;
+    return cx_starts(base, "ld-linux") || cx_starts(base, "ld-2.") || cx_starts(base, "ld.so");
+}
+
+// Whether the program is Go's (its build-ID note): Go makes its system calls in one place, which
+// gets code of its own in the file (hook/go_programs.c), and its stacks are too small for ours
+static int cx_is_go(const char *path, const struct loaded_image *img) {
+    const Elf_Phdr *ph = (const Elf_Phdr *)img->phdr;
+    int fd = (int)sc6(SYS_openat, AT_FDCWD, (long)path, O_RDONLY, 0, 0, 0);
+    if (fd < 0) return 0;
+    int go = 0;
+    for (uword i = 0; i < img->phnum && !go; i++) {
+        if (ph[i].p_type != PT_NOTE || ph[i].p_filesz < 16) continue;
+        unsigned char notes[1024];
+        uword len = ph[i].p_filesz < sizeof(notes) ? ph[i].p_filesz : sizeof(notes);
+        long got = pread_all(fd, notes, len, ph[i].p_offset);
+        for (uword at = 0; got >= 16 && at + 16 <= (uword)got;) {
+            uint32_t namesz = *(uint32_t *)(notes + at), descsz = *(uint32_t *)(notes + at + 4);
+            if ((namesz == 3 || namesz == 4) && notes[at + 12] == 'G' && notes[at + 13] == 'o' && notes[at + 14] == 0) {
+                go = 1;
+                break;
+            }
+            if (namesz > 256 || descsz > 4096) break;
+            at += 12 + ((namesz + 3) & ~3u) + ((descsz + 3) & ~3u);
+        }
+    }
+    sc6(SYS_close, fd, 0, 0, 0, 0, 0);
+    return go;
 }
 
 // For a program without PT_INTERP that needs libc_musl.so (relinterp, above): where that is, into
@@ -1259,9 +1475,13 @@ void cortex_exec_main(uword *orig_sp) {
             }
         }
         if (g_cx_root_len <= 1) g_cx_root_len = 0; // "/": nothing to map
-        if (!musl) {
-            cx_patch_exec_sites(bin_path, main_img.bias, pagesz, main_img.end);
-        } else {
+        int paths = musl, off = 0;
+        for (size_t i = 0; i < envc; i++)
+            if (cx_eq(envp[i], "CORTEX_STATIC_PATHS=0")) off = 1;
+        // glibc's dynamic linker, which starts every dynamic program of the rootfs (the hook then
+        // takes its calls), and Go's programs (hook/go_programs.c) are left as they were
+        if (!musl && !off && g_cx_root_len && !cx_is_ldso(bin_path) && !cx_is_go(bin_path, &main_img)) paths = 1;
+        if (paths) {
             // /proc/self/exe of the program: its file, links followed
             int fd = (int)sc6(SYS_openat, AT_FDCWD, (long)bin_path, O_RDONLY, 0, 0, 0);
             if (fd >= 0) {
@@ -1275,7 +1495,20 @@ void cortex_exec_main(uword *orig_sp) {
                 sc6(SYS_close, fd, 0, 0, 0, 0, 0);
             }
             if (g_cx_exe[0] != '/' && g_cx_bin[0] == '/') cx_copy(g_cx_exe, sizeof(g_cx_exe), g_cx_bin);
-            g_cx_musl = cx_patch_musl(&interp_img, pagesz);
+            // the C library (musl's), then the program's own code (a static program's C library is
+            // in it; a musl program's may make calls of its own)
+            struct cx_ranges r;
+            int ok = 1;
+            if (musl) {
+                cx_code_ranges(0, &interp_img, &r);
+                ok = cx_patch_svcs(&r, interp_img.base, interp_img.end, pagesz);
+            }
+            cx_code_ranges(bin_path, &main_img, &r);
+            if (ok) ok = cx_patch_svcs(&r, main_img.base, main_img.end, pagesz);
+            g_cx_paths = ok;
+            if (!ok && !musl) cx_patch_exec_sites(bin_path, main_img.bias, pagesz, main_img.end);
+        } else if (!musl) {
+            cx_patch_exec_sites(bin_path, main_img.bias, pagesz, main_img.end);
         }
     }
 #endif

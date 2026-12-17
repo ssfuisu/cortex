@@ -221,12 +221,20 @@ static int read_elf_phdrs(int fd, uint16_t *machine, struct cortex_phdr *ph, int
 }
 
 // Whether the ELF has a Go build-ID note: Go programs make their own system calls and never these.
+// A program linked by the system's linker (cgo) has it after the GNU notes, in the same segment.
 static int elf_is_go(int fd, const struct cortex_phdr *ph, int n) {
     for (int i = 0; i < n; i++) {
         if (ph[i].type != 4 /* PT_NOTE */ || ph[i].filesz < 16) continue;
-        unsigned char note[16];
-        if (pread(fd, note, sizeof(note), (off_t)ph[i].offset) != sizeof(note)) continue;
-        if (rd32(note) == 4 && memcmp(note + 12, "Go\0\0", 4) == 0) return 1;
+        unsigned char notes[1024];
+        size_t len = ph[i].filesz < sizeof(notes) ? (size_t)ph[i].filesz : sizeof(notes);
+        ssize_t got = pread(fd, notes, len, (off_t)ph[i].offset);
+        if (got < 16) continue;
+        for (size_t at = 0; at + 16 <= (size_t)got;) {
+            uint32_t namesz = rd32(notes + at), descsz = rd32(notes + at + 4);
+            if ((namesz == 3 || namesz == 4) && memcmp(notes + at + 12, "Go\0", 3) == 0) return 1;
+            if (namesz > 256 || descsz > 4096) break;
+            at += 12 + ((namesz + 3) & ~3u) + ((descsz + 3) & ~3u);
+        }
     }
     return 0;
 }
@@ -244,18 +252,22 @@ static uint32_t go_blob_fingerprint(void);
 static int go_disabled(void);
 #endif
 
-// What was done to a file is recorded with its size and time, with the rootfs (a Go program carries
-// the paths of it) and with the code Go programs are given (go_programs.c): a newer Cortex looks at
-// the programs again.
+// What was done to a file is recorded with its size and time, with the rootfs and the runner (a Go
+// program carries the paths of both: the runner's directory is another one after every update of the
+// app, #102) and with the code Go programs are given (go_programs.c): a newer Cortex looks at the
+// programs again.
 static void static_marker(const struct stat *st, char *buf, size_t size) {
     unsigned fingerprint = 0;
     const char *off = "";
+    const char *runner = "";
 #ifdef CORTEX_HAVE_GOSYS
     fingerprint = go_blob_fingerprint();
     if (go_disabled()) off = " off";
+    runner = g_exec_runner[0] != '\0' ? g_exec_runner : getenv("CORTEX_EXEC_RUNNER");
+    if (!runner || runner[0] != '/') runner = "";
 #endif
-    snprintf(buf, size, "4 %lld %lld.%09ld %08x %s%s", (long long)st->st_size, (long long)st->st_mtim.tv_sec,
-             (long)st->st_mtim.tv_nsec, fingerprint, g_cortex_root, off);
+    snprintf(buf, size, "4 %lld %lld.%09ld %08x %s%s%s%s", (long long)st->st_size, (long long)st->st_mtim.tv_sec,
+             (long)st->st_mtim.tv_nsec, fingerprint, g_cortex_root, off, runner[0] ? " " : "", runner);
 }
 
 // Makes a static program safe to start (see above). Runs before every start of one, so a program
@@ -270,7 +282,7 @@ static int prepare_static_program_ex(const char *path, int go_only) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -1;
     struct stat st;
-    char marker[PATH_MAX + 96], seen[PATH_MAX + 96];
+    char marker[2 * PATH_MAX + 96], seen[2 * PATH_MAX + 96];
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
         close(fd);
         return -1;
@@ -289,6 +301,9 @@ static int prepare_static_program_ex(const char *path, int go_only) {
     uint16_t machine = 0;
     int n = read_elf_phdrs(fd, &machine, ph, 64);
     if (go_only && !(n >= 0 && machine == EM_AARCH64 && elf_is_go(fd, ph, n))) {
+        // Not a Go program: nothing to do, and next time one getxattr says so (every dynamic program
+        // started comes here)
+        if (n >= 0) fsetxattr(fd, CORTEX_STATIC_XATTR, marker, strlen(marker), 0);
         close(fd);
         return 0;
     }
