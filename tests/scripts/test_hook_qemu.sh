@@ -223,6 +223,14 @@ fi <<'EOC' || { echo "mock_runner did not build"; exit 1; }
 #include <string.h>
 int main(int argc, char **argv) {
     const char *env = getenv("CORTEX_EXEC_RUNNER");
+    if (getenv("AGY_TEST")) {
+        printf("path=%s\n", getenv("PATH"));
+        if (argc > 1 && !strcmp(argv[1], "--argv0") && !getenv("CORTEX_EXEC_BIN") && !getenv("CORTEX_REAL_EXE")) {
+            for (int i = 0; i < argc; i++) printf("[%s]", argv[i]);
+            puts("");
+        }
+        return 0;
+    }
     int is_ld = (argc > 0 && argv[0] && strstr(argv[0], "ld-linux") != NULL);
     printf("runner=%s ld=%d\n", (env && env[0]) ? "set" : "unset", is_ld);
     return 0;
@@ -259,6 +267,44 @@ runner=set ld=1
 runner=set ld=1"
 check "CORTEX_EXEC_RUNNER is used directly by posix_spawn and execve, preserved across env -i, and does not mask ENOENT" test "$out" = "$want"
 [ "$out" = "$want" ] || echo "$out" | sed 's/^/        /'
+
+# Antigravity's direct bash exec (#101). Only the resolved agy binary gets the private directory,
+# once, and only with a current link. The runner side of the handoff is checked below.
+prog agy_parent <<'EOC'
+#include <spawn.h>
+#include <stdio.h>
+#include <sys/wait.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    char *args[] = { "agy", NULL };
+    char *env[] = { "AGY_TEST=1", argv[2], NULL };
+    if (argc == 2) {
+        pid_t pid;
+        int status;
+        if (posix_spawn(&pid, argv[1], NULL, NULL, args, env)) return 1;
+        return waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status);
+    }
+    execve(argv[1], args, env);
+    perror("execve");
+    return 1;
+}
+EOC
+agy_dir="$work/root/.cortex-agy"
+mkdir -p "$agy_dir"
+cp "$work/nt_child" "$work/root/bin/agy"
+ln -s "$work/mock_runner" "$agy_dir/bash"
+agy_path() {
+  env -i CORTEX_ROOT="$work/root" HOME="$work" CORTEX_EXEC_RUNNER="$work/mock_runner" \
+    timeout 60 qemu-aarch64 "$cross/ld-linux-aarch64.so.1" --preload "$work/hook.so" --library-path "$cross" \
+      "$work/agy_parent" "$@" 2>&1 | grep -v "cannot be preloaded"
+}
+check "agy finds the APK runner first" test "$(agy_path /bin/agy PATH=/bin)" = "path=$agy_dir:/bin"
+check "posix_spawn of agy with no PATH keeps the default directories" test "$(agy_path /bin/agy)" = \
+  "path=$agy_dir:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+check "starting agy again does not duplicate its PATH entry" test "$(agy_path /bin/agy "PATH=$agy_dir:/bin")" = "path=$agy_dir:/bin"
+check "another program named agy only in argv keeps its PATH" test "$(agy_path /bin/nt_child PATH=/bin)" = "path=/bin"
+ln -sfn "$work/old_runner" "$agy_dir/bash"
+check "a stale bash link leaves PATH alone" test "$(agy_path /bin/agy PATH=/bin)" = "path=/bin"
 
 # The descriptors of an ordinary program are closed as asked
 prog plain_child <<'EOC'
@@ -1581,6 +1627,15 @@ check "res_ninit on uninitialized memory does not free what is in it (#95)" test
 runner_flags="-std=gnu11 -ffreestanding -fno-builtin -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -fvisibility=hidden -O2 -mgeneral-regs-only -fPIC -shared -nostdlib -Wl,-e,_start -Wl,-Bsymbolic -Wl,--no-undefined -Wl,-z,max-page-size=16384"
 # shellcheck disable=SC2086
 aarch64-linux-gnu-gcc $runner_flags -w -o "$work/libcortex-exec.so" "$here/app/src/main/cpp/cortex-exec.c" || { echo "the runner did not build"; exit 1; }
+ln -sfn "$work/libcortex-exec.so" "$agy_dir/bash"
+out=$(env -i CORTEX_ROOT="$work/root" CORTEX_EXEC_RUNNER="$work/mock_runner" AGY_TEST=1 \
+          CORTEX_REAL_EXE=/bin/agy CORTEX_EXEC_BIN=/stale \
+          timeout 60 qemu-aarch64 -0 bash -E "PATH=/tools:$agy_dir:/one two::$agy_dir-other:/bin" "$agy_dir/bash" -c 'echo "$1"' bash 'a b' '' 2>&1)
+want="path=/tools:/one two::$agy_dir-other:/bin
+[$work/root/usr/lib/ld-linux-aarch64.so.1][--argv0][bash][$work/root/usr/bin/bash][-c][echo \"\$1\"][bash][a b][]"
+check "direct bash exec restores PATH, drops stale executable identity and preserves arguments (#101)" test "$out" = "$want"
+[ "$out" = "$want" ] || echo "$out" | sed 's/^/        /'
+
 mkdir -p "$work/root/usr/local/bin" "$work/root/etc"
 printf 'hello-musl\n' > "$work/root/etc/cortex-musl-test"
 cat > "$work/fake_musl.c" <<'EOC'

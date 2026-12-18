@@ -41,6 +41,32 @@ static char **clean_env_for_system(char *const envp[]) {
     return new_env;
 }
 
+#if defined(__aarch64__)
+// Antigravity 1.6.0 starts bash with a direct syscall but has no Go build-ID note (#101).
+// Give just agy the link to the APK runner, and only if it points to the current installation.
+static void agy_bash_path(char **env, int count, int had_path) {
+    char link[PATH_MAX], target[PATH_MAX];
+    if (!g_exec_runner[0] || !g_cortex_root_len || g_cortex_root_len + sizeof("/.cortex-agy/bash") > sizeof(link)) return;
+    memcpy(link, g_cortex_root, g_cortex_root_len);
+    memcpy(link + g_cortex_root_len, "/.cortex-agy/bash", sizeof("/.cortex-agy/bash"));
+    long n = cortex_libc_syscall(SYS_readlinkat, AT_FDCWD, link, target, sizeof(target));
+    if (n <= 0 || (size_t)n != strlen(g_exec_runner) || memcmp(target, g_exec_runner, n) != 0) return;
+
+    for (int i = 0; i < count; i++) {
+        if (!env[i] || strncmp(env[i], "PATH=", 5) != 0) continue;
+        const char *path = env[i] + 5;
+        if (strncmp(path, g_cortex_root, g_cortex_root_len) == 0 &&
+            strncmp(path + g_cortex_root_len, "/.cortex-agy:", sizeof("/.cortex-agy:") - 1) == 0) return;
+        char *value;
+        if (asprintf(&value, "PATH=%s/.cortex-agy:%s", g_cortex_root, path) >= 0) {
+            if (!had_path) free(env[i]);
+            env[i] = value;
+        }
+        return;
+    }
+}
+#endif
+
 static char **prepare_cortex_env(char *const envp[], const char *real_exe) {
     init_cortex_hook();
     int count = 0;
@@ -197,6 +223,12 @@ static char **prepare_cortex_env(char *const envp[], const char *real_exe) {
     if (!has_path) {
         new_env[dst++] = strdup("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
     }
+#if defined(__aarch64__)
+    if (real_exe) {
+        const char *base = strrchr(real_exe, '/');
+        if (strcmp(base ? base + 1 : real_exe, "agy") == 0) agy_bash_path(new_env, dst, has_path);
+    }
+#endif
     if (!has_tmp && g_cortex_root[0] != '\0') {
         char *str = malloc(PATH_MAX + 16);
         if (str) {

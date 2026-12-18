@@ -791,6 +791,20 @@ object BootstrapManager {
                     FileInstaller.symlink(targetHook.absolutePath, File(libDir, "libcortex-hook.so"))
                 } catch (e: Exception) { Log.w(TAG, "Could not link ${libDir.path}/libcortex-hook.so", e) }
             }
+
+            // Only agy gets this directory in PATH (hook/env.c). The runner's address can change
+            // on every APK update, including updates that leave the hook itself unchanged.
+            if (is64) {
+                val dir = File(root, ".cortex-agy")
+                val bash = File(dir, "bash")
+                val runner = File(Environment.getNativeLibDir(context), "libcortex-exec.so")
+                if (runner.isFile && !ElfLinkerPatcher.isSymlink(dir) && (dir.isDirectory || dir.mkdir()) &&
+                    (!bash.exists() || ElfLinkerPatcher.isSymlink(bash))) {
+                    try {
+                        FileInstaller.symlink(runner.absolutePath, bash)
+                    } catch (e: Exception) { Log.w(TAG, "Could not link ${bash.path}", e) }
+                }
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to update hook library from assets", e)
         }

@@ -1378,6 +1378,59 @@ static int cx_is_musl_loader(const char *path) {
     return cx_starts(base, "ld-musl-") || cx_starts(base, "libc_musl.so");
 }
 
+// agy puts its own tools ahead of the directory hook/env.c added. Remove the private
+// directory wherever it ended up, keeping all other PATH entries (including empty ones).
+static void cx_remove_path_dir(char *path, const char *dir, uword n) {
+    char *dst = path;
+    int first = 1;
+    for (const char *p = path;; p++) {
+        const char *start = p;
+        while (*p && *p != ':') p++;
+        if ((uword)(p - start) != n || c_strncmp(start, dir, n) != 0) {
+            if (!first) *dst++ = ':';
+            first = 0;
+            while (start < p) *dst++ = *start++;
+        }
+        if (!*p) break;
+    }
+    *dst = '\0';
+}
+
+// A direct execve of the private bash link from hook/env.c. AT_EXECFN names the link even
+// when argv[0] is just "bash". Re-enter through the normal runner path with ld.so's arguments.
+static void cx_agy_bash(const char *file, uword argc, char **argv, char **envp) {
+    static const char suffix[] = "/.cortex-agy/bash";
+    uword len = c_strlen(file);
+    if (len < sizeof(suffix)) return;
+    uword rl = len - (sizeof(suffix) - 1);
+    if (!cx_eq(file + rl, suffix)) return;
+    const char *root = NULL, *runner = NULL;
+    for (char **e = envp; *e; e++) {
+        if (cx_starts(*e, "CORTEX_ROOT=")) root = *e + 12;
+        if (cx_starts(*e, "CORTEX_EXEC_RUNNER=")) runner = *e + 19;
+    }
+    if (!root || *root != '/' || c_strlen(root) != rl || !cx_starts(file, root)) return;
+    if (!runner || *runner != '/' || cx_eq(file, runner) || !argc || argc > 4096 || len >= 4096)
+        die_msg("cortex-exec: invalid bash invocation\n", 126);
+
+    char **next = envp;
+    for (char **e = envp; *e; e++) {
+        if (cx_starts(*e, "CORTEX_EXEC_BIN=") || cx_starts(*e, "CORTEX_REAL_EXE=")) continue;
+        if (cx_starts(*e, "PATH=")) cx_remove_path_dir(*e + 5, file, len - (sizeof("/bash") - 1));
+        *next++ = *e;
+    }
+    *next = NULL;
+    char ld[rl + sizeof("/usr/lib/ld-linux-aarch64.so.1")], bash[rl + sizeof("/usr/bin/bash")];
+    char *args[argc + 4];
+    args[0] = cx_cat(ld, root, rl, "/usr/lib/ld-linux-aarch64.so.1");
+    args[1] = "--argv0";
+    args[2] = "bash";
+    args[3] = cx_cat(bash, root, rl, "/usr/bin/bash");
+    for (uword i = 1; i <= argc; i++) args[i + 3] = argv[i];
+    cx_execve(runner, args, envp);
+    die_msg("cortex-exec: cannot start bash\n", 126);
+}
+
 static void cx_copy(char *dst, uword cap, const char *src) {
     uword n = c_strlen(src);
     if (n >= cap) {
@@ -1421,6 +1474,7 @@ void cortex_exec_main(uword *orig_sp) {
     // program without the hook): it would load itself again and again until its stack ran out
     for (Elf_auxv *a = aux; a->a_type != AT_NULL; a++) {
         if (a->a_type != AT_EXECFN || !a->a_un.a_val) continue;
+        cx_agy_bash((const char *)a->a_un.a_val, argc, argv, envp);
         unsigned char st_self[128], st_bin[128];
         if (sc6(SYS_newfstatat, AT_FDCWD, (long)a->a_un.a_val, (long)st_self, 0, 0, 0) == 0 &&
             sc6(SYS_newfstatat, AT_FDCWD, (long)bin_path, (long)st_bin, 0, 0, 0) == 0 &&
