@@ -1,36 +1,36 @@
 {
- "version": "v1.30.6",
- "date": "2026-12-17",
+ "version": "v1.30.7",
+ "date": "2026-12-18",
  "where": "Android 14 emulator (API 34), arm64-v8a APK",
  "packages": [
   {
    "name": "python3",
    "ok": true,
-   "seconds": 71,
+   "seconds": 60,
    "why": ""
   },
   {
    "name": "python3-venv-pip",
    "ok": true,
-   "seconds": 174,
+   "seconds": 179,
    "why": ""
   },
   {
    "name": "nodejs-npm",
    "ok": true,
-   "seconds": 387,
+   "seconds": 399,
    "why": ""
   },
   {
    "name": "c-gcc",
    "ok": true,
-   "seconds": 72,
+   "seconds": 76,
    "why": ""
   },
   {
    "name": "cpp-g++",
    "ok": true,
-   "seconds": 9,
+   "seconds": 8,
    "why": ""
   },
   {
@@ -42,31 +42,31 @@
   {
    "name": "rust",
    "ok": false,
-   "seconds": 40,
-   "why": "the test failed: $ printf \"fn main() { println!(\\\"hello from Rust\\\"); }\\n\" > h.rs && rustc h.rs -o hrs && ./hrs bash: line 1: 13465 Illegal instruction rustc h.rs -o hrs exit status 132"
+   "seconds": 39,
+   "why": "the test failed: $ printf \"fn main() { println!(\\\"hello from Rust\\\"); }\\n\" > h.rs && rustc h.rs -o hrs && ./hrs bash: line 1: 12809 Illegal instruction rustc h.rs -o hrs exit status 132"
   },
   {
    "name": "go",
    "ok": false,
-   "seconds": 29,
-   "why": "the test failed: $ printf \"package main\\nimport \\\"fmt\\\"\\nfunc main() { fmt.Println(\\\"hello from Go\\\") }\\n\" > h.go && go run h.go Error running /data/app/~~WUqBTUABtvtWU0Mi5QZf9Q==/org.cortex.terminal-MHUrTdlIKoYanOAm2suapA==/lib/arm64/libcortex-exec.so: Unable to get realpath of go exit status 255"
+   "seconds": 28,
+   "why": "the test failed: $ printf \"package main\\nimport \\\"fmt\\\"\\nfunc main() { fmt.Println(\\\"hello from Go\\\") }\\n\" > h.go && go run h.go Error running /data/app/~~QpLxK4ha5G8rrOD4xDk72g==/org.cortex.terminal-IXryzq__a4p_tyqiOy8-9g==/lib/arm64/libcortex-exec.so: Unable to get realpath of go exit status 255"
   },
   {
    "name": "java",
    "ok": false,
    "seconds": 46,
-   "why": "the test failed: # bash: line 1: 13801 Aborted javac H.java exit status 134"
+   "why": "the test failed: # bash: line 1: 13135 Aborted javac H.java exit status 134"
   },
   {
    "name": "php",
-   "ok": true,
-   "seconds": 358,
-   "why": ""
+   "ok": false,
+   "seconds": 373,
+   "why": "the test failed: $ php -r \"echo 1 + 1, PHP_EOL;\" exit status 139"
   },
   {
    "name": "ruby",
    "ok": true,
-   "seconds": 26,
+   "seconds": 25,
    "why": ""
   },
   {
@@ -78,7 +78,7 @@
   {
    "name": "lua",
    "ok": true,
-   "seconds": 12,
+   "seconds": 11,
    "why": ""
   },
   {
@@ -90,7 +90,7 @@
   {
    "name": "curl-https",
    "ok": true,
-   "seconds": 12,
+   "seconds": 11,
    "why": ""
   },
   {
@@ -120,7 +120,7 @@
   {
    "name": "xz-zstd",
    "ok": true,
-   "seconds": 12,
+   "seconds": 11,
    "why": ""
   },
   {
@@ -132,13 +132,13 @@
   {
    "name": "openssh-client",
    "ok": true,
-   "seconds": 19,
+   "seconds": 18,
    "why": ""
   },
   {
    "name": "htop",
    "ok": true,
-   "seconds": 11,
+   "seconds": 10,
    "why": ""
   },
   {
@@ -156,13 +156,13 @@
   {
    "name": "neovim",
    "ok": true,
-   "seconds": 23,
+   "seconds": 21,
    "why": ""
   },
   {
    "name": "tmux",
    "ok": true,
-   "seconds": 20,
+   "seconds": 19,
    "why": ""
   },
   {
@@ -174,7 +174,7 @@
   {
    "name": "fish",
    "ok": true,
-   "seconds": 29,
+   "seconds": 28,
    "why": ""
   },
   {
@@ -192,13 +192,13 @@
   {
    "name": "mariadb",
    "ok": true,
-   "seconds": 117,
+   "seconds": 119,
    "why": ""
   },
   {
    "name": "postgresql-client",
    "ok": true,
-   "seconds": 52,
+   "seconds": 54,
    "why": ""
   },
   {
