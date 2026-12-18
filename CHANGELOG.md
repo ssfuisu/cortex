@@ -4,6 +4,34 @@ What changed in each version of Cortex Terminal, newest first. The release workf
 of a GitHub release from the section of its version here. Older versions are described on the
 [GitHub releases](https://github.com/ssfuisu/cortex/releases) page.
 
+## 1.30.8 (2026-12-18)
+
+### Fixed
+
+- **Vite builds and dev servers work with Bun and Node**
+  ([#109](https://github.com/ssfuisu/cortex/issues/109)). `bun --bun run dev` with Vite 8 stopped
+  with `UNRESOLVED_ENTRY` (and `vite.config.ts` could not be loaded): Rolldown's native module,
+  loaded after the program had started, makes system calls of its own, and those did not see
+  Ubuntu's paths. Libraries loaded later (`dlopen`, Node's and Bun's `.node` modules) are now
+  prepared like the program itself. Bun also refused its own `bun-node` directory on a second run,
+  because it saw it owned by root; it is now shown as the user's, like every other file the user
+  made.
+- **PHP no longer crashes** ([#110](https://github.com/ssfuisu/cortex/issues/110)). `php -v`
+  ended with "Segmentation fault" since 1.30.7: PHP's program has two code parts with a gap between
+  them, and the search for system calls of its own read into the gap. Each part is now searched on
+  its own.
+- **32-bit ARM phones (armeabi-v7a): "Function not implemented"**. Android 14 forbids 32-bit apps
+  the old system calls Ubuntu's armhf programs still make (`chmod`, `chown`, `link`, `symlink`,
+  `rmdir`, `mknod`, `getpgrp`, `send`, `recv`, `pause`), so apt warned `chmod 0700 of directory
+  /var/lib/apt/lists/partial failed ... (38: Function not implemented)` and other programs failed.
+  They are now done with the newer calls Android allows.
+- **Firefox on the desktop opens sites again**. Firefox starts a process for each site and keeps
+  more ready, about twenty together with the desktop's own, and Android stops an app's child
+  processes past 32 (Android 12 and later): pages stayed blank or their tab crashed. The desktop now
+  gives Firefox one process for the pages and none in reserve (defaults that `about:config`
+  changes). On Android 14 and later, Developer options → "Disable child process restrictions" lifts
+  Android's limit altogether.
+
 ## 1.30.7 (2026-12-17)
 
 ### Fixed

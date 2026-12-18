@@ -1005,6 +1005,8 @@ else
 fi
 echo "DESKTOP=xfce" > "$DR/etc/cortex/desktop.conf"
 : > "$DR/usr/share/backgrounds/xfce/xfce-blue.jpg"
+mkdir -p "$DR/usr/lib/firefox/defaults/pref"
+echo 'pref("old", 1);' > "$DR/usr/lib/firefox/defaults/pref/cortex.js"
 if desktop_ start --size 1024x600 >/dev/null 2>&1 && desktop_ status | grep -q "running (xfce, DISPLAY=:1)" \
     && [ -S "$DR/tmp/.cortex-desktop/vnc.sock" ] && [ "$(cat "$DR/tmp/xvnc-geometry")" = 1024x600 ] \
     && [ "$(stat -c %a "$DR/tmp/.cortex-desktop")" = 700 ] && [ -d "$DR/tmp/.ICE-unix" ]; then
@@ -1026,6 +1028,13 @@ if grep -q "exit-with-session startxfce4" "$DR/tmp/session-args" 2>/dev/null \
     pass "cortex-desktop starts XFCE and configures an installed default wallpaper"
 else
     fail "cortex-desktop session: $(cat "$DR/tmp/session-args" 2>/dev/null)"
+fi
+FFP="$DR/usr/lib/firefox/defaults/pref/cortex.js"
+if grep -q '^pref("dom.ipc.processCount", 1);$' "$FFP" && grep -q '^pref("fission.autostart", false);$' "$FFP" \
+    && ! grep -q old "$FFP" && [ ! -e "$DR/usr/lib/firefox-esr" ]; then
+    pass "cortex-desktop start gives an installed Firefox few processes (Android's process limit)"
+else
+    fail "Firefox defaults: $(cat "$FFP" 2>/dev/null)"
 fi
 XVNC_PID="$(cat "$DR/tmp/.cortex-desktop/xvnc.pid" 2>/dev/null)"
 if desktop_ start | grep -q "is running" && [ "$(cat "$DR/tmp/.cortex-desktop/xvnc.pid")" = "$XVNC_PID" ] \

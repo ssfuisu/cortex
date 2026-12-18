@@ -680,6 +680,9 @@ static int refused_in_repaired_dir(int dirfd, const char *name) {
 }
 
 static int dlopen_preload_deps(const char *name, void *(*orig_dlopen)(const char *, int));
+#if defined(__aarch64__)
+static void cortex_raw_syscalls_after_dlopen(void); // bun_syscalls.c
+#endif
 
 // RTLD_DEEPBIND makes a library, and the libraries it brings along, look for a function in their
 // own dependencies (libc) before the program's, which is before this hook: none of their calls
@@ -713,6 +716,10 @@ void *dlopen(const char *filename, int flags) {
         handle = orig_dlopen(target, flags);
         if (!handle) errno = saved;
     }
+#if defined(__aarch64__)
+    // The system calls of its own that a library just loaded makes map paths too (bun_syscalls.c)
+    if (handle && !(flags & RTLD_NOLOAD)) cortex_raw_syscalls_after_dlopen();
+#endif
     return handle;
 }
 

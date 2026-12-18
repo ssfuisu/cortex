@@ -2768,6 +2768,52 @@ static void test_root_alias(void) {
     cortex_set_root("", 0);
 }
 
+
+/* 32-bit ARM: the older calls Android refuses an app are made again as bionic's (armeabi-v7a: apt's
+   "chmod ... failed (38: Function not implemented)"). The input numbers are ARM EABI's on any host. */
+static void test_sigsys_arm32_legacy(void) {
+    char dir[] = "/tmp/cortex-arm32-XXXXXX";
+    ASSERT_TRUE(mkdtemp(dir) != NULL, "temporary directory");
+    char f[PATH_MAX], l[PATH_MAX], s[PATH_MAX], d[PATH_MAX];
+    snprintf(f, sizeof(f), "%s/f", dir);
+    snprintf(l, sizeof(l), "%s/l", dir);
+    snprintf(s, sizeof(s), "%s/s", dir);
+    snprintf(d, sizeof(d), "%s/d", dir);
+    int fd = open(f, O_CREAT | O_WRONLY, 0644);
+    ASSERT_TRUE(fd >= 0, "file made");
+    close(fd);
+    struct stat st;
+    ASSERT_EQ(sigsys_arm32_legacy(15, (long)f, 0600, 0, 0), 0, "chmod as fchmodat");
+    ASSERT_EQ(stat(f, &st) == 0 ? (long)(st.st_mode & 07777) : -1L, 0600, "the mode changed");
+    ASSERT_EQ(sigsys_arm32_legacy(9, (long)f, (long)l, 0, 0), 0, "link as linkat");
+    ASSERT_EQ(stat(l, &st) == 0 ? (long)st.st_nlink : -1L, 2, "two names");
+    ASSERT_EQ(sigsys_arm32_legacy(83, (long)"f", (long)s, 0, 0), 0, "symlink as symlinkat");
+    char t[16] = {0};
+    ASSERT_EQ(readlink(s, t, sizeof(t) - 1), 1, "the link's target");
+    ASSERT_EQ(sigsys_arm32_legacy(212, (long)f, (long)getuid(), (long)getgid(), 0), 0, "chown32 as fchownat");
+    ASSERT_EQ(sigsys_arm32_legacy(198, (long)s, -1L, -1L, 0), 0, "lchown32 of a link");
+    ASSERT_EQ(sigsys_arm32_legacy(182, (long)f, 0xffff, 0xffff, 0), 0, "chown with 16-bit ids, 0xffff left alone");
+    ASSERT_EQ(mkdir(d, 0755), 0, "directory made");
+    ASSERT_EQ(sigsys_arm32_legacy(40, (long)d, 0, 0, 0), 0, "rmdir as unlinkat(AT_REMOVEDIR)");
+    ASSERT_TRUE(access(d, F_OK) != 0, "the directory is gone");
+    ASSERT_EQ(sigsys_arm32_legacy(40, (long)f, 0, 0, 0), -ENOTDIR, "rmdir of a file: the kernel's errno");
+    ASSERT_EQ(sigsys_arm32_legacy(15, (long)"/nonexistent/x", 0600, 0, 0), -ENOENT, "chmod of a missing file");
+    ASSERT_EQ(sigsys_arm32_legacy(65, 0, 0, 0, 0), (long)getpgrp(), "getpgrp as getpgid(0)");
+    int sv[2];
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0, "socket pair");
+    ASSERT_EQ(sigsys_arm32_legacy(289, sv[0], (long)"hi", 2, 0), 2, "send as sendto");
+    char rb[4] = {0};
+    ASSERT_EQ(sigsys_arm32_legacy(291, sv[1], (long)rb, sizeof(rb), 0), 2, "recv as recvfrom");
+    ASSERT_STR_EQ(rb, "hi", "what was sent");
+    close(sv[0]);
+    close(sv[1]);
+    ASSERT_EQ(sigsys_arm32_legacy(4, 0, 0, 0, 0), LONG_MIN, "any other call is left to the handler");
+    unlink(s);
+    unlink(l);
+    unlink(f);
+    rmdir(dir);
+}
+
 /* openat2() with RESOLVE_* flags emulated (kernels before 5.6, #84), against the kernel's own where it has one */
 static long raw_openat2(int dirfd, const char *path, int flags, uint64_t resolve) {
     struct { uint64_t flags, mode, resolve; } how = { (uint64_t)(unsigned)flags, 0, resolve };
@@ -2937,6 +2983,7 @@ int main(void) {
     test_exec_argv();
     test_find_dynamic_linker_for_machine();
     test_spawn_attr_without_resetids();
+    test_sigsys_arm32_legacy();
 
     if (g_tests_failed > 0) {
         fprintf(stderr, "FAILED: %d/%d assertions failed\n", g_tests_failed, g_tests_run);

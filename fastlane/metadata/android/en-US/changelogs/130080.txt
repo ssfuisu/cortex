@@ -1,0 +1,1 @@
+Fixed: Vite with Bun or Node (UNRESOLVED_ENTRY) and native modules loaded later now see Ubuntu paths. php -v no longer crashes. On 32-bit ARM phones apt and other programs no longer fail with "Function not implemented". Firefox on the desktop opens sites again: it starts few processes, under Android's process limit.

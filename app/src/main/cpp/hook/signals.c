@@ -31,9 +31,27 @@ static void cortex_sigsys_handler(int sig, siginfo_t *info, void *ctx) {
 
     int sys_nr = info->si_syscall;
     long ret_val = is_sigsys_synthetic_success_syscall(sys_nr) ? 0 : -ENOSYS;
+    int emulated = 0;
+#if defined(__arm__)
+    // The older calls of 32-bit ARM that Android refuses an app, made again as bionic makes them
+    {
+        int saved_errno = errno;
+        long r = sigsys_arm32_legacy(sys_nr, (long)uctx->uc_mcontext.arm_r0, (long)uctx->uc_mcontext.arm_r1,
+                                     (long)uctx->uc_mcontext.arm_r2, (long)uctx->uc_mcontext.arm_r3);
+        if (r == LONG_MIN && sys_nr == 29) {
+            // pause(): until a signal is handled, with the mask the program had
+            r = cortex_libc_syscall(SYS_rt_sigsuspend, &uctx->uc_sigmask, 8) < 0 ? -(long)errno : 0;
+        }
+        errno = saved_errno;
+        if (r != LONG_MIN) {
+            ret_val = r;
+            emulated = 1;
+        }
+    }
+#endif
     // The id calls of code that makes them itself (not through glibc's functions, which are this
     // library's): the ids the programs see change as they asked
-    if (ret_val == 0) {
+    if (ret_val == 0 && !emulated) {
 #if defined(__aarch64__)
         long a0 = (long)uctx->uc_mcontext.regs[0], a1 = (long)uctx->uc_mcontext.regs[1], a2 = (long)uctx->uc_mcontext.regs[2];
 #elif defined(__arm__)
@@ -130,6 +148,11 @@ static int (*get_real_sigaction(void))(int, const struct sigaction *, struct sig
 __attribute__((constructor(101))) static void install_sigsys_handler(void) {
     int (*real_sig)(int, const struct sigaction *, struct sigaction *) = get_real_sigaction();
     if (!real_sig) return;
+    // The C library's syscall(), looked up now: the handler makes calls with it
+    if (!__atomic_load_n(&g_libc_syscall, __ATOMIC_ACQUIRE)) {
+        long (*f)(long, ...) = (long (*)(long, ...))dlsym(RTLD_NEXT, "syscall");
+        if (f) __atomic_store_n(&g_libc_syscall, f, __ATOMIC_RELEASE);
+    }
 
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));

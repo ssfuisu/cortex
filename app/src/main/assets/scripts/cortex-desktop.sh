@@ -289,6 +289,37 @@ install_firefox() {
         echo "$pin_file" | as_root tee -a "$R/etc/cortex/desktop.mozilla" >/dev/null
     fi
     rm -f "$list_bak" "$pin_bak"
+    ensure_firefox_prefs
+}
+
+# Android stops an app's child processes past a limit (32 for all apps together on Android 12 and
+# later, the "phantom process" limit; Android 14 has a developer option to lift it). Firefox starts
+# one process per site and keeps more ready, about 20 with the desktop's own, so pages stayed blank
+# or their tab crashed when Android killed one. One process for the pages, none kept in reserve.
+# These are defaults: about:config changes them, and they stay through Firefox updates.
+FIREFOX_PREFS='// Cortex: Android stops the processes of an app past a limit: few processes for Firefox.
+pref("dom.ipc.processCount", 1);
+pref("dom.ipc.processCount.webIsolated", 1);
+pref("fission.autostart", false);
+pref("dom.ipc.processPrelaunch.enabled", false);
+pref("dom.ipc.processPrelaunch.fission.number", 0);
+pref("dom.ipc.keepProcessesAlive.web", 0);
+pref("browser.tabs.remote.separatePrivilegedContentProcess", false);
+pref("browser.tabs.remote.separatePrivilegedMozillaWebContentProcess", false);
+pref("browser.tabs.remote.separateFileUriProcess", false);
+pref("network.process.enabled", false);'
+
+# Writes them where an installed Firefox reads its defaults (Mozilla's package, or Ubuntu's ESR)
+ensure_firefox_prefs() {
+    local d f
+    for d in /usr/lib/firefox /usr/lib/firefox-esr; do
+        [ -d "$R$d/defaults/pref" ] || continue
+        f="$R$d/defaults/pref/cortex.js"
+        [ "$(cat "$f" 2>/dev/null)" = "$FIREFOX_PREFS" ] && continue
+        # the session starts with no one to type a password: sudo -n, which never asks for one
+        { printf '%s\n' "$FIREFOX_PREFS" >"$f"; } 2>/dev/null ||
+            printf '%s\n' "$FIREFOX_PREFS" | sudo -n tee "$f" >/dev/null 2>&1 || true
+    done
 }
 
 cmd_remove() {
@@ -316,6 +347,10 @@ cmd_remove() {
         case "$f" in
             /etc/apt/sources.list.d/mozilla.list|/etc/apt/preferences.d/mozilla) as_root rm -f "$f" ;;
         esac
+    done
+    # Firefox's defaults from here, once Firefox is gone (dpkg leaves files it did not install)
+    for f in /usr/lib/firefox /usr/lib/firefox-esr; do
+        [ -e "$R$f/defaults/pref/cortex.js" ] && [ ! -e "$R$f/application.ini" ] && as_root rm -f "$R$f/defaults/pref/cortex.js"
     done
     as_root rm -f "$R/etc/cortex/desktop.packages" "$R/etc/cortex/desktop.mozilla"
     set_conf DESKTOP ""
@@ -543,6 +578,7 @@ start_session() {
     local display="$1" pulse=""
     refresh_databases
     ensure_xfce_defaults
+    ensure_firefox_prefs
     mkdir -p "$STATE/runtime" 2>/dev/null && chmod 700 "$STATE/runtime" 2>/dev/null
     [ -f "$STATE/pulse.server" ] && pulse="$(cat "$STATE/pulse.server")"
     (
