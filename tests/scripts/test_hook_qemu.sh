@@ -1294,7 +1294,7 @@ aarch64-linux-gnu-gcc -std=gnu11 -O2 -w -rdynamic -Wl,--version-script="$work/bu
 mkdir -p "$work/root/home/cortex/proj"
 cwd_of() {
   (cd "$work/root/home/cortex/proj" && env -i CORTEX_ROOT="$work/root" HOME="$work" timeout 60 qemu-aarch64 "$cross/ld-linux-aarch64.so.1" \
-    --preload "$work/hook.so" --library-path "$cross" "$work/$1" 2>&1 | grep -v "cannot be preloaded")
+    --preload "$work/hook.so" --library-path "$cross" "$work/$1" "${@:2}" 2>&1 | grep -v "cannot be preloaded")
 }
 out=$(cwd_of cwd_plain)
 check "a program sees its working directory in the rootfs as Ubuntu's path" test "$out" = "/home/cortex/proj /home/cortex/proj"
@@ -1403,6 +1403,87 @@ raw cwd $work/root/home/cortex/proj 1
 raw fd "
 check "CORTEX_RAW_PATHS=0 leaves them as they were" test "$out" = "$want"
 [ "$out" = "$want" ] || echo "$out" | sed 's/^/        /'
+
+# A program whose code is in two segments with no access between them (PHP's, #110): each one is looked
+# through by itself, the hole is not read (php -v died of SIGSEGV), and a call in the second is mapped.
+cat > "$work/seg2.c" <<'EOC'
+#include <stdio.h>
+#include <unistd.h>
+__attribute__((section("farcode"), noinline)) long far_open(const char *p) {
+    register long x0 __asm__("x0") = -100;
+    register long x1 __asm__("x1") = (long)p;
+    register long x2 __asm__("x2") = 0;
+    __asm__ volatile("mov x8, #56\n\tsvc #0" : "+r"(x0) : "r"(x1), "r"(x2) : "x8", "memory", "cc");
+    return x0;
+}
+int main(void) {
+    char buf[64] = {0};
+    long fd = far_open("/etc/cortex-bun-test");
+    long n = fd >= 0 ? read((int)fd, buf, sizeof(buf) - 1) : -1;
+    printf("far open %s", n > 0 ? buf : "failed\n");
+    return 0;
+}
+EOC
+aarch64-linux-gnu-gcc -O2 -w -o "$work/seg2" "$work/seg2.c" -Wl,--section-start=farcode=0x600000 || { echo "seg2 did not build"; exit 1; }
+out=$(cwd_of seg2)
+check "a program with its code in two segments and a hole between them starts, and its calls are mapped (#110)" test "$out" = "far open bun-raw-ok"
+[ "$out" = "far open bun-raw-ok" ] || echo "$out" | sed 's/^/        /'
+
+# A library a program loads with dlopen() and its own system calls: Node's and Bun's native modules
+# (Rolldown's, which Vite 8 uses, looked for vite.config.ts with a statx() of its own, #109)
+cat > "$work/rawlib.c" <<'EOC'
+long lib_open(const char *p) {
+    register long x0 __asm__("x0") = -100;
+    register long x1 __asm__("x1") = (long)p;
+    register long x2 __asm__("x2") = 0;
+    __asm__ volatile("mov x8, #56\n\tsvc #0" : "+r"(x0) : "r"(x1), "r"(x2) : "x8", "memory", "cc");
+    return x0;
+}
+EOC
+cat > "$work/dlraw.c" <<'EOC'
+#include <dlfcn.h>
+#include <stdio.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    void *h = dlopen(argv[1], RTLD_NOW);
+    long (*f)(const char *) = h ? (long (*)(const char *))dlsym(h, "lib_open") : NULL;
+    char buf[64] = {0};
+    long fd = f ? f("/etc/cortex-bun-test") : -1;
+    long n = fd >= 0 ? read((int)fd, buf, sizeof(buf) - 1) : -1;
+    printf("library open %s", n > 0 ? buf : "failed\n");
+    return 0;
+}
+EOC
+mkdir -p "$work/root/usr/lib"
+aarch64-linux-gnu-gcc -O2 -w -shared -fPIC -o "$work/root/usr/lib/rawlib.so" "$work/rawlib.c" && aarch64-linux-gnu-gcc -O2 -w -o "$work/dlraw" "$work/dlraw.c" -ldl ||
+  { echo "dlraw did not build"; exit 1; }
+out=$(cwd_of dlraw /usr/lib/rawlib.so 2>&1)
+check "the system calls of a library loaded with dlopen() see the rootfs's paths (#109)" test "$out" = "library open bun-raw-ok"
+[ "$out" = "library open bun-raw-ok" ] || echo "$out" | sed 's/^/        /'
+
+# A directory a user's program makes with a call of its own is that user's when the program looks at
+# it again with one: Bun's bun-node directory in /tmp was root's the second time and refused (#109)
+cat > "$work/rawown.c" <<'EOC'
+#include <stdio.h>
+#include <sys/stat.h>
+#define RAW4(nr, a, b, c, d) ({ register long x0 __asm__("x0") = (long)(a); register long x1 __asm__("x1") = (long)(b); \
+    register long x2 __asm__("x2") = (long)(c); register long x3 __asm__("x3") = (long)(d); \
+    __asm__ volatile("mov x8, #" #nr "\n\tsvc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3) : "x8", "memory", "cc"); x0; })
+int main(void) {
+    struct stat st;
+    long m = RAW4(34, -100, "/tmp/rawown", 0700, 0);
+    long r = RAW4(79, -100, "/tmp/rawown", &st, 0x100);
+    printf("mkdir %ld stat %ld uid %u\n", m, r, (unsigned)st.st_uid);
+    return 0;
+}
+EOC
+aarch64-linux-gnu-gcc -O2 -w -o "$work/rawown" "$work/rawown.c" || { echo "rawown did not build"; exit 1; }
+mkdir -p "$work/root/tmp"
+rm -rf "$work/root/tmp/rawown"
+out=$(env -i CORTEX_ROOT="$work/root" HOME="$work" CORTEX_IDS=1000,1000,1000:1000,1000,1000:1000 timeout 60 qemu-aarch64 \
+        "$cross/ld-linux-aarch64.so.1" --preload "$work/hook.so" --library-path "$cross" "$work/rawown" 2>&1 | grep -v "cannot be preloaded")
+check "a directory made with a call of its own is the user's, as the program's own stat() shows it (#109)" test "$out" = "mkdir 0 stat 0 uid 1000"
+[ "$out" = "mkdir 0 stat 0 uid 1000" ] || echo "$out" | sed 's/^/        /'
 
 # Ubuntu's sudo and su cannot work in an app (setuid, "no new privileges"): whatever PATH found them,
 # Cortex's in /usr/local/bin start instead (#96). A script in their place is left alone.
