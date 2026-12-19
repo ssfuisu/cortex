@@ -1,0 +1,1 @@
+Fixed: Go programs that keep ELF metadata after their last segment (Antigravity 1.6.0) can run shell commands again; the system-call handler is placed in the free space after that metadata.
