@@ -4,6 +4,28 @@ What changed in each version of Cortex Terminal, newest first. The release workf
 of a GitHub release from the section of its version here. Older versions are described on the
 [GitHub releases](https://github.com/ssfuisu/cortex/releases) page.
 
+## 1.30.10 (2026-12-19)
+
+### Fixed
+
+- **`pidof`, `killall5` and `ps` find programs by name**
+  ([#116](https://github.com/ssfuisu/cortex/issues/116)). 1.30.9 gave programs their own names, but
+  `/proc/PID/cmdline` still held the dynamic linker's command line
+  (`ld-linux-aarch64.so.1 --preload ... --argv0 sleep /bin/gnusleep 300`), which is what `pidof` and
+  `killall5` match, and what `ps -o args` and `top` show. A program now has its own command line
+  (`sleep 300`), as on Ubuntu, and `pidof sleep`, `pidof -x`, `pgrep -f` and init scripts that look
+  for their daemon in it find it. `/proc/PID/exe` names the program's file as before.
+  `CORTEX_NO_CMDLINE_REWRITE=1` in the environment of a program leaves its command line as the
+  linker had it.
+- **A file that is neither a program nor a script can be run by the shell**
+  ([#117](https://github.com/ssfuisu/cortex/issues/117)). `execve()` of a file with an execute bit
+  but no `#!` line (or an empty one) failed with `EACCES`, the answer for every file of the app's
+  storage, where Linux says `ENOEXEC`. Only that answer makes `execvp()`, Perl's `exec` and
+  `IPC::Open2`, Python's `os.execv()` and the shell run the file with `/bin/sh`, so
+  `apt install ucf` printed `open2: exec of .../ucf.config... failed: Permission denied`. It now
+  answers `ENOEXEC`, for `execve()` and `posix_spawn()`, and `posix_spawnp()` runs such a file with
+  `/bin/sh` as the C library does.
+
 ## 1.30.9 (2026-12-19)
 
 ### Fixed

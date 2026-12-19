@@ -1320,6 +1320,20 @@ static void probe_exec_file(const char *path, struct exec_probe *p) {
     close(fd);
 }
 
+// A file the kernel refuses with ENOEXEC: a regular file with an execute bit that is neither a program
+// (ELF) nor a "#!" script, an empty one or a script without its "#!" line. Handed to the kernel it
+// fails with EACCES, as every file of the app's storage does, and execvp() (Perl's exec, IPC::Open2,
+// apt's debconf scripts), bash and Python's os.execv() run /bin/sh on the file, or fall back to the
+// shell, only when they get ENOEXEC (#117). `probe` is of `path`. The mode is looked at, not access():
+// where the file system forbids executing (the answer is EACCES for every file) it is the same.
+static int exec_format_unknown(const char *path, const struct exec_probe *probe) {
+    if (probe->is_elf || probe->n < 0) return 0; // a program, or a file that cannot be read: the kernel's answer
+    if (probe->n >= 2 && probe->hdr[0] == '#' && probe->hdr[1] == '!') return 0;
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return 0;
+    return (st.st_mode & 0111) != 0; // without an execute bit: EACCES, as the kernel says
+}
+
 static int is_ld_linux(const char *path) {
     if (!path) return 0;
     const char *base = strrchr(path, '/');
