@@ -26,6 +26,7 @@
 #ifdef CORTEX_HAVE_GOSYS
 
 #define GO_MAX_PH 32
+#define GO_MAX_PADDING 0x40000 // how much of the file between two segments is looked at for room for the code
 #define GO_PF_X 1u
 #define GO_PF_W 2u
 #define GO_ET_EXEC 2
@@ -486,7 +487,12 @@ static int prepare_go_program(int fd, const char *path, const struct stat *st) {
         return prepare_go_program(fd, path, st);
     }
 
-    // A place for the code: the end of a segment that is followed by padding up to the next one
+    // A place for the code: the end of a segment that is followed by padding up to the next one. The
+    // padding need not begin where the segment ends: a program linked with its section headers, its
+    // .comment and .shstrtab between two segments (Antigravity: 4,5 KB of them before 14 KB of zeros,
+    // #118) has the code after them, in the first zeros that hold it. The segment is made to reach
+    // the end of the code, so those bytes become part of it, unchanged, and taking the code out
+    // gives the segment its old size again.
     uint64_t total = GOSYS_BLOB_SIZE;
     int text = -1;
     uint64_t cave_v = 0, cave_off = 0;
@@ -495,24 +501,45 @@ static int prepare_go_program(int fd, const char *path, const struct stat *st) {
             const struct go_ph *s = &ph[order[k]], *nx = &ph[order[k + 1]];
             if (pass == 0 ? !(s->flags & GO_PF_X) : (s->flags & GO_PF_W)) continue;
             if (s->memsz != s->filesz || s->filesz == 0) continue;
-            uint64_t v = go_align_up(s->vaddr + s->filesz, 64);
-            uint64_t off = s->offset + (v - s->vaddr);
-            // The next segment starts a page of its own (Go's linker), or the code ends a page (of
-            // 64 KB, the largest) before the one where it starts (the system's linker, for cgo: #101)
-            if ((nx->vaddr & 0x3fff) == 0 ? v + total > nx->vaddr : go_align_up(v + total, 0x10000) > (nx->vaddr & ~(uint64_t)0xffff))
-                continue;
-            if (off + total > nx->offset || off + total > (uint64_t)st->st_size) continue;
-            // Only padding may be written over
-            uint64_t pad_from = s->offset + s->filesz, pad_len = off + total - pad_from;
-            unsigned char *pad = (unsigned char *)malloc(pad_len);
+            // The room is what is left of the file up to the next segment (a part of it, for a
+            // file with a long stretch of other things between the two)
+            uint64_t pad_from = s->offset + s->filesz;
+            uint64_t room_end = nx->offset < (uint64_t)st->st_size ? nx->offset : (uint64_t)st->st_size;
+            if (room_end < pad_from + total) continue;
+            if (room_end - pad_from > GO_MAX_PADDING) room_end = pad_from + GO_MAX_PADDING;
+            uint64_t room = room_end - pad_from;
+            unsigned char *pad = (unsigned char *)malloc(room);
             if (!pad) continue;
-            int zero = pread(fd, pad, pad_len, (off_t)pad_from) == (ssize_t)pad_len;
-            for (uint64_t i = 0; zero && i < pad_len; i++) zero = pad[i] == 0;
+            if (pread(fd, pad, room, (off_t)pad_from) != (ssize_t)room) {
+                free(pad);
+                continue;
+            }
+            uint64_t v = go_align_up(s->vaddr + s->filesz, 64);
+            for (;;) {
+                uint64_t off = s->offset + (v - s->vaddr);
+                if (off + total > room_end) break;
+                // The next segment starts a page of its own (Go's linker), or the code ends a page (of
+                // 64 KB, the largest) before the one where it starts (the system's linker, for cgo: #101)
+                if ((nx->vaddr & 0x3fff) == 0 ? v + total > nx->vaddr : go_align_up(v + total, 0x10000) > (nx->vaddr & ~(uint64_t)0xffff))
+                    break; // a place further on is no nearer to the next segment
+                // Only zeros may be written over; if there is another byte, the next place is the
+                // first one after the last of them
+                uint64_t from = off - pad_from, used = 0;
+                for (uint64_t i = total; i > 0; i--) {
+                    if (pad[from + i - 1] != 0) {
+                        used = i;
+                        break;
+                    }
+                }
+                if (used == 0) {
+                    text = order[k];
+                    cave_v = v;
+                    cave_off = off;
+                    break;
+                }
+                v += go_align_up(used, 64);
+            }
             free(pad);
-            if (!zero) continue;
-            text = order[k];
-            cave_v = v;
-            cave_off = off;
         }
     }
     int rw = order[nl - 1];

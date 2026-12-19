@@ -4,6 +4,23 @@ What changed in each version of Cortex Terminal, newest first. The release workf
 of a GitHub release from the section of its version here. Older versions are described on the
 [GitHub releases](https://github.com/ssfuisu/cortex/releases) page.
 
+## 1.30.11 (2026-12-19)
+
+### Fixed
+
+- **Go programs with ELF metadata after their last segment run shell commands again**
+  ([#118](https://github.com/ssfuisu/cortex/issues/118)). The Go system-call handler is written into
+  the zero padding after a program's last loadable segment, and the code that looked for that room
+  wanted every byte of the gap to be zero. A program such as Antigravity 1.6.0 has its ELF metadata
+  (`.comment`, `.shstrtab` and the section headers, about 4 KB) at the start of an 18 KB gap, so no
+  room was found, the program kept its raw system calls, and every shell command it ran failed with
+  `PermissionDenied`. The handler is now placed in the first zero-filled, 64-byte aligned space of the
+  gap that is big enough, after the metadata. The segment is extended over the metadata, which stays
+  byte for byte as it was, so `CORTEX_NO_GOSYS=1` and the undo restore the original file exactly.
+  Programs whose padding is plain zeros are patched as before, and a gap with too little room left
+  is still left alone. It also works together with the far connection used when the room is more
+  than 128 MiB from the call.
+
 ## 1.30.10 (2026-12-19)
 
 ### Fixed

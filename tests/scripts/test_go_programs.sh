@@ -177,6 +177,32 @@ run_in_root() { retrying raw_run "$@"; }
 via_hook() { retrying raw_via_hook "$1" | grep -v "cannot be preloaded"; }
 same_as_expected() { diff -u "$expected" - ; }
 hash_of() { sha256sum "$1" | cut -d' ' -f1; }
+# Copies a program with other data written over the start of its largest padding between two
+# segments (what a program linked with its section headers there looks like, #118)
+pad_with_data() { # input, output, bytes of other data at the start of the largest padding; prints where it is and how long
+  python3 - "$1" "$2" "$3" <<'EOF3'
+import os, struct, sys
+d = bytearray(open(sys.argv[1], "rb").read())
+n = int(sys.argv[3])
+phoff, = struct.unpack_from("<Q", d, 32)
+phentsize, phnum = struct.unpack_from("<HH", d, 54)
+segs = []
+for i in range(phnum):
+    t, fl, off, va, pa, fsz, msz, al = struct.unpack_from("<IIQQQQQQ", d, phoff + i * phentsize)
+    if t == 1:
+        segs.append((va, off, fsz))
+segs.sort()
+best = max(((b[1] - (a[1] + a[2])), a[1] + a[2], b[1]) for a, b in zip(segs, segs[1:]))
+start, end = best[1], best[2]
+assert best[0] > n and all(x == 0 for x in d[start:end])
+for i in range(n):
+    d[start + i] = 0 if i % 5 == 3 else (i * 7 + 1) % 251 + 1
+d[start + n - 1] = 0x5a
+open(sys.argv[2], "wb").write(d)
+os.chmod(sys.argv[2], 0o755)
+print(start, n, end - start)
+EOF3
+}
 
 echo "== the program without the patch"
 run_in_root "$work/gotest" > "$work/plain.out"
@@ -323,7 +349,9 @@ echo "== a program too big for a branch to reach the added code (#112)"
 if aarch64-linux-gnu-gcc -nostdlib -static -Wl,-T,"$here/tests/go/far/far.ld" -Wl,-z,max-page-size=65536 -o "$work/far" "$here/tests/go/far/far.S" 2>/dev/null; then
   far_out() { (cd "$root/home/user" && env -i CORTEX_ROOT="$root" PATH=/usr/bin:/bin HOME=/home/user timeout 120 "$1" 2>&1); }
   far_sees_rootfs() { far_out "$work/far" | grep -q 'Fake Ubuntu 26.04'; }
+  far_sees_rootfs_of() { far_out "$work/$1" | grep -q 'Fake Ubuntu 26.04'; }
   far_misses_rootfs() { ! far_sees_rootfs; }
+  cp "$work/far" "$work/far-plain"
   check "unpatched, it does not see the file system (the control)" far_misses_rootfs
   before=$(hash_of "$work/far")
   "$work/gopatch" "$root" "$work/far" >/dev/null
@@ -339,10 +367,53 @@ if aarch64-linux-gnu-gcc -nostdlib -static -Wl,-T,"$here/tests/go/far/far.ld" -W
   check "a newer Cortex replaces the code of an older one in it" test "$(hash_of "$work/far")" != "$before"
   "$work/gopatch" "$root" "$work/far" >/dev/null
   check "and the result is exactly the one of a first patch" test "$(hash_of "$work/far")" = "$once"
-  rm -f "$work/far"
+  # Antigravity has both: the code is out of a branch's reach, and other data starts the padding after it (#118)
+  pad_with_data "$work/far-plain" "$work/far-meta" 5000 >/dev/null
+  before=$(hash_of "$work/far-meta")
+  "$work/gopatch" "$root" "$work/far-meta" >/dev/null
+  check "with other data at the start of the padding it is patched" test "$(hash_of "$work/far-meta")" != "$before"
+  check "the call is an indirect jump" bash -c "aarch64-linux-gnu-objdump -d '$work/far-meta' 2>/dev/null | grep -B3 -E 'cmn\s+x0, #0xfff' | grep -q -E 'br\s+x16'"
+  check "and it sees the file system" far_sees_rootfs_of far-meta
+  CORTEX_NO_GOSYS=1 "$work/gopatch" "$root" "$work/far-meta" >/dev/null
+  check "CORTEX_NO_GOSYS takes the code out again, exactly" test "$(hash_of "$work/far-meta")" = "$before"
+  rm -f "$work/far" "$work/far-plain" "$work/far-meta"
 else
   echo "  skip  the program too big for a branch (it did not build)"
 fi
+
+echo "== other data at the start of the padding between two segments (#118)"
+# Antigravity has its .comment, .shstrtab and section headers (4 KB) right after a segment and 14 KB
+# of zeros after them, which the code needs 9 KB of: the zeros are used, the other data stays where it is
+# (and becomes a part of the segment, which is made to reach the code). Here the largest padding of the
+# test program starts with that much that is not zero (with zeros among it, as headers have).
+for junk in 4300 15000; do
+  where=$(pad_with_data "$work/gotest" "$work/meta" "$junk")
+  read -r gap_start gap_junk gap_len <<<"$where"
+  echo "  (the padding of $gap_len bytes starts with $gap_junk of other data)"
+  cp "$work/meta" "$work/meta-before"
+  before=$(hash_of "$work/meta")
+  "$work/gopatch" "$root" "$work/meta" >/dev/null
+  check "$junk bytes of other data: the hook patches it" test "$(hash_of "$work/meta")" != "$before"
+  check "the other data is as it was" cmp -s -n "$gap_junk" -i "$gap_start:$gap_start" "$work/meta" "$work/meta-before"
+  check "the file keeps its size" test "$(stat -c %s "$work/meta")" = "$(stat -c %s "$work/meta-before")"
+  run_in_root "$work/meta" | same_as_expected > "$work/diff.out" 2>&1
+  check "and it sees the file system and starts its programs" test ! -s "$work/diff.out"
+  [ -s "$work/diff.out" ] && sed 's/^/        /' "$work/diff.out" | head -30
+  once=$(hash_of "$work/meta")
+  "$work/gopatch" "$root" "$work/meta" >/dev/null
+  check "a second patch changes nothing" test "$(hash_of "$work/meta")" = "$once"
+  CORTEX_NO_GOSYS=1 "$work/gopatch" "$root" "$work/meta" >/dev/null
+  check "CORTEX_NO_GOSYS takes the code out again, exactly" test "$(hash_of "$work/meta")" = "$before"
+  "$work/gopatch-old" "$root" "$work/meta" >/dev/null
+  "$work/gopatch" "$root" "$work/meta" >/dev/null
+  check "a newer Cortex replaces the code of an older one in it, to the same result" test "$(hash_of "$work/meta")" = "$once"
+done
+# Not enough zeros left after the other data: nothing is written
+pad_with_data "$work/gotest" "$work/meta-full" 16000 >/dev/null
+before=$(hash_of "$work/meta-full")
+"$work/gopatch" "$root" "$work/meta-full" >/dev/null
+check "with too little room left the file is left as it is" test "$(hash_of "$work/meta-full")" = "$before"
+rm -f "$work/meta" "$work/meta-before" "$work/meta-full"
 
 echo "== a newer Cortex replaces the code of an older one"
 cp "$work/gotest" "$work/upgraded"
