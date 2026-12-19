@@ -619,6 +619,105 @@ static int close_range_all(unsigned int first, unsigned int last, int flags) {
     return 0;
 }
 
+// Which arguments of syscall(number, ...) are paths (1: the first, 2: the second, 4: the third, 8: the
+// fourth). What syscall() handles above (statx, readlinkat, linkat, mknodat...) is not here, nor is
+// what a link points to.
+static unsigned syscall_path_args(long number) {
+    // with a directory first: the second argument
+#define SYSCALL_DIRFD_PATH(nr) \
+    if (number == (nr)) return 2u;
+    // without: the first
+#define SYSCALL_PATH(nr) \
+    if (number == (nr)) return 1u;
+#ifdef __NR_openat
+    SYSCALL_DIRFD_PATH(__NR_openat)
+#endif
+#ifdef __NR_unlinkat
+    SYSCALL_DIRFD_PATH(__NR_unlinkat)
+#endif
+#ifdef __NR_mkdirat
+    SYSCALL_DIRFD_PATH(__NR_mkdirat)
+#endif
+#ifdef __NR_fchownat
+    SYSCALL_DIRFD_PATH(__NR_fchownat)
+#endif
+#ifdef __NR_fchmodat
+    SYSCALL_DIRFD_PATH(__NR_fchmodat)
+#endif
+#ifdef __NR_utimensat
+    SYSCALL_DIRFD_PATH(__NR_utimensat)
+#endif
+#ifdef __NR_newfstatat
+    SYSCALL_DIRFD_PATH(__NR_newfstatat)
+#endif
+#ifdef __NR_fstatat64
+    SYSCALL_DIRFD_PATH(__NR_fstatat64)
+#endif
+#ifdef __NR_symlinkat
+    if (number == __NR_symlinkat) return 4u;
+#endif
+#ifdef __NR_renameat
+    if (number == __NR_renameat) return 2u | 8u;
+#endif
+#ifdef __NR_renameat2
+    if (number == __NR_renameat2) return 2u | 8u;
+#endif
+#ifdef __NR_open
+    SYSCALL_PATH(__NR_open)
+#endif
+#ifdef __NR_creat
+    SYSCALL_PATH(__NR_creat)
+#endif
+#ifdef __NR_unlink
+    SYSCALL_PATH(__NR_unlink)
+#endif
+#ifdef __NR_rmdir
+    SYSCALL_PATH(__NR_rmdir)
+#endif
+#ifdef __NR_mkdir
+    SYSCALL_PATH(__NR_mkdir)
+#endif
+#ifdef __NR_chmod
+    SYSCALL_PATH(__NR_chmod)
+#endif
+#ifdef __NR_chown32
+    SYSCALL_PATH(__NR_chown32)
+#endif
+#ifdef __NR_lchown32
+    SYSCALL_PATH(__NR_lchown32)
+#endif
+#ifdef __NR_access
+    SYSCALL_PATH(__NR_access)
+#endif
+#ifdef __NR_truncate
+    SYSCALL_PATH(__NR_truncate)
+#endif
+#ifdef __NR_truncate64
+    SYSCALL_PATH(__NR_truncate64)
+#endif
+#ifdef __NR_stat64
+    SYSCALL_PATH(__NR_stat64)
+#endif
+#ifdef __NR_lstat64
+    SYSCALL_PATH(__NR_lstat64)
+#endif
+#ifdef __NR_rename
+    if (number == __NR_rename) return 1u | 2u;
+#endif
+#ifdef __NR_symlink
+    if (number == __NR_symlink) return 2u;
+#endif
+#undef SYSCALL_DIRFD_PATH
+#undef SYSCALL_PATH
+    return 0;
+}
+
+static long syscall_map_path(unsigned long arg, char *buf, size_t bufsz) {
+    const char *p = (const char *)arg;
+    if (!p || p[0] != '/') return (long)arg; // relative: the working directory is the real one already
+    return (long)rewrite_path_in_root(p, buf, bufsz);
+}
+
 long syscall(long number, ...) {
     va_list ap;
     va_start(ap, number);
@@ -845,6 +944,20 @@ long syscall(long number, ...) {
         return getgroups((int)arg1, (gid_t *)arg2);
     default:
         break;
+    }
+
+    // The other calls that name a file: its path mapped as the functions do (a path that is real
+    // already stays as it is, which is what this library's own calls give)
+    {
+        unsigned paths = syscall_path_args(number);
+        if (paths && g_cortex_root_len > 0) {
+            char b0[PATH_MAX], b1[PATH_MAX];
+            if (paths & 1u) arg1 = syscall_map_path(arg1, b0, sizeof(b0));
+            if (paths & 2u) arg2 = syscall_map_path(arg2, paths & 1u ? b1 : b0, sizeof(b0));
+            if (paths & 4u) arg3 = syscall_map_path(arg3, b1, sizeof(b1));
+            if (paths & 8u) arg4 = syscall_map_path(arg4, b1, sizeof(b1));
+            return call_orig_syscall(number, arg1, arg2, arg3, arg4, arg5, arg6);
+        }
     }
 
     return call_orig_syscall(number, arg1, arg2, arg3, arg4, arg5, arg6);

@@ -4,6 +4,30 @@ What changed in each version of Cortex Terminal, newest first. The release workf
 of a GitHub release from the section of its version here. Older versions are described on the
 [GitHub releases](https://github.com/ssfuisu/cortex/releases) page.
 
+## 1.30.9 (2026-12-19)
+
+### Fixed
+
+- **Deleting files from Java, `nftw()` and `glob()` work under `/home` and `/tmp`**
+  ([#113](https://github.com/ssfuisu/cortex/issues/113),
+  [#114](https://github.com/ssfuisu/cortex/issues/114)). The C library's `remove()`, `nftw()`,
+  `ftw()` and `glob()` call its own file functions, not Cortex's, so they got Ubuntu's paths as
+  written: Java's `File.delete()` (which is `remove()`) returned false, and with it Gradle failed
+  with `Failed to delete file: /home/.gradle/.tmp/...` (`flutter build apk`), while `nftw()` and
+  `glob()` found nothing. They now map the paths, and give the program the paths it asked for.
+  `scandirat()`, `pathconf()`, `get_current_dir_name()`, `getwd()` and `syscall(SYS_openat, ...)`
+  and the other calls by number that name a file had the same fault and are fixed too.
+- **Programs have their own names** ([#115](https://github.com/ssfuisu/cortex/issues/115)). Every
+  program started through Ubuntu's dynamic linker was called `ld-linux-aarch6` by the system, so
+  `pidof sleep`, `pgrep -x`, `pkill NAME`, `killall` and `ps -o comm` found nothing. A program is
+  now named for the name it was started as, as on Ubuntu.
+- **Antigravity and other big Go programs** ([#112](https://github.com/ssfuisu/cortex/issues/112)).
+  `fork/exec .../bash: permission denied` was still there for Antigravity 1.6.0: it was not taken
+  for a Go program (it has no Go build ID, only the build information), and its code (330 MB) is
+  further from the system call function than a branch reaches (128 MB), so Cortex found no place
+  for the code it adds. Go programs are now also known by their build information, and a call too
+  far away is reached with an indirect jump.
+
 ## 1.30.8 (2026-12-18)
 
 ### Fixed

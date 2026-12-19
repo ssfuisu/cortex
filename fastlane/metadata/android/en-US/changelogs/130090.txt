@@ -1,0 +1,1 @@
+Fixed: Java File.delete, nftw and glob under /home and /tmp (Gradle and flutter build failed deleting temp files). Programs are named for what they run, so pidof, pgrep -x, pkill and killall find them. Antigravity and other big Go programs can start commands again (fork/exec bash: permission denied).

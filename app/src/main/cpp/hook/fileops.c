@@ -730,6 +730,37 @@ char *__getcwd_chk(char *buf, size_t size, size_t buflen) {
     return getcwd(buf, size);
 }
 
+// get_current_dir_name() and getwd() look at the directory with the C library's own calls, and gave
+// the real path of the rootfs ("/data/user/0/.../tmp/x" for "/tmp/x"). $PWD is taken when it is the
+// directory, as glibc does (it keeps the name of a link).
+char *get_current_dir_name(void) {
+    const char *pwd = getenv("PWD");
+    struct stat a, b;
+    if (pwd && pwd[0] == '/' && stat(pwd, &a) == 0 && stat(".", &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino) {
+        char *copy = strdup(pwd);
+        if (copy) return copy;
+    }
+    return getcwd(NULL, 0);
+}
+
+static char *cortex_getwd(char *buf) {
+    if (!buf) {
+        errno = EINVAL;
+        return NULL;
+    }
+    char *r = getcwd(buf, PATH_MAX);
+    if (!r) snprintf(buf, PATH_MAX, "%s", strerror(errno));
+    return r;
+}
+
+char *__getwd_chk(char *buf, size_t buflen) {
+    return cortex_getwd(buf);
+}
+
+char *getwd(char *buf) {
+    return cortex_getwd(buf);
+}
+
 // Hook realpath and canonicalize_file_name
 char *realpath(const char *path, char *resolved_path) {
     static char *(*orig_realpath)(const char *, char *) = NULL;
@@ -797,6 +828,169 @@ int scandir(const char *dirp, struct dirent ***namelist,
     return orig_scandir ? orig_scandir(target, namelist, filter, compar) : -1;
 }
 
+// scandirat and pathconf: the C library's own calls into the kernel do not pass through this
+// library's open/stat/unlink..., so a path of the rootfs reached the kernel as it was written
+int scandirat(int dirfd, const char *dirp, struct dirent ***namelist,
+              int (*filter)(const struct dirent *),
+              int (*compar)(const struct dirent **, const struct dirent **)) {
+    static int (*orig_scandirat)(int, const char *, struct dirent ***,
+                                 int (*)(const struct dirent *),
+                                 int (*)(const struct dirent **, const struct dirent **)) = NULL;
+    if (!orig_scandirat) orig_scandirat = (int (*)(int, const char *, struct dirent ***,
+                               int (*)(const struct dirent *),
+                               int (*)(const struct dirent **, const struct dirent **)))cortex_next((void *)scandirat, "scandirat");
+    char buf[PATH_MAX];
+    const char *target = rewrite_path_at(dirfd, dirp, buf, sizeof(buf));
+    if (!orig_scandirat) {
+        errno = ENOSYS;
+        return -1;
+    }
+    return orig_scandirat(dirfd, target, namelist, filter, compar);
+}
+
+long pathconf(const char *path, int name) {
+    static long (*orig_pathconf)(const char *, int) = NULL;
+    if (!orig_pathconf) orig_pathconf = (long (*)(const char *, int))cortex_next((void *)pathconf, "pathconf");
+    char buf[PATH_MAX];
+    const char *target = rewrite_path(path, buf, sizeof(buf));
+    if (!orig_pathconf) {
+        errno = ENOSYS;
+        return -1;
+    }
+    return orig_pathconf(target, name);
+}
+
+// remove(), nftw(), ftw() and glob() of the C library call its own unlink, opendir, lstat...: not
+// the ones of this library, which map the paths of the rootfs (/home, /tmp, /usr...). So they got
+// those paths as they were written: remove("/tmp/x") failed with ENOENT, which made Java's
+// File.delete() fail (and Gradle with it, #113), and nftw() and glob() found nothing (#114).
+
+// remove(): unlink(), or rmdir() for a directory, as the C library does
+int remove(const char *pathname) {
+    if (unlink(pathname) == 0) return 0;
+    if (errno != EISDIR) return -1;
+    return rmdir(pathname);
+}
+
+// A walk of the C library starts at the real path of the one asked for: what it gives the program's
+// function has that start taken away again (the program asked for /tmp/x, and gets /tmp/x/y)
+struct tree_walk {
+    int (*nftw_fn)(const char *, const struct stat *, int, struct FTW *);
+    int (*ftw_fn)(const char *, const struct stat *, int);
+    const char *real, *virt;
+    size_t real_len, virt_len;
+    int chdir;
+};
+static __thread struct tree_walk *g_tree_walk;
+
+// fpath with the real start replaced by the one asked for, in out; returns what the program is to see
+static const char *tree_walk_path(const struct tree_walk *w, const char *fpath, char *out, size_t cap, int *shift) {
+    *shift = 0;
+    if (w->real_len == 0 || strncmp(fpath, w->real, w->real_len) != 0) return fpath;
+    if (w->real[w->real_len - 1] != '/' && fpath[w->real_len] != '/' && fpath[w->real_len] != '\0') return fpath;
+    size_t rest = strlen(fpath + w->real_len);
+    if (w->virt_len + rest >= cap) return fpath;
+    memcpy(out, w->virt, w->virt_len);
+    memcpy(out + w->virt_len, fpath + w->real_len, rest + 1);
+    *shift = (int)w->virt_len - (int)w->real_len;
+    return out;
+}
+
+// What a stat() of this library would have answered about the owner
+static const struct stat *tree_walk_stat(const struct stat *sb, int flag, const char *name, struct stat *copy) {
+    if (!sb || flag == FTW_NS) return sb;
+    *copy = *sb;
+    apply_stat_emulation_for(copy, path_is_home_at(AT_FDCWD, name));
+    return copy;
+}
+
+static int tree_walk_nftw_cb(const char *fpath, const struct stat *sb, int flag, struct FTW *ftwbuf) {
+    struct tree_walk *w = g_tree_walk;
+    char out[PATH_MAX];
+    struct stat st;
+    struct FTW fw = *ftwbuf;
+    int shift;
+    fpath = tree_walk_path(w, fpath, out, sizeof(out), &shift);
+    fw.base += shift;
+    sb = tree_walk_stat(sb, flag, w->chdir ? fpath + fw.base : fpath, &st);
+    int r = w->nftw_fn(fpath, sb, flag, &fw);
+    g_tree_walk = w; // a walk the function started has ended: this one goes on
+    return r;
+}
+
+int nftw(const char *path, int (*fn)(const char *, const struct stat *, int, struct FTW *), int nopenfd, int flags) {
+    static int (*orig_nftw)(const char *, int (*)(const char *, const struct stat *, int, struct FTW *), int, int) = NULL;
+    if (!orig_nftw) orig_nftw = (int (*)(const char *, int (*)(const char *, const struct stat *, int, struct FTW *), int, int))cortex_next((void *)nftw, "nftw");
+    if (!orig_nftw) {
+        errno = ENOSYS;
+        return -1;
+    }
+    char buf[PATH_MAX];
+    const char *target = rewrite_path(path, buf, sizeof(buf));
+    struct tree_walk w = {.nftw_fn = fn, .real = target == path ? NULL : target, .virt = path,
+                          .real_len = target == path || !target ? 0 : strlen(target),
+                          .virt_len = target == path || !target ? 0 : strlen(path),
+                          .chdir = (flags & FTW_CHDIR) != 0};
+    struct tree_walk *saved = g_tree_walk;
+    g_tree_walk = &w;
+    int r = orig_nftw(target, tree_walk_nftw_cb, nopenfd, flags);
+    g_tree_walk = saved;
+    return r;
+}
+
+static int tree_walk_ftw_cb(const char *fpath, const struct stat *sb, int flag) {
+    struct tree_walk *w = g_tree_walk;
+    char out[PATH_MAX];
+    struct stat st;
+    int shift;
+    fpath = tree_walk_path(w, fpath, out, sizeof(out), &shift);
+    sb = tree_walk_stat(sb, flag, fpath, &st);
+    int r = w->ftw_fn(fpath, sb, flag);
+    g_tree_walk = w;
+    return r;
+}
+
+int ftw(const char *path, int (*fn)(const char *, const struct stat *, int), int nopenfd) {
+    static int (*orig_ftw)(const char *, int (*)(const char *, const struct stat *, int), int) = NULL;
+    if (!orig_ftw) orig_ftw = (int (*)(const char *, int (*)(const char *, const struct stat *, int), int))cortex_next((void *)ftw, "ftw");
+    if (!orig_ftw) {
+        errno = ENOSYS;
+        return -1;
+    }
+    char buf[PATH_MAX];
+    const char *target = rewrite_path(path, buf, sizeof(buf));
+    struct tree_walk w = {.ftw_fn = fn, .real = target == path ? NULL : target, .virt = path,
+                          .real_len = target == path || !target ? 0 : strlen(target),
+                          .virt_len = target == path || !target ? 0 : strlen(path)};
+    struct tree_walk *saved = g_tree_walk;
+    g_tree_walk = &w;
+    int r = orig_ftw(target, tree_walk_ftw_cb, nopenfd);
+    g_tree_walk = saved;
+    return r;
+}
+
+// glob(): the C library's reads the directories itself. It can be told to use other functions for
+// that (GLOB_ALTDIRFUNC), and these are this library's, which map the paths. The results are the
+// paths as the pattern wrote them. Not when the program chose its own functions, nor for a pattern
+// relative to the working directory, which is the real one already.
+int glob(const char *pattern, int flags, int (*errfunc)(const char *, int), glob_t *pglob) {
+    static int (*orig_glob)(const char *, int, int (*)(const char *, int), glob_t *) = NULL;
+    if (!orig_glob) orig_glob = (int (*)(const char *, int, int (*)(const char *, int), glob_t *))cortex_next((void *)glob, "glob");
+    if (!orig_glob) {
+        errno = ENOSYS;
+        return GLOB_NOSPACE;
+    }
+    if (pglob && pattern && !(flags & GLOB_ALTDIRFUNC) && g_cortex_root_len > 0 && (pattern[0] == '/' || pattern[0] == '~')) {
+        pglob->gl_opendir = (void *(*)(const char *))opendir;
+        pglob->gl_readdir = (struct dirent *(*)(void *))readdir;
+        pglob->gl_closedir = (void (*)(void *))closedir;
+        pglob->gl_lstat = lstat;
+        pglob->gl_stat = stat;
+        flags |= GLOB_ALTDIRFUNC;
+    }
+    return orig_glob(pattern, flags, errfunc, pglob);
+}
+
 #if defined(__LP64__)
 // Export 64-bit Large File Support (LFS) symbol aliases on 64-bit platforms so that
 // calls from libraries compiled with LFS (such as libstdc++ calling fopen64) are intercepted.
@@ -815,6 +1009,10 @@ __asm__(
     ".globl statfs64\n"    ".set statfs64, statfs\n"
     ".globl statvfs64\n"   ".set statvfs64, statvfs\n"
     ".globl scandir64\n"   ".set scandir64, scandir\n"
+    ".globl scandirat64\n" ".set scandirat64, scandirat\n"
+    ".globl nftw64\n"      ".set nftw64, nftw\n"
+    ".globl ftw64\n"       ".set ftw64, ftw\n"
+    ".globl glob64\n"      ".set glob64, glob\n"
     ".globl mkstemp64\n"   ".set mkstemp64, mkstemp\n"
     ".globl mkostemp64\n"  ".set mkostemp64, mkostemp\n"
     ".globl mkstemps64\n"  ".set mkstemps64, mkstemps\n"
