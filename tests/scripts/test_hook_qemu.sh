@@ -1789,6 +1789,224 @@ else
   echo "  skip  process names (the emulator could not be copied)"
 fi
 
+# What /proc/PID/cmdline shows of a program ld.so runs: the loader and its options ("ld.so --preload
+# HOOK --library-path DIRS --argv0 sleep /bin/gnusleep 300"), so pidof and killall5, which match the
+# name in it, found no glibc program, and ps -o args showed the loader (#116). The program's own
+# arguments are moved to the start of the area the kernel reads it from, and the rest is cleared. The
+# emulator keeps the original command line for /proc/self/cmdline, so the area is read from memory:
+# it ends where the environment starts, and is as long as the original was.
+cat > "$work/cmdline_view.c" <<'EOC'
+#define _GNU_SOURCE
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+extern char **environ;
+int main(int argc, char **argv) {
+    printf("args");
+    for (int i = 0; i < argc; i++) printf(" %s", argv[i]);
+    printf("\nname %s short %s\n", program_invocation_name, program_invocation_short_name);
+    char buf[16384];
+    size_t len = 0;
+    FILE *f = fopen("/proc/self/cmdline", "r");
+    if (f) { len = fread(buf, 1, sizeof buf, f); fclose(f); }
+    const char *area = environ[0] - len;
+    size_t off = 0;
+    printf("area");
+    while (off < len && area[off]) {
+        printf(" %s", area + off);
+        off += strlen(area + off) + 1;
+    }
+    int cleared = 1;
+    for (size_t j = off; j < len; j++) if (area[j]) cleared = 0;
+    printf("\nrest %s\n", cleared ? "cleared" : "left");
+    char exe[4096];
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    if (n > 0) { exe[n] = 0; printf("exe %s\n", exe); }
+    return 0;
+}
+EOC
+aarch64-linux-gnu-gcc -std=gnu11 -O2 -w -o "$work/cmdline_view" "$work/cmdline_view.c" || { echo "cmdline_view did not build"; exit 1; }
+view_cmdline() { # extra environment (NAME=VALUE, or - for none), then the loader's options and the program
+  local extra=$1
+  shift
+  [ "$extra" = - ] && extra=CORTEX_X=1
+  (cd "$work" && env -i CORTEX_ROOT="$work/root" HOME="$work" "$extra" timeout 60 qemu-aarch64 "$cross/ld-linux-aarch64.so.1" \
+    --preload "$work/hook.so" --library-path "$cross" "$@" 2>&1 | grep -v "cannot be preloaded")
+}
+out=$(view_cmdline - --argv0 sleep "$work/cmdline_view" 300 -x)
+want="args sleep 300 -x
+name sleep short sleep
+area sleep 300 -x
+rest cleared
+exe $work/cmdline_view"
+check "the command line is the program's own, without the loader and its options (#116)" test "$out" = "$want"
+[ "$out" = "$want" ] || { echo "        got:"; echo "$out" | sed 's/^/        /'; }
+out=$(view_cmdline - --argv0 /usr/bin/sleep "$work/cmdline_view" 300 | sed -n '2,4p')
+want="name /usr/bin/sleep short sleep
+area /usr/bin/sleep 300
+rest cleared"
+check "a name with a directory keeps it, and the C library's short name is the last part" test "$out" = "$want"
+[ "$out" = "$want" ] || { echo "        got:"; echo "$out" | sed 's/^/        /'; }
+if [ -e "$work/hook-arm.so" ] && arm-linux-gnueabihf-gcc -std=gnu11 -O2 -w -o "$work/cmdline_view32" "$work/cmdline_view.c" 2>/dev/null; then
+  out=$(cd "$work" && env -i CORTEX_ROOT="$work/root" HOME="$work" timeout 60 qemu-arm "$armcross/ld-linux-armhf.so.3" \
+    --preload "$work/hook-arm.so" --library-path "$armcross" --argv0 sleep "$work/cmdline_view32" 300 -x 2>&1 | grep -v "cannot be preloaded" | sed -n '1,4p')
+  want="args sleep 300 -x
+name sleep short sleep
+area sleep 300 -x
+rest cleared"
+  check "32-bit ARM: the same command line" test "$out" = "$want"
+  [ "$out" = "$want" ] || { echo "        got:"; echo "$out" | sed 's/^/        /'; }
+fi
+out=$(view_cmdline - "$work/cmdline_view" a "b c" | sed -n '1,3p')
+want="args $work/cmdline_view a b c
+name $work/cmdline_view short cmdline_view
+area $work/cmdline_view a b c"
+check "started as \"ld.so PROGRAM ARGS\" (no --argv0): the program's path is its name" test "$out" = "$want"
+[ "$out" = "$want" ] || { echo "        got:"; echo "$out" | sed 's/^/        /'; }
+out=$(view_cmdline CORTEX_NO_CMDLINE_REWRITE=1 --argv0 sleep "$work/cmdline_view" 300 | sed -n '1p;3p')
+check "CORTEX_NO_CMDLINE_REWRITE=1 leaves the loader's command line" \
+  sh -c 'echo "$1" | grep -q "^args sleep 300$" && echo "$1" | grep -q "^area .*ld-linux-aarch64.so.1 --preload .* --argv0 sleep .*cmdline_view 300$"' sh "$out"
+[ -z "${out##*--preload*}" ] || echo "        got: $out"
+
+if [ -e "$work/ld-linux-aarch64.so.1" ]; then
+  # /proc/PID/exe of another program: its command line no longer names the file, the environment the hook
+  # gave it does (CORTEX_REAL_EXE); the emulator's file is the copy named like the loader
+  prog sleeper <<'EOC'
+#include <unistd.h>
+int main(void) { sleep(60); return 0; }
+EOC
+  prog exe_of <<'EOC'
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    char path[64], buf[4096];
+    snprintf(path, sizeof path, "/proc/%s/exe", argv[1]);
+    ssize_t n = readlink(path, buf, sizeof buf - 1);
+    if (n < 0) { perror("readlink"); return 1; }
+    buf[n] = 0;
+    printf("%s\n", buf);
+    return 0;
+}
+EOC
+  (cd "$work" && exec env -i CORTEX_ROOT="$work/root" HOME="$work" CORTEX_REAL_EXE="$work/root/usr/bin/zzz" "$work/ld-linux-aarch64.so.1" \
+    "$cross/ld-linux-aarch64.so.1" --preload "$work/hook.so" --library-path "$cross" --argv0 zzz "$work/sleeper") &
+  sleeper_pid=$!
+  for _ in $(seq 1 50); do
+    [ "$(readlink "/proc/$sleeper_pid/exe" 2>/dev/null)" = "$work/ld-linux-aarch64.so.1" ] && break
+    sleep 0.1
+  done
+  out=$(run "$work/exe_of" "$sleeper_pid")
+  kill "$sleeper_pid" 2>/dev/null
+  wait "$sleeper_pid" 2>/dev/null
+  check "/proc/PID/exe of a program started through the loader is still the program's file" test "$out" = "/usr/bin/zzz"
+  [ "$out" = "/usr/bin/zzz" ] || echo "        got: $out"
+fi
+
+# A file with an execute bit that is no program and no script, an empty one or one without "#!": the
+# kernel answers ENOEXEC, and execvp(), bash and Python's os.execv() run it with /bin/sh (or give it up)
+# only for that answer. Android's kernel answers EACCES for every file of the app's storage, and
+# Perl's exec, IPC::Open2 and so apt's debconf scripts (ucf.config) failed with "Permission denied"
+# (#117). A file system that forbids execute shows the same here, where one can be mounted.
+mkdir -p "$work/root/tmp/ne" "$work/root/bin"
+ne_mounted=0
+mount -t tmpfs -o noexec tmpfs "$work/root/tmp/ne" 2>/dev/null && ne_mounted=1
+: > "$work/root/tmp/ne/empty.sh"
+printf 'echo no-shebang\n' > "$work/root/tmp/ne/nosb.sh"
+printf 'echo not-executable\n' > "$work/root/tmp/ne/mode644.sh"
+chmod 755 "$work/root/tmp/ne/empty.sh" "$work/root/tmp/ne/nosb.sh"
+chmod 644 "$work/root/tmp/ne/mode644.sh"
+cp -f "$work/argdump" "$work/root/bin/sh" # stands for /bin/sh: it prints what it was started with
+prog noexec_check <<'EOC'
+#define _GNU_SOURCE
+#include <errno.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char **environ;
+static const char *name(int e) {
+    return e == 0 ? "ok" : e == ENOEXEC ? "ENOEXEC" : e == EACCES ? "EACCES" : e == ENOENT ? "ENOENT" : strerror(e);
+}
+int main(void) {
+    const char *files[] = {"/tmp/ne/empty.sh", "/tmp/ne/nosb.sh", "/tmp/ne/mode644.sh", "/tmp/ne", "/tmp/ne/missing"};
+    for (int i = 0; i < 5; i++) {
+        fflush(stdout);
+        pid_t pid = fork();
+        if (pid == 0) {
+            char *const argv[] = {(char *)files[i], "arg", NULL};
+            execv(files[i], argv);
+            printf("execv %s: %s\n", files[i], name(errno));
+            fflush(stdout);
+            _exit(0);
+        }
+        waitpid(pid, NULL, 0);
+    }
+    /* the emulator cannot report a failed exec of a spawned child (it has no vfork), so only the answers the hook gives */
+    for (int i = 0; i < 2; i++) {
+        char *const argv[] = {(char *)files[i], "arg", NULL};
+        pid_t pid;
+        int r = posix_spawn(&pid, files[i], NULL, NULL, argv, environ);
+        printf("posix_spawn %s: %s\n", files[i], name(r));
+        if (r == 0) waitpid(pid, NULL, 0);
+    }
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+        char *const argv[] = {"nosb.sh", "arg", NULL};
+        printf("execvp with a slash\n");
+        fflush(stdout);
+        execvp("/tmp/ne/nosb.sh", argv);
+        printf("execvp: %s\n", name(errno));
+        _exit(0);
+    }
+    waitpid(pid, NULL, 0);
+    pid = fork();
+    if (pid == 0) {
+        char *const argv[] = {"nosb.sh", "arg", NULL};
+        setenv("PATH", "/tmp/ne", 1);
+        printf("execvp in PATH\n");
+        fflush(stdout);
+        execvp("nosb.sh", argv);
+        printf("execvp: %s\n", name(errno));
+        _exit(0);
+    }
+    waitpid(pid, NULL, 0);
+    char *const argv[] = {"nosb.sh", "arg", NULL};
+    setenv("PATH", "/tmp/ne", 1);
+    printf("posix_spawnp in PATH\n");
+    fflush(stdout);
+    int r = posix_spawnp(&pid, "nosb.sh", NULL, NULL, argv, environ);
+    if (r == 0) waitpid(pid, NULL, 0);
+    else printf("posix_spawnp: %s\n", name(r));
+    return 0;
+}
+EOC
+out=$(run "$work/noexec_check")
+sh_args="0:/bin/sh
+1:/tmp/ne/nosb.sh
+2:arg"
+want="execv /tmp/ne/empty.sh: ENOEXEC
+execv /tmp/ne/nosb.sh: ENOEXEC
+execv /tmp/ne/mode644.sh: EACCES
+execv /tmp/ne: EACCES
+execv /tmp/ne/missing: ENOENT
+posix_spawn /tmp/ne/empty.sh: ENOEXEC
+posix_spawn /tmp/ne/nosb.sh: ENOEXEC
+execvp with a slash
+$sh_args
+execvp in PATH
+$sh_args
+posix_spawnp in PATH
+$sh_args"
+[ "$ne_mounted" = 1 ] && umount "$work/root/tmp/ne" 2>/dev/null
+check "a file with an execute bit and no program or \"#!\" is ENOEXEC for execv and posix_spawn, and run by /bin/sh for execvp and posix_spawnp (#117)" test "$out" = "$want"
+[ "$out" = "$want" ] || { echo "        got:"; echo "$out" | sed 's/^/        /'; }
+[ "$ne_mounted" = 1 ] || echo "  note  no noexec mount here: EACCES for every file was not reproduced"
+
 echo
 echo "$passed passed, $failed failed"
 [ "$failed" = 0 ]

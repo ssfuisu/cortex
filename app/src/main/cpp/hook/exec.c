@@ -540,6 +540,13 @@ static int cortex_execve(const char *filename, char *const argv[], char *const e
             free(new_argv);
             return ret;
         }
+
+        // 3. Neither a program nor a script (empty, or a script without "#!"): ENOEXEC, as on Linux,
+        // so that execvp() and the shell run it with /bin/sh (#117)
+        if (exec_format_unknown(elf_target, &probe)) {
+            errno = ENOEXEC;
+            return -1;
+        }
     } else {
         // Any binary outside CORTEX_ROOT is an Android host binary (e.g. /system/bin/su, /sbin/su, /data/adb/...)
         char **sys_env = clean_env_for_system(envp);
@@ -1115,6 +1122,7 @@ static int cortex_posix_spawn(pid_t *pid, const char *path,
             if (depth >= CORTEX_MAX_SHEBANG_DEPTH) return ELOOP;
             return spawn_script(pid, caller_path, target, &probe, file_actions, attrp, argv, orig_ep, depth);
         }
+        if (exec_format_unknown(elf_target, &probe)) return ENOEXEC; // posix_spawn()'s answer for it (#117)
     } else {
         probe.hdr[0] = '\0';
         probe.n = -1;
@@ -1233,6 +1241,19 @@ struct cortex_spawnp_ctx {
 static int spawnp_try(const char *candidate, void *opaque) {
     struct cortex_spawnp_ctx *ctx = (struct cortex_spawnp_ctx *)opaque;
     ctx->ret = posix_spawn(ctx->pid, candidate, ctx->file_actions, ctx->attrp, ctx->argv, ctx->envp);
+    if (ctx->ret == ENOEXEC) {
+        // a file the kernel cannot run (a script without "#!"): posix_spawnp() runs it with /bin/sh, as glibc does
+        int argc = 0;
+        while (ctx->argv && ctx->argv[argc]) argc++;
+        char **sh_argv = (char **)calloc((size_t)argc + 2, sizeof(char *));
+        if (sh_argv) {
+            sh_argv[0] = (char *)"/bin/sh";
+            sh_argv[1] = (char *)candidate;
+            for (int i = 1; i < argc; i++) sh_argv[i + 1] = ctx->argv[i];
+            ctx->ret = posix_spawn(ctx->pid, "/bin/sh", ctx->file_actions, ctx->attrp, sh_argv, ctx->envp);
+            free(sh_argv);
+        }
+    }
     if (ctx->ret == 0) return 1;
     errno = ctx->ret;
     return 0;

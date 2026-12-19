@@ -1,0 +1,1 @@
+Fixed: pidof, killall5, ps -o args and top find programs by name (their command line is their own now, not the linker's). Executable files without a #! line, or empty ones, can be run by the shell again (apt install ucf: Permission denied).
