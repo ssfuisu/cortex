@@ -15,7 +15,7 @@
 #include <stdint.h>
 
 #ifndef GOSYS_VERSION
-#define GOSYS_VERSION 7u  // raised when the code or its header changes: patched programs are patched again
+#define GOSYS_VERSION 8u  // raised when the code or its header changes: patched programs are patched again
 #endif
 
 // The scratch memory for rewritten paths: a small state area and 64 slots, in zero-filled memory the
@@ -32,7 +32,7 @@
 #define GOSYS_STATE_SIZE 1024u  // [4] rewriting mode, [8] execve calls on their way, [64 + 8 * slot] who has the slot (0: nobody)
 #define GOSYS_SCRATCH_SIZE (GOSYS_STATE_SIZE + GOSYS_SLOTS * GOSYS_SLOT_SIZE)
 
-#define GOSYS_THUNK_BYTES 32u   // room for the small code that connects a call site to the code
+#define GOSYS_THUNK_BYTES 64u   // room for the small code that connects a call site to the code
 
 #define GOSYS_STRINGS_MAX 1488u // packed NUL-terminated strings: root, ldso, hook, libs, runner, exec_runner
 
@@ -68,7 +68,7 @@ struct gosys_trailer {
     uint32_t text_index;         // their numbers in the program header table
     uint32_t rw_index;
     uint32_t text_orig_flags;
-    uint32_t reserved;
+    uint32_t reserved;           // bit 0: the call site was connected the far way (go_programs.c, go_connect)
     uint64_t site_file_off;      // the instruction that was replaced (a "svc #0")
     uint64_t reserved2;
 };

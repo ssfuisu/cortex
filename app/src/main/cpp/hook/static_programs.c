@@ -236,7 +236,21 @@ static int elf_is_go(int fd, const struct cortex_phdr *ph, int n) {
             at += 12 + ((namesz + 3) & ~3u) + ((descsz + 3) & ~3u);
         }
     }
-    return 0;
+    // A program linked without the build ID (Antigravity, #112) has no such note, but every Go
+    // program has the build information that "go version" reads: it starts with a magic, at the
+    // beginning of the data segment (after the dynamic section, in one that has it)
+    enum { HEAD = 64 * 1024 };
+    unsigned char *head = (unsigned char *)malloc(HEAD);
+    if (!head) return 0;
+    int found = 0;
+    for (int i = 0; i < n && !found; i++) {
+        if (ph[i].type != 1 /* PT_LOAD */ || !(ph[i].flags & 2u /* PF_W */) || ph[i].filesz < 32) continue;
+        size_t len = ph[i].filesz < HEAD ? (size_t)ph[i].filesz : (size_t)HEAD;
+        ssize_t got = pread(fd, head, len, (off_t)ph[i].offset);
+        for (ssize_t at = 0; got >= 16 && at + 16 <= got && !found; at += 16) found = memcmp(head + at, "\xff Go buildinf:", 14) == 0;
+    }
+    free(head);
+    return found;
 }
 
 #define CORTEX_STATIC_XATTR "user.cortex.seccomp"

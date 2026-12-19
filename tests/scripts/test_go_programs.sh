@@ -290,6 +290,60 @@ else
   sed 's/^/        /' "$work/android-build.err" | head -10
 fi
 
+echo "== a Go program without the build ID note (#112)"
+# Antigravity has none: Go programs are told by their build information as well. The note's name is
+# changed here, which is what a program linked without it looks like to the hook.
+cp "$work/gotest" "$work/nonote"
+python3 - "$work/nonote" <<'EOF2'
+import struct, sys
+f = open(sys.argv[1], "r+b")
+d = f.read(64)
+phoff, phentsize, phnum = struct.unpack_from("<Q", d, 32)[0], struct.unpack_from("<H", d, 54)[0], struct.unpack_from("<H", d, 56)[0]
+for i in range(phnum):
+    f.seek(phoff + i * phentsize)
+    t, _, off, _, _, filesz = struct.unpack("<IIQQQQ", f.read(40))
+    if t == 4:
+        f.seek(off + 12)
+        if f.read(3) == b"Go\0":
+            f.seek(off + 12)
+            f.write(b"No\0")
+EOF2
+check "the program has no Go note now" bash -c "! readelf -nW '$work/nonote' 2>/dev/null | grep -q 'Owner *Go'"
+before=$(hash_of "$work/nonote")
+"$work/gopatch" "$root" "$work/nonote" >/dev/null
+check "the hook patches it all the same" test "$(hash_of "$work/nonote")" != "$before"
+run_in_root "$work/nonote" | same_as_expected > "$work/diff.out" 2>&1
+check "and it sees the file system and starts its programs" test ! -s "$work/diff.out"
+[ -s "$work/diff.out" ] && sed 's/^/        /' "$work/diff.out" | head -30
+
+echo "== a program too big for a branch to reach the added code (#112)"
+# Antigravity's code is 330 MB: the code the hook adds is at the end of it, and the call it takes
+# over is at its beginning, further than a branch reaches (128 MB). A stand-in with the same
+# Syscall6, 150 MB of code after it and no note (tests/go/far).
+if aarch64-linux-gnu-gcc -nostdlib -static -Wl,-T,"$here/tests/go/far/far.ld" -Wl,-z,max-page-size=65536 -o "$work/far" "$here/tests/go/far/far.S" 2>/dev/null; then
+  far_out() { (cd "$root/home/user" && env -i CORTEX_ROOT="$root" PATH=/usr/bin:/bin HOME=/home/user timeout 120 "$1" 2>&1); }
+  far_sees_rootfs() { far_out "$work/far" | grep -q 'Fake Ubuntu 26.04'; }
+  far_misses_rootfs() { ! far_sees_rootfs; }
+  check "unpatched, it does not see the file system (the control)" far_misses_rootfs
+  before=$(hash_of "$work/far")
+  "$work/gopatch" "$root" "$work/far" >/dev/null
+  check "the hook patches it" test "$(hash_of "$work/far")" != "$before"
+  check "the call is an indirect jump now, which is the only way to reach the code" bash -c "aarch64-linux-gnu-objdump -d '$work/far' 2>/dev/null | grep -B3 -E 'cmn\s+x0, #0xfff' | grep -q -E 'br\s+x16'"
+  check "it sees the file system" far_sees_rootfs
+  once=$(hash_of "$work/far")
+  "$work/gopatch" "$root" "$work/far" >/dev/null
+  check "a second patch changes nothing" test "$(hash_of "$work/far")" = "$once"
+  CORTEX_NO_GOSYS=1 "$work/gopatch" "$root" "$work/far" >/dev/null
+  check "CORTEX_NO_GOSYS takes the code out again, exactly" test "$(hash_of "$work/far")" = "$before"
+  "$work/gopatch-old" "$root" "$work/far" >/dev/null
+  check "a newer Cortex replaces the code of an older one in it" test "$(hash_of "$work/far")" != "$before"
+  "$work/gopatch" "$root" "$work/far" >/dev/null
+  check "and the result is exactly the one of a first patch" test "$(hash_of "$work/far")" = "$once"
+  rm -f "$work/far"
+else
+  echo "  skip  the program too big for a branch (it did not build)"
+fi
+
 echo "== a newer Cortex replaces the code of an older one"
 cp "$work/gotest" "$work/upgraded"
 "$work/gopatch-old" "$root" "$work/upgraded" >/dev/null

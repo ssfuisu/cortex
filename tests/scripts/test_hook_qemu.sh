@@ -1675,6 +1675,120 @@ else
   bad "the static program did not build"
 fi
 
+# The C library's own calls into the kernel do not pass through the hook's open/stat/unlink, so remove(),
+# nftw(), ftw() and glob() got the paths of the rootfs as written: Java's File.delete() failed (and
+# Gradle's build with it, #113), and nftw() and glob() found nothing under /home or /tmp (#114).
+cat > "$work/libc_paths.c" <<'EOC'
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <ftw.h>
+#include <glob.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#include <dirent.h>
+static int seen;
+static char first[256];
+static int cb(const char *p, const struct stat *s, int f, struct FTW *w) {
+    if (seen++ == 0) snprintf(first, sizeof first, "%s base=%d", p, w->base);
+    if (strcmp(p, "/tmp/lp/d/f1") == 0) printf("nftw-leaf %s base=%s level=%d\n", p, p + w->base, w->level);
+    return 0;
+}
+static int cb2(const char *p, const struct stat *s, int f) { seen++; return strncmp(p, "/tmp/lp", 7) != 0; }
+static void mk(const char *p) { int fd = open(p, O_CREAT | O_WRONLY, 0644); if (fd >= 0) close(fd); }
+int main(void) {
+    mkdir("/tmp/lp", 0755); mkdir("/tmp/lp/d", 0755); mk("/tmp/lp/d/f1"); mk("/tmp/lp/d/f2"); mk("/tmp/lp/x");
+    printf("remove file %d\n", remove("/tmp/lp/x"));
+    printf("file gone %d\n", access("/tmp/lp/x", F_OK) != 0 && errno == ENOENT);
+    mkdir("/tmp/lp/e", 0755);
+    printf("remove dir %d\n", remove("/tmp/lp/e"));
+    printf("remove missing %d %d\n", remove("/tmp/lp/none"), errno == ENOENT);
+    seen = 0; printf("nftw %d\n", nftw("/tmp/lp/d", cb, 8, FTW_PHYS)); printf("nftw saw %d, first %s\n", seen, first);
+    seen = 0; printf("ftw %d saw %d\n", ftw("/tmp/lp/d", cb2, 8), seen);
+    glob_t g;
+    int r = glob("/tmp/lp/d/*", 0, NULL, &g);
+    printf("glob %d %zu %s\n", r, g.gl_pathc, g.gl_pathc ? g.gl_pathv[0] : "-");
+    globfree(&g);
+    r = glob("/tmp/lp/d/f1", 0, NULL, &g); printf("glob plain %d %zu\n", r, g.gl_pathc); globfree(&g);
+    r = glob("/tmp/lp/none*", 0, NULL, &g); printf("glob none %d\n", r == GLOB_NOMATCH); globfree(&g);
+    struct dirent **nl; int n = scandirat(AT_FDCWD, "/tmp/lp/d", &nl, NULL, NULL); printf("scandirat %d\n", n);
+    printf("pathconf %d\n", pathconf("/tmp/lp/d", _PC_NAME_MAX) > 0);
+    chdir("/tmp/lp/d");
+    char *c = get_current_dir_name(); printf("get_current_dir_name %s\n", c ? c : "-");
+    char b[4096]; printf("getwd %s\n", getwd(b) ? b : "-");
+    long fd = syscall(SYS_openat, AT_FDCWD, "/tmp/lp/sys", O_CREAT | O_WRONLY, 0644);
+    printf("syscall openat %d\n", fd >= 0);
+    printf("syscall unlinkat %ld\n", syscall(SYS_unlinkat, AT_FDCWD, "/tmp/lp/sys", 0));
+    return 0;
+}
+EOC
+aarch64-linux-gnu-gcc -std=gnu11 -O2 -w -o "$work/libc_paths" "$work/libc_paths.c" 2>/dev/null || { echo "libc_paths did not build"; exit 1; }
+rm -rf "$work/root/tmp/lp"
+out=$(run "$work/libc_paths")
+want="remove file 0
+file gone 1
+remove dir 0
+remove missing -1 1
+nftw-leaf /tmp/lp/d/f1 base=f1 level=1
+nftw 0
+nftw saw 3, first /tmp/lp/d base=8
+ftw 0 saw 3
+glob 0 2 /tmp/lp/d/f1
+glob plain 0 1
+glob none 1
+scandirat 4
+pathconf 1
+get_current_dir_name /tmp/lp/d
+getwd /tmp/lp/d
+syscall openat 1
+syscall unlinkat 0"
+check "remove, nftw, ftw, glob, scandirat, pathconf, get_current_dir_name and syscall() map the rootfs's paths (#113, #114)" test "$out" = "$want"
+[ "$out" = "$want" ] || { echo "        got:"; echo "$out" | sed 's/^/        /'; }
+# The same on 32-bit ARM, where the C library's functions have the names of the 64-bit time_t versions
+if [ -e "$work/hook-arm.so" ] && arm-linux-gnueabihf-gcc -std=gnu11 -O2 -w -o "$work/libc_paths32" "$work/libc_paths.c" 2>/dev/null; then
+  rm -rf "$work/root/tmp/lp"
+  out=$(cd "$work" && env -i CORTEX_ROOT="$work/root" HOME="$work" timeout 60 qemu-arm "$armcross/ld-linux-armhf.so.3" \
+    --preload "$work/hook-arm.so" --library-path "$armcross" "$work/libc_paths32" 2>&1 | grep -v "cannot be preloaded")
+  check "32-bit ARM: the same calls map the rootfs's paths (#114)" test "$out" = "$want"
+  [ "$out" = "$want" ] || { echo "        got:"; echo "$out" | sed 's/^/        /'; }
+fi
+
+# The kernel names a process for the file it started, so every dynamic program that ld.so starts was
+# "ld-linux-aarch6" and pidof, pgrep -x, pkill NAME and killall found none by name (#115). Here the
+# emulator's file is a copy named like the loader, as the kernel sees the real one.
+prog comm_name <<'EOC'
+#include <stdio.h>
+#include <string.h>
+#include <sys/prctl.h>
+int main(int argc, char **argv) {
+    char name[17] = {0}, file[64] = {0};
+    prctl(PR_GET_NAME, name);
+    FILE *f = fopen("/proc/self/comm", "r");
+    if (f) { if (fgets(file, sizeof file, f)) file[strcspn(file, "\n")] = 0; fclose(f); }
+    printf("%s %s %s\n", name, file, argv[0]);
+    return 0;
+}
+EOC
+if cp "$(command -v qemu-aarch64)" "$work/ld-linux-aarch64.so.1" 2>/dev/null; then
+  as_ldso() { # the argument after --argv0, then what to print
+    (cd "$work" && env -i CORTEX_ROOT="$work/root" HOME="$work" timeout 60 "$work/ld-linux-aarch64.so.1" "$cross/ld-linux-aarch64.so.1" \
+      --preload "$work/hook.so" --library-path "$cross" --argv0 "$1" "$work/comm_name" 2>&1 | grep -v "cannot be preloaded")
+  }
+  check "a dynamic program is named for the name it was started as, not the loader's (#115)" test "$(as_ldso sleep)" = "sleep sleep sleep"
+  check "a login shell's dash and the directories are left out of its name, which is cut at 15 characters" \
+    test "$(as_ldso -/usr/bin/averyveryverylongprogramname)" = "averyveryverylo averyveryverylo -/usr/bin/averyveryverylongprogramname"
+  out=$(cd "$work" && env -i CORTEX_ROOT="$work/root" HOME="$work" timeout 60 qemu-aarch64 "$cross/ld-linux-aarch64.so.1" \
+    --preload "$work/hook.so" --library-path "$cross" "$work/comm_name" 2>&1 | grep -v "cannot be preloaded")
+  check "a process that has a name of its own is left as it is" test "${out%% *}" = "qemu-aarch64"
+  [ "${out%% *}" = "qemu-aarch64" ] || echo "        got: $out"
+else
+  echo "  skip  process names (the emulator could not be copied)"
+fi
+
 echo
 echo "$passed passed, $failed failed"
 [ "$failed" = 0 ]

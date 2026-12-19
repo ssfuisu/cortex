@@ -145,6 +145,31 @@ __attribute__((constructor(103))) static void init_cortex_hook_early(void) {
     init_cortex_hook();
 }
 
+// The kernel names a process for the file it started: for a program that ld.so starts (all of
+// Ubuntu's dynamic programs in Cortex) that is the loader's, "ld-linux-aarch6" for each of them, and
+// pidof, pgrep -x, pkill NAME, killall and `ps -o comm` found nothing by the program's name (#115).
+// The program is named for the name it was started as, as the kernel would have (a login shell's
+// "-bash" is "bash"). It is left alone when the process has a name of its own already.
+__attribute__((constructor(105))) static void cortex_name_process(void) {
+    char cur[16] = {0};
+    if (cortex_libc_syscall(SYS_prctl, 16 /* PR_GET_NAME */, cur) != 0) return;
+    if (strncmp(cur, "ld-linux", 8) != 0 && strncmp(cur, "ld-2.", 5) != 0) return;
+    const char *name = program_invocation_name;
+    if (!name) return;
+    while (*name == '-') name++;
+    const char *slash = strrchr(name, '/');
+    if (slash) name = slash + 1;
+    if (name[0] == '\0' || strncmp(name, "ld-linux", 8) == 0 || strncmp(name, "ld-2.", 5) == 0) return;
+    char comm[16];
+    size_t n = 0;
+    while (n < 15 && name[n]) {
+        comm[n] = name[n];
+        n++;
+    }
+    comm[n] = '\0';
+    cortex_libc_syscall(SYS_prctl, 15 /* PR_SET_NAME */, comm);
+}
+
 void tzset(void) {
     static void (*orig_tzset)(void) = NULL;
     if (!orig_tzset) orig_tzset = (void (*)(void))dlsym(RTLD_NEXT, "tzset");
