@@ -1,120 +1,120 @@
 {
  "version": "v1.30.11",
- "date": "2026-12-21",
+ "date": "2026-12-22",
  "where": "Android 14 emulator (API 34), arm64-v8a APK",
  "packages": [
   {
    "name": "python3",
    "ok": true,
-   "seconds": 44,
+   "seconds": 59,
    "why": ""
   },
   {
    "name": "python3-venv-pip",
    "ok": true,
-   "seconds": 131,
+   "seconds": 149,
    "why": ""
   },
   {
    "name": "nodejs-npm",
    "ok": true,
-   "seconds": 299,
+   "seconds": 333,
    "why": ""
   },
   {
    "name": "c-gcc",
    "ok": true,
-   "seconds": 56,
+   "seconds": 64,
    "why": ""
   },
   {
    "name": "cpp-g++",
    "ok": true,
-   "seconds": 6,
+   "seconds": 7,
    "why": ""
   },
   {
    "name": "cmake",
    "ok": true,
-   "seconds": 39,
+   "seconds": 42,
    "why": ""
   },
   {
    "name": "rust",
    "ok": false,
-   "seconds": 29,
-   "why": "the test failed: $ printf \"fn main() { println!(\\\"hello from Rust\\\"); }\\n\" > h.rs && rustc h.rs -o hrs && ./hrs bash: line 1: 12970 Illegal instruction rustc h.rs -o hrs exit status 132"
+   "seconds": 38,
+   "why": "the test failed: $ printf \"fn main() { println!(\\\"hello from Rust\\\"); }\\n\" > h.rs && rustc h.rs -o hrs && ./hrs bash: line 1: 12951 Illegal instruction rustc h.rs -o hrs exit status 132"
   },
   {
    "name": "go",
    "ok": false,
-   "seconds": 20,
-   "why": "the test failed: $ printf \"package main\\nimport \\\"fmt\\\"\\nfunc main() { fmt.Println(\\\"hello from Go\\\") }\\n\" > h.go && go run h.go Error running /data/app/~~Ez21mm7jaXexcv1raaajjw==/org.cortex.terminal-iUWke3g8W081NMF_lHVSzg==/lib/arm64/libcortex-exec.so: Unable to get realpath of go exit status 255"
+   "seconds": 26,
+   "why": "the test failed: $ printf \"package main\\nimport \\\"fmt\\\"\\nfunc main() { fmt.Println(\\\"hello from Go\\\") }\\n\" > h.go && go run h.go Error running /data/app/~~yoj3_C-XZGis6pUBGO_Gnw==/org.cortex.terminal-FszQoY-Qbrj8-3y0Qa3yZA==/lib/arm64/libcortex-exec.so: Unable to get realpath of go exit status 255"
   },
   {
    "name": "java",
    "ok": false,
-   "seconds": 33,
-   "why": "the test failed: # bash: line 1: 13336 Aborted javac H.java exit status 134"
+   "seconds": 42,
+   "why": "the test failed: # bash: line 1: 13277 Aborted javac H.java exit status 134"
   },
   {
    "name": "php",
    "ok": true,
-   "seconds": 279,
+   "seconds": 305,
    "why": ""
   },
   {
    "name": "ruby",
    "ok": true,
-   "seconds": 19,
+   "seconds": 22,
    "why": ""
   },
   {
    "name": "perl",
    "ok": true,
-   "seconds": 3,
+   "seconds": 4,
    "why": ""
   },
   {
    "name": "lua",
    "ok": true,
-   "seconds": 9,
+   "seconds": 10,
    "why": ""
   },
   {
    "name": "git",
    "ok": true,
-   "seconds": 12,
+   "seconds": 14,
    "why": ""
   },
   {
    "name": "curl-https",
    "ok": true,
-   "seconds": 9,
+   "seconds": 10,
    "why": ""
   },
   {
    "name": "wget",
-   "ok": false,
-   "seconds": 135,
-   "why": "the test failed: $ wget --tries=4 --retry-connrefused --timeout=30 -O index.html https://www.debian.org/ 2>&1 | tail -n 2 Giving up. the output lacks \"saved\""
+   "ok": true,
+   "seconds": 10,
+   "why": ""
   },
   {
    "name": "jq",
    "ok": true,
-   "seconds": 10,
+   "seconds": 11,
    "why": ""
   },
   {
    "name": "sqlite3",
    "ok": true,
-   "seconds": 8,
+   "seconds": 9,
    "why": ""
   },
   {
    "name": "zip-unzip",
    "ok": true,
-   "seconds": 10,
+   "seconds": 11,
    "why": ""
   },
   {
@@ -126,13 +126,13 @@
   {
    "name": "rsync",
    "ok": true,
-   "seconds": 12,
+   "seconds": 13,
    "why": ""
   },
   {
    "name": "openssh-client",
    "ok": true,
-   "seconds": 15,
+   "seconds": 16,
    "why": ""
   },
   {
@@ -144,43 +144,43 @@
   {
    "name": "ripgrep",
    "ok": false,
-   "seconds": 8,
+   "seconds": 10,
    "why": "the test failed: $ echo needle > n.txt && rg needle n.txt exit status 132"
   },
   {
    "name": "vim",
    "ok": true,
-   "seconds": 15,
+   "seconds": 18,
    "why": ""
   },
   {
    "name": "neovim",
    "ok": true,
-   "seconds": 17,
+   "seconds": 19,
    "why": ""
   },
   {
    "name": "tmux",
    "ok": true,
-   "seconds": 15,
+   "seconds": 16,
    "why": ""
   },
   {
    "name": "zsh",
    "ok": true,
-   "seconds": 18,
+   "seconds": 21,
    "why": ""
   },
   {
    "name": "fish",
    "ok": true,
-   "seconds": 21,
+   "seconds": 25,
    "why": ""
   },
   {
    "name": "redis",
    "ok": true,
-   "seconds": 19,
+   "seconds": 21,
    "why": ""
   },
   {
@@ -192,19 +192,19 @@
   {
    "name": "mariadb",
    "ok": true,
-   "seconds": 83,
+   "seconds": 98,
    "why": ""
   },
   {
    "name": "postgresql-client",
    "ok": true,
-   "seconds": 38,
+   "seconds": 44,
    "why": ""
   },
   {
    "name": "postgresql",
    "ok": true,
-   "seconds": 108,
+   "seconds": 126,
    "why": ""
   }
  ]
