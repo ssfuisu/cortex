@@ -94,6 +94,7 @@ Want a desktop with windows and a web browser? Open the menu and tap **Desktop**
   [issue](https://github.com/ssfuisu/cortex/issues) and attach the file.
 - Questions: [Telegram](https://t.me/ratzgn)
 - How it works inside, in detail: [technical README](docs/TECHNICAL.md)
+- Cortex's runtime in your own app, with your own root file system: [docs/embedding.md](docs/embedding.md)
 - What changed in each version: [CHANGELOG](CHANGELOG.md)
 
 ---

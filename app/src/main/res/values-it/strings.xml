@@ -71,6 +71,7 @@
     <string name="pref_cat_appearance">Aspetto e carattere</string>
     <string name="pref_theme_title">Combinazione di colori</string>
     <string name="pref_font_size_title">Dimensione del carattere</string>
+    <string name="pref_side_margin_title">Margini laterali</string>
     <string name="pref_session_tabs_title">Schede delle sessioni</string>
     <string name="pref_session_tabs_summary">Una barra sopra il terminale per passare da una sessione all’altra e avviarne di nuove</string>
     <string name="pref_cat_language">Lingua</string>

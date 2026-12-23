@@ -221,7 +221,9 @@ class ChromeViewsTest {
         val ic = view.onCreateInputConnection(info)
         assertEquals(IME_SPACES, info.initialSelStart)
         assertEquals(IME_SPACES, info.initialSelEnd)
-        assertEquals(" ".repeat(100), ic.getTextBeforeCursor(100, 0).toString())
+        // The first of many is a comma, so that no keyboard takes the next word for the start of a sentence (#122)
+        assertEquals("," + " ".repeat(99), ic.getTextBeforeCursor(100, 0).toString())
+        assertEquals(0, ic.getCursorCapsMode(android.text.TextUtils.CAP_MODE_SENTENCES))
         assertEquals("", ic.getTextAfterCursor(100, 0).toString())
         // Deleting one (nothing to send to without a session) leaves the rest for the next repeat, and
         // the cursor one back, where the keyboard counts it (#93)
@@ -230,7 +232,7 @@ class ChromeViewsTest {
         assertFalse(ic.endBatchEdit())
         assertEquals(" ", ic.getTextBeforeCursor(1, 0).toString())
         val around = ic.getSurroundingText(10, 10, 0)!!
-        assertEquals(" ".repeat(10), around.text.toString())
+        assertEquals("," + " ".repeat(9), around.text.toString())
         assertEquals(10, around.selectionStart)
         assertEquals(IME_SPACES - 1 - 10, around.offset)
     }

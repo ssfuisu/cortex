@@ -169,6 +169,27 @@
         <item>touchpad</item>
     </string-array>
 
+    <!-- Room left and right of the terminal's text (#120) -->
+    <string-array name="side_margin_entries" translatable="false">
+        <item>0 dp</item>
+        <item>4 dp</item>
+        <item>8 dp</item>
+        <item>12 dp</item>
+        <item>16 dp</item>
+        <item>24 dp</item>
+        <item>32 dp</item>
+    </string-array>
+
+    <string-array name="side_margin_values" translatable="false">
+        <item>0</item>
+        <item>4</item>
+        <item>8</item>
+        <item>12</item>
+        <item>16</item>
+        <item>24</item>
+        <item>32</item>
+    </string-array>
+
     <!-- Desktop pixels in percent of Android's dp: smaller fits more on the screen -->
     <string-array name="desktop_scale_entries">
         <item>@string/desktop_scale_small</item>

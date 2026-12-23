@@ -29,6 +29,24 @@ static long cortex_libc_syscall6(long number, long a1, long a2, long a3, long a4
 #define cortex_libc_syscall(nr, ...) syscall(nr, __VA_ARGS__)
 #endif
 
+// The functions this library exports leave errno alone when they succeed, as the C library's do:
+// programs look at errno after a call that worked (musl's and Rust's test suites, readdir() loops,
+// strtol() callers), and what the hook does in between (a link that Android refuses and that is made
+// another way, a look into a table that is not there) must not show (#125). expr is evaluated once;
+// _PTR is for functions that answer with a pointer.
+#define CORTEX_KEEP_ERRNO(expr) __extension__({ \
+    const int entry_errno_ = errno;             \
+    __typeof__(expr) ret_ = (expr);             \
+    if (ret_ != -1) errno = entry_errno_;       \
+    ret_;                                       \
+})
+#define CORTEX_KEEP_ERRNO_PTR(expr) __extension__({ \
+    const int entry_errno_ = errno;                 \
+    __typeof__(expr) ret_ = (expr);                 \
+    if (ret_) errno = entry_errno_;                 \
+    ret_;                                           \
+})
+
 static int is_sigsys_synthetic_success_syscall(int sys_nr) {
 #if defined(__NR_setuid)
     if (sys_nr == __NR_setuid) return 1;

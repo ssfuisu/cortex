@@ -71,6 +71,7 @@
     <string name="pref_cat_appearance">రూపం మరియు ఫాంట్</string>
     <string name="pref_theme_title">రంగుల పథకం</string>
     <string name="pref_font_size_title">ఫాంట్ పరిమాణం</string>
+    <string name="pref_side_margin_title">పక్క మార్జిన్లు</string>
     <string name="pref_session_tabs_title">సెషన్ ట్యాబ్‌లు</string>
     <string name="pref_session_tabs_summary">సెషన్‌ల మధ్య మారడానికి మరియు కొత్తవి ప్రారంభించడానికి టెర్మినల్ పైన ఉన్న పట్టీ</string>
     <string name="pref_cat_language">భాష</string>

@@ -673,7 +673,7 @@ static int ow_presented_at(int dirfd, const char *path, int flags, struct stat *
 // only give its own files to a group it is in, as on Linux. A file that is not the app's (Android's
 // /dev, /sdcard) has an owner the kernel tells: there is nothing to record. (path NULL: dirfd is
 // the file.)
-static int fake_chown(int dirfd, const char *path, uid_t owner, gid_t group, int flags) {
+static int record_chown(int dirfd, const char *path, uid_t owner, gid_t group, int flags) {
     int is_home = path ? path_is_home_at(dirfd, path) : home_fd_is(dirfd);
     uid_t def_u = is_home ? 1000 : 0;
     gid_t def_g = is_home ? 1000 : 0;
@@ -702,6 +702,10 @@ static int fake_chown(int dirfd, const char *path, uid_t owner, gid_t group, int
     if (new_uid == st.st_uid && new_gid == st.st_gid) return 0;
     ow_put_for((uint64_t)real.st_dev, (uint64_t)real.st_ino, new_uid, new_gid, def_u, def_g, 1);
     return 0;
+}
+
+static int fake_chown(int dirfd, const char *path, uid_t owner, gid_t group, int flags) {
+    return CORTEX_KEEP_ERRNO(record_chown(dirfd, path, owner, group, flags));
 }
 
 // A file a process of another user just made is that user's (path NULL: the descriptor dirfd)

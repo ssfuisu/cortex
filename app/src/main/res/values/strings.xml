@@ -93,6 +93,7 @@
     <string name="pref_cat_appearance">Appearance &amp; Font</string>
     <string name="pref_theme_title">Color Scheme</string>
     <string name="pref_font_size_title">Font Size</string>
+    <string name="pref_side_margin_title">Side margins</string>
     <string name="pref_session_tabs_title">Session tabs</string>
     <string name="pref_session_tabs_summary">A strip above the terminal for switching between sessions and starting new ones</string>
 

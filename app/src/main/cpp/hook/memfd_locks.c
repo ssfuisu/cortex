@@ -275,7 +275,7 @@ int fcntl64(int fd, int cmd, ...) {
 }
 #endif
 
-int flock(int fd, int operation) {
+static int cortex_flock(int fd, int operation) {
     static int (*orig_flock)(int, int) = NULL;
     static int (*orig_fcntl)(int, int, ...) = NULL;
     if (!orig_flock) orig_flock = (int (*)(int, int))dlsym(RTLD_NEXT, "flock");
@@ -298,6 +298,10 @@ int flock(int fd, int operation) {
         errno = EACCES;
     }
     return ret;
+}
+
+int flock(int fd, int operation) {
+    return CORTEX_KEEP_ERRNO(cortex_flock(fd, operation));
 }
 
 #endif /* !CORTEX_HOST_TEST */

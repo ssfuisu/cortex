@@ -1,4 +1,12 @@
 #define _GNU_SOURCE
+#include <features.h>
+// glibc 2.38 has strtol() and sscanf() a second time, for C23's binary numbers, and its headers choose
+// those with _GNU_SOURCE. The hook does not need them, and without them it loads into the programs of
+// every system from glibc 2.34 on (libcortex-run.so, #124).
+#undef __GLIBC_USE_C2X_STRTOL
+#define __GLIBC_USE_C2X_STRTOL 0
+#undef __GLIBC_USE_C23_STRTOL
+#define __GLIBC_USE_C23_STRTOL 0
 #include <stdio.h>
 #include <stdlib.h>
 #include <stddef.h>
@@ -49,6 +57,10 @@
 #include <sys/sysmacros.h>
 #include <net/if.h>
 #include <termios.h>
+#include <link.h>
+#include <sys/auxv.h>
+#include <sys/ptrace.h>
+#include <elf.h>
 
 #ifndef RENAME_EXCHANGE
 #define RENAME_EXCHANGE (1 << 1)
@@ -84,6 +96,7 @@ static void *cortex_next(void *own, const char *name) {
 
 // The hook is one translation unit split into parts by topic, in this order (later parts use
 // the static functions of earlier ones).
+#include "traced_start.h"
 #include "hook/syscalls.c"
 #include "hook/paths.c"
 #include "hook/hardlinks.c"
@@ -109,3 +122,4 @@ static void *cortex_next(void *own, const char *name) {
 #include "hook/posix_shm.c"
 #include "hook/memfd_locks.c"
 #include "hook/termios.c"
+#include "hook/debuggers.c"

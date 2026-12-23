@@ -71,6 +71,7 @@
     <string name="pref_cat_appearance">Görünüm ve yazı tipi</string>
     <string name="pref_theme_title">Renk şeması</string>
     <string name="pref_font_size_title">Yazı tipi boyutu</string>
+    <string name="pref_side_margin_title">Yan boşluklar</string>
     <string name="pref_session_tabs_title">Oturum sekmeleri</string>
     <string name="pref_session_tabs_summary">Oturumlar arasında geçiş yapmak ve yenilerini başlatmak için terminalin üstündeki şerit</string>
     <string name="pref_cat_language">Dil</string>

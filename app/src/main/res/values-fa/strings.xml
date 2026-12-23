@@ -71,6 +71,7 @@
     <string name="pref_cat_appearance">ظاهر و قلم</string>
     <string name="pref_theme_title">طرح رنگ</string>
     <string name="pref_font_size_title">اندازه قلم</string>
+    <string name="pref_side_margin_title">حاشیه‌های کناری</string>
     <string name="pref_session_tabs_title">زبانه‌های نشست</string>
     <string name="pref_session_tabs_summary">نواری بالای ترمینال برای جابه‌جایی میان نشست‌ها و شروع نشست‌های تازه</string>
     <string name="pref_cat_language">زبان</string>

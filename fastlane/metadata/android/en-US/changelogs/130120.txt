@@ -1,0 +1,1 @@
+New: side margins for the terminal, and Cortex's runtime as a package for other apps. Fixed: screen readers can move the cursor, select and edit in the command line; keyboards no longer start commands with a capital letter; gdb, radare2 and Frida can debug programs; calls that succeed no longer leave an error in errno.

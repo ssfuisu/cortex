@@ -528,6 +528,14 @@ static int is_proc_status_path(const char *pathname) {
     return strcmp(rest, "/status") == 0;
 }
 
+// pread64()'s offset as the arguments of syscall(): 32-bit ARM has it in a pair of registers that starts
+// with an even one
+#if defined(__arm__)
+#define CORTEX_PREAD_OFFSET(off) 0L, (long)(uint32_t)(off), (long)(uint32_t)((unsigned long long)(off) >> 32)
+#else
+#define CORTEX_PREAD_OFFSET(off) (long)(off)
+#endif
+
 #ifndef MFD_ALLOW_SEALING
 #define MFD_ALLOW_SEALING 0x0002U
 #endif
@@ -538,6 +546,32 @@ static int is_proc_status_path(const char *pathname) {
 #define F_SEAL_GROW 0x0004
 #define F_SEAL_WRITE 0x0008
 #endif
+
+// A descriptor to read a copy in memory of these bytes from, for an open with these flags; -1 without one
+static int memory_file(const char *name, const void *data, size_t len, int flags) {
+#ifdef __NR_memfd_create
+    int mfd = (int)syscall(__NR_memfd_create, name, MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    if (mfd < 0) return -1;
+    if (pwrite(mfd, data, len, 0) != (ssize_t)len) {
+        syscall(SYS_close, mfd);
+        return -1;
+    }
+    // a read-only descriptor of it, as the open asked for; where Android refuses to open a memfd again
+    // (API 35), the memfd itself, sealed against writes
+    char self[64];
+    snprintf(self, sizeof(self), "/proc/self/fd/%d", mfd);
+    int ro = (int)syscall(SYS_openat, AT_FDCWD, self, O_RDONLY | ((flags & O_CLOEXEC) ? O_CLOEXEC : 0), 0);
+    if (ro >= 0) {
+        syscall(SYS_close, mfd);
+        return ro;
+    }
+    syscall(SYS_fcntl, mfd, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL);
+    if ((flags & O_CLOEXEC) == 0) syscall(SYS_fcntl, mfd, F_SETFD, 0);
+    return mfd;
+#else
+    return -1;
+#endif
+}
 
 // An opened /proc/PID/status, with the ids the process presents on its Uid:, Gid: and Groups: lines
 // in place of the app's (what "ps", "top" and "pgrep" read a process's user from): a copy in memory,
@@ -591,39 +625,124 @@ static int proc_status_presented(const char *pathname, int fd, int flags) {
         }
         line += ll;
     }
-    if (!changed) goto keep;
-#ifdef __NR_memfd_create
-    {
-        int mfd = (int)syscall(__NR_memfd_create, "status", MFD_CLOEXEC | MFD_ALLOW_SEALING);
-        if (mfd >= 0) {
-            if (pwrite(mfd, out, o, 0) == (ssize_t)o) {
-                // a read-only descriptor of it, as the open asked for; where Android refuses to open
-                // a memfd again (API 35), the memfd itself, sealed against writes
-                char self[64];
-                snprintf(self, sizeof(self), "/proc/self/fd/%d", mfd);
-                int ro = (int)syscall(SYS_openat, AT_FDCWD, self, O_RDONLY | ((flags & O_CLOEXEC) ? O_CLOEXEC : 0), 0);
-                if (ro >= 0) {
-                    syscall(SYS_close, mfd);
-                } else {
-                    syscall(SYS_fcntl, mfd, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL);
-                    if ((flags & O_CLOEXEC) == 0) syscall(SYS_fcntl, mfd, F_SETFD, 0);
-                    ro = mfd;
-                }
-                syscall(SYS_close, fd);
-                free(in);
-                free(out);
-                errno = saved;
-                return ro;
-            }
-            syscall(SYS_close, mfd);
+    if (changed) {
+        int copy = memory_file("status", out, o, flags);
+        if (copy >= 0) {
+            syscall(SYS_close, fd);
+            fd = copy;
         }
     }
-#endif
 keep:
     free(in);
     free(out);
     errno = saved;
     return fd;
+}
+
+// /proc/PID/auxv, and /proc/PID/task/TID/auxv
+static int is_proc_auxv_path(const char *pathname) {
+    const char *rest = NULL;
+    if (proc_path_pid(pathname, &rest) <= 0) return 0;
+    if (strncmp(rest, "/task/", 6) == 0 && rest[6] >= '1' && rest[6] <= '9') {
+        rest += 6;
+        while (*rest >= '0' && *rest <= '9') rest++;
+    }
+    return strcmp(rest, "/auxv") == 0;
+}
+
+// The address of the stack where the kernel put the arguments of a process: the 28th field of
+// /proc/PID/stat, 0 when it does not say
+static unsigned long long proc_start_stack(pid_t pid) {
+    char stat_line[2048];
+    if (read_proc_entries(pid, "stat", stat_line, sizeof(stat_line)) <= 0) return 0;
+    char *p = strrchr(stat_line, ')'); // the name, the second field, can hold anything
+    for (int field = 2; p && field < 28; field++) {
+        p = strchr(p, ' ');
+        if (p) p++;
+    }
+    return p ? strtoull(p, NULL, 10) : 0;
+}
+
+#define CORTEX_AUXV_MAX 64
+
+// /proc/PID/mem of a process, to read its memory; -1 when that is not allowed
+static int open_proc_mem(pid_t pid) {
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%d/mem", (int)pid);
+    return (int)cortex_libc_syscall(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC);
+}
+
+// The address of the auxiliary vector that follows the arguments at `at` in the memory of a process: argc,
+// the arguments and a NULL, the environment and a NULL, then the vector. 0 when it cannot be read.
+static unsigned long long find_auxv_after(int mem, unsigned long long at) {
+    uintptr_t words[512];
+    int nulls = -1; // argc is still to come
+    if (at == 0 || at % sizeof(words[0]) != 0) return 0;
+    for (int block = 0; block < 4096; block++) {
+        ssize_t got = (ssize_t)syscall(SYS_pread64, mem, words, sizeof(words), CORTEX_PREAD_OFFSET(at));
+        if (got < (ssize_t)sizeof(words[0])) break;
+        for (size_t i = 0; i < (size_t)got / sizeof(words[0]); i++) {
+            at += sizeof(words[0]);
+            if (nulls < 0) nulls = 0;
+            else if (words[i] == 0 && ++nulls == 2) return at;
+        }
+    }
+    return 0;
+}
+
+// The auxiliary vector as it is on the stack of a process, where the runner and the hook corrected it
+// (traced_start.h). known is the kernel's copy of it: the one on the stack has the same types in the
+// same places. How many entries, the last (AT_NULL) included; 0 when it cannot be read.
+static int stack_auxv(pid_t pid, const ElfW(auxv_t) *known, int n, ElfW(auxv_t) *out) {
+    unsigned long long start = proc_start_stack(pid);
+    int mem = start ? open_proc_mem(pid) : -1;
+    if (mem < 0) return 0;
+    unsigned long long at = find_auxv_after(mem, start);
+    size_t size = (size_t)n * sizeof(*out);
+    int found = at != 0 && (ssize_t)syscall(SYS_pread64, mem, out, size, CORTEX_PREAD_OFFSET(at)) == (ssize_t)size;
+    cortex_libc_syscall(SYS_close, mem);
+    for (int i = 0; found && i < n; i++) {
+        if (out[i].a_type != known[i].a_type) found = 0;
+    }
+    return found ? n : 0;
+}
+
+// An opened /proc/PID/auxv of a program of Cortex: the kernel's vector describes the runner it started,
+// and debuggers, which find the program and its dynamic linker with it, found neither (#123): gdb and
+// radare2 set no breakpoint, and Frida ended with "Unable to locate the libc". The corrected vector, in
+// memory, or fd itself for another process.
+static int proc_auxv_presented(const char *pathname, int fd, int flags) {
+    if (fd < 0 || (flags & O_ACCMODE) != O_RDONLY || !is_proc_auxv_path(pathname)) return fd;
+    int saved = errno;
+    pid_t pid = proc_path_pid(pathname, NULL);
+    ElfW(auxv_t) known[CORTEX_AUXV_MAX], own[CORTEX_AUXV_MAX];
+    ssize_t len = (ssize_t)syscall(SYS_pread64, fd, known, sizeof(known), CORTEX_PREAD_OFFSET(0));
+    int n = 0;
+    while (len > 0 && (size_t)(n + 1) * sizeof(known[0]) <= (size_t)len && known[n].a_type != AT_NULL) n++;
+    // (a process of another architecture, whose entries have another size, ends in no AT_NULL here or has
+    // no such page size)
+    int whole = 0;
+    if (len > 0 && (size_t)(n + 1) * sizeof(known[0]) <= (size_t)len) {
+        for (int i = 0; i < n; i++) whole |= known[i].a_type == AT_PAGESZ && known[i].a_un.a_val == (uintptr_t)getauxval(AT_PAGESZ);
+    }
+    if (whole) {
+        n++;
+        const ElfW(auxv_t) *kernel = pid == getpid() ? (const ElfW(auxv_t) *)getauxval(AT_CORTEX_KERNEL_AUXV) : NULL;
+        if (kernel) memcpy(own, kernel, (size_t)n * sizeof(own[0]));
+        if ((kernel || stack_auxv(pid, known, n, own)) && memcmp(own, known, (size_t)n * sizeof(own[0])) != 0) {
+            int copy = memory_file("auxv", own, (size_t)n * sizeof(own[0]), flags);
+            if (copy >= 0) {
+                syscall(SYS_close, fd);
+                fd = copy;
+            }
+        }
+    }
+    errno = saved;
+    return fd;
+}
+
+static int proc_file_presented(const char *pathname, int fd, int flags) {
+    return proc_auxv_presented(pathname, proc_status_presented(pathname, fd, flags), flags);
 }
 
 #ifndef O_TMPFILE
@@ -772,7 +891,7 @@ static int open_as_root_after_refusal(int dirfd, const char *target, int flags, 
 }
 
 // Hook open
-int open(const char *pathname, int flags, ...) {
+static int cortex_open(const char *pathname, int flags, mode_t mode) {
     static int (*orig_open)(const char *, int, ...) = NULL;
     if (!orig_open) orig_open = (int (*)(const char *, int, ...))cortex_next((void *)open, "open");
     init_cortex_hook();
@@ -792,10 +911,6 @@ int open(const char *pathname, int flags, ...) {
     char buf[PATH_MAX];
     const char *target = rewrite_path(pathname, buf, sizeof(buf));
     if (open_needs_mode(flags)) {
-        va_list args;
-        va_start(args, flags);
-        mode_t mode = va_arg(args, mode_t);
-        va_end(args);
         int is_home = path_is_home_at(AT_FDCWD, target);
         int is_new = (flags & O_CREAT) && ids_records_new_files() && ow_name_is_new(AT_FDCWD, target);
         int fd = orig_open(target, flags, mode);
@@ -814,13 +929,24 @@ int open(const char *pathname, int flags, ...) {
         fd = open_synthetic_proc_version(pathname, flags);
         is_home = 0;
     }
-    fd = proc_status_presented(pathname, fd, flags);
+    fd = proc_file_presented(pathname, fd, flags);
     if (fd >= 0) home_fd_set(fd, is_home);
     return fd;
 }
 
+int open(const char *pathname, int flags, ...) {
+    mode_t mode = 0;
+    if (open_needs_mode(flags)) {
+        va_list args;
+        va_start(args, flags);
+        mode = va_arg(args, mode_t);
+        va_end(args);
+    }
+    return CORTEX_KEEP_ERRNO(cortex_open(pathname, flags, mode));
+}
+
 // Hook openat
-int openat(int dirfd, const char *pathname, int flags, ...) {
+static int cortex_openat(int dirfd, const char *pathname, int flags, mode_t mode) {
     static int (*orig_openat)(int, const char *, int, ...) = NULL;
     if (!orig_openat) orig_openat = (int (*)(int, const char *, int, ...))cortex_next((void *)openat, "openat");
     init_cortex_hook();
@@ -840,10 +966,6 @@ int openat(int dirfd, const char *pathname, int flags, ...) {
     char buf[PATH_MAX];
     const char *target = rewrite_path_at(dirfd, pathname, buf, sizeof(buf));
     if (open_needs_mode(flags)) {
-        va_list args;
-        va_start(args, flags);
-        mode_t mode = va_arg(args, mode_t);
-        va_end(args);
         int is_home = path_is_home_at(dirfd, target);
         int is_new = (flags & O_CREAT) && ids_records_new_files() && ow_name_is_new(dirfd, target);
         int fd = orig_openat(dirfd, target, flags, mode);
@@ -862,13 +984,24 @@ int openat(int dirfd, const char *pathname, int flags, ...) {
         fd = open_synthetic_proc_version(pathname, flags);
         is_home = 0;
     }
-    if (fd >= 0 && pathname && (pathname[0] == '/' ? strncmp(pathname, "/proc/", 6) == 0 : strstr(pathname, "status") != NULL)) {
+    if (fd >= 0 && pathname && (pathname[0] == '/' ? strncmp(pathname, "/proc/", 6) == 0 : (strstr(pathname, "status") != NULL || strstr(pathname, "auxv") != NULL))) {
         char pbuf[PATH_MAX];
         const char *pp = proc_at_path(dirfd, pathname, pbuf, sizeof(pbuf));
-        if (pp) fd = proc_status_presented(pp, fd, flags);
+        if (pp) fd = proc_file_presented(pp, fd, flags);
     }
     if (fd >= 0) home_fd_set(fd, is_home);
     return fd;
+}
+
+int openat(int dirfd, const char *pathname, int flags, ...) {
+    mode_t mode = 0;
+    if (open_needs_mode(flags)) {
+        va_list args;
+        va_start(args, flags);
+        mode = va_arg(args, mode_t);
+        va_end(args);
+    }
+    return CORTEX_KEEP_ERRNO(cortex_openat(dirfd, pathname, flags, mode));
 }
 
 // Hook creat
@@ -919,7 +1052,7 @@ static long call_orig_syscall(long number, unsigned long a1, unsigned long a2, u
 // Rewrites absolute paths like openat, then delegates; on ENOSYS (kernels
 // without openat2, e.g. Android < 5.6) emulates with plain openat instead of
 // trusting every caller to implement the fallback itself.
-int openat2(int dirfd, const char *pathname, cortex_open_how_arg_t how, size_t usize) {
+static int cortex_openat2(int dirfd, const char *pathname, cortex_open_how_arg_t how, size_t usize) {
     static int (*orig_openat2)(int, const char *, cortex_open_how_arg_t, size_t) = NULL;
     if (!orig_openat2) orig_openat2 = (int (*)(int, const char *, cortex_open_how_arg_t, size_t))dlsym(RTLD_NEXT, "openat2");
     if (!pathname) {
@@ -985,11 +1118,15 @@ int openat2(int dirfd, const char *pathname, cortex_open_how_arg_t how, size_t u
     return openat(dirfd, target, flags);
 }
 
+int openat2(int dirfd, const char *pathname, cortex_open_how_arg_t how, size_t usize) {
+    return CORTEX_KEEP_ERRNO(cortex_openat2(dirfd, pathname, how, usize));
+}
+
 // Hook fchmodat2 (used by GNU tar for lchmod-style symlink chmod).
 // Delegates when the libc symbol exists, otherwise emulates: symlinks cannot
 // be chmod'ed without kernel support, so skip them (return 0) like gnulib,
 // and route everything else through fchmodat.
-int fchmodat2(int dirfd, const char *pathname, mode_t mode, int flags) {
+static int cortex_fchmodat2(int dirfd, const char *pathname, mode_t mode, int flags) {
     static int (*orig_fchmodat2)(int, const char *, mode_t, int) = NULL;
     if (!orig_fchmodat2) orig_fchmodat2 = (int (*)(int, const char *, mode_t, int))dlsym(RTLD_NEXT, "fchmodat2");
     if (!pathname) {
@@ -1011,16 +1148,20 @@ int fchmodat2(int dirfd, const char *pathname, mode_t mode, int flags) {
     return fchmodat(dirfd, target, mode, 0);
 }
 
+int fchmodat2(int dirfd, const char *pathname, mode_t mode, int flags) {
+    return CORTEX_KEEP_ERRNO(cortex_fchmodat2(dirfd, pathname, mode, flags));
+}
+
 
 // Hook fopen
-FILE *fopen(const char *pathname, const char *mode) {
+static FILE *cortex_fopen(const char *pathname, const char *mode) {
     static FILE *(*orig_fopen)(const char *, const char *) = NULL;
     if (!orig_fopen) orig_fopen = (FILE *(*)(const char *, const char *))cortex_next((void *)fopen, "fopen");
     char buf[PATH_MAX];
     const char *target = rewrite_path(pathname, buf, sizeof(buf));
     int is_new = mode && (mode[0] == 'w' || mode[0] == 'a') && ids_records_new_files() && ow_name_is_new(AT_FDCWD, target);
-    if (mode && mode[0] == 'r' && !strchr(mode, '+') && is_proc_status_path(pathname)) {
-        // through open(), which gives the ids the process presents
+    if (mode && mode[0] == 'r' && !strchr(mode, '+') && (is_proc_status_path(pathname) || is_proc_auxv_path(pathname))) {
+        // through open(), which gives the ids the process presents, and the program's own vector
         int sfd = open(pathname, O_RDONLY | (strchr(mode, 'e') ? O_CLOEXEC : 0));
         if (sfd < 0) return NULL;
         FILE *sf = fdopen(sfd, mode);
@@ -1058,6 +1199,10 @@ FILE *fopen(const char *pathname, const char *mode) {
         if (is_new) ow_record_new_at(fileno(f), NULL, 0);
     }
     return f;
+}
+
+FILE *fopen(const char *pathname, const char *mode) {
+    return CORTEX_KEEP_ERRNO_PTR(cortex_fopen(pathname, mode));
 }
 
 // Hook freopen
@@ -1255,7 +1400,7 @@ DIR *opendir(const char *name) {
 }
 
 // Hook stat
-int stat(const char *pathname, struct stat *statbuf) {
+static int cortex_stat(const char *pathname, struct stat *statbuf) {
     static int (*orig_stat)(const char *, struct stat *) = NULL;
     if (!orig_stat) orig_stat = (int (*)(const char *, struct stat *))cortex_next((void *)stat, "stat");
     char buf[PATH_MAX];
@@ -1274,6 +1419,10 @@ int stat(const char *pathname, struct stat *statbuf) {
     if (ret == 0 && proc_present_owner(pathname, 1, &statbuf->st_uid, &statbuf->st_gid)) return ret;
     if (ret == 0) apply_stat_emulation_for(statbuf, path_is_home_at(AT_FDCWD, target));
     return ret;
+}
+
+int stat(const char *pathname, struct stat *statbuf) {
+    return CORTEX_KEEP_ERRNO(cortex_stat(pathname, statbuf));
 }
 
 // ---- the size lstat() reports for a link ---------------------------------------------------
@@ -1379,7 +1528,7 @@ static void link_size_as_read(int dirfd, const char *pathname, const char *targe
 }
 
 // Hook lstat
-int lstat(const char *pathname, struct stat *statbuf) {
+static int cortex_lstat(const char *pathname, struct stat *statbuf) {
     static int (*orig_lstat)(const char *, struct stat *) = NULL;
     if (!orig_lstat) orig_lstat = (int (*)(const char *, struct stat *))cortex_next((void *)lstat, "lstat");
     char buf[PATH_MAX];
@@ -1407,8 +1556,12 @@ int lstat(const char *pathname, struct stat *statbuf) {
     return ret;
 }
 
+int lstat(const char *pathname, struct stat *statbuf) {
+    return CORTEX_KEEP_ERRNO(cortex_lstat(pathname, statbuf));
+}
+
 // Hook fstatat
-int fstatat(int dirfd, const char *pathname, struct stat *statbuf, int flags) {
+static int cortex_fstatat(int dirfd, const char *pathname, struct stat *statbuf, int flags) {
     static int (*orig_fstatat)(int, const char *, struct stat *, int) = NULL;
     if (!orig_fstatat) orig_fstatat = (int (*)(int, const char *, struct stat *, int))cortex_next((void *)fstatat, "fstatat");
     char buf[PATH_MAX];
@@ -1442,6 +1595,10 @@ int fstatat(int dirfd, const char *pathname, struct stat *statbuf, int flags) {
     return ret;
 }
 
+int fstatat(int dirfd, const char *pathname, struct stat *statbuf, int flags) {
+    return CORTEX_KEEP_ERRNO(cortex_fstatat(dirfd, pathname, statbuf, flags));
+}
+
 // Hook fstat
 int fstat(int fd, struct stat *statbuf) {
     static int (*orig_fstat)(int, struct stat *) = NULL;
@@ -1451,9 +1608,10 @@ int fstat(int fd, struct stat *statbuf) {
     return ret;
 }
 
-static int maybe_proc_version_stat(int ret, const char *pathname, void *statbuf) {
+static int maybe_proc_version_stat(int ret, const char *pathname, void *statbuf, int entry_errno) {
     if (ret != 0 && is_proc_version_fallback_err(errno) && is_proc_version_path(pathname)) {
         fill_synthetic_proc_version_stat(pathname, (struct stat *)statbuf);
+        errno = entry_errno;
         return 0;
     }
     return ret;
@@ -1461,61 +1619,67 @@ static int maybe_proc_version_stat(int ret, const char *pathname, void *statbuf)
 
 // Glibc __xstat compatibility hooks
 int __xstat(int ver, const char *pathname, struct stat *statbuf) {
+    const int entry_errno = errno;
     static int (*orig___xstat)(int, const char *, struct stat *) = NULL;
     if (!orig___xstat) orig___xstat = (int (*)(int, const char *, struct stat *))dlsym(RTLD_NEXT, "__xstat");
     char buf[PATH_MAX];
     const char *target = rewrite_path(pathname, buf, sizeof(buf));
     int ret = orig___xstat ? orig___xstat(ver, target, statbuf) : stat(target, statbuf);
-    return maybe_proc_version_stat(ret, pathname, statbuf);
+    return maybe_proc_version_stat(ret, pathname, statbuf, entry_errno);
 }
 
 int __xstat64(int ver, const char *pathname, struct stat64 *statbuf) {
+    const int entry_errno = errno;
     static int (*orig___xstat64)(int, const char *, struct stat64 *) = NULL;
     if (!orig___xstat64) orig___xstat64 = (int (*)(int, const char *, struct stat64 *))dlsym(RTLD_NEXT, "__xstat64");
     char buf[PATH_MAX];
     const char *target = rewrite_path(pathname, buf, sizeof(buf));
     int ret = orig___xstat64 ? orig___xstat64(ver, target, statbuf) : stat(target, (struct stat *)statbuf);
-    return maybe_proc_version_stat(ret, pathname, statbuf);
+    return maybe_proc_version_stat(ret, pathname, statbuf, entry_errno);
 }
 
 int __lxstat(int ver, const char *pathname, struct stat *statbuf) {
+    const int entry_errno = errno;
     static int (*orig___lxstat)(int, const char *, struct stat *) = NULL;
     if (!orig___lxstat) orig___lxstat = (int (*)(int, const char *, struct stat *))dlsym(RTLD_NEXT, "__lxstat");
     char buf[PATH_MAX];
     const char *target = rewrite_path(pathname, buf, sizeof(buf));
     int ret = orig___lxstat ? orig___lxstat(ver, target, statbuf) : lstat(target, statbuf);
-    return maybe_proc_version_stat(ret, pathname, statbuf);
+    return maybe_proc_version_stat(ret, pathname, statbuf, entry_errno);
 }
 
 int __lxstat64(int ver, const char *pathname, struct stat64 *statbuf) {
+    const int entry_errno = errno;
     static int (*orig___lxstat64)(int, const char *, struct stat64 *) = NULL;
     if (!orig___lxstat64) orig___lxstat64 = (int (*)(int, const char *, struct stat64 *))dlsym(RTLD_NEXT, "__lxstat64");
     char buf[PATH_MAX];
     const char *target = rewrite_path(pathname, buf, sizeof(buf));
     int ret = orig___lxstat64 ? orig___lxstat64(ver, target, statbuf) : lstat(target, (struct stat *)statbuf);
-    return maybe_proc_version_stat(ret, pathname, statbuf);
+    return maybe_proc_version_stat(ret, pathname, statbuf, entry_errno);
 }
 
 int __fxstatat(int ver, int dirfd, const char *pathname, struct stat *statbuf, int flags) {
+    const int entry_errno = errno;
     static int (*orig___fxstatat)(int, int, const char *, struct stat *, int) = NULL;
     if (!orig___fxstatat) orig___fxstatat = (int (*)(int, int, const char *, struct stat *, int))dlsym(RTLD_NEXT, "__fxstatat");
     char buf[PATH_MAX];
     const char *target = rewrite_path_at(dirfd, pathname, buf, sizeof(buf));
     int ret = orig___fxstatat ? orig___fxstatat(ver, dirfd, target, statbuf, flags) : fstatat(dirfd, target, statbuf, flags);
-    return maybe_proc_version_stat(ret, pathname, statbuf);
+    return maybe_proc_version_stat(ret, pathname, statbuf, entry_errno);
 }
 
 int __fxstatat64(int ver, int dirfd, const char *pathname, struct stat64 *statbuf, int flags) {
+    const int entry_errno = errno;
     static int (*orig___fxstatat64)(int, int, const char *, struct stat64 *, int) = NULL;
     if (!orig___fxstatat64) orig___fxstatat64 = (int (*)(int, int, const char *, struct stat64 *, int))dlsym(RTLD_NEXT, "__fxstatat64");
     char buf[PATH_MAX];
     const char *target = rewrite_path_at(dirfd, pathname, buf, sizeof(buf));
     int ret = orig___fxstatat64 ? orig___fxstatat64(ver, dirfd, target, statbuf, flags) : fstatat(dirfd, target, (struct stat *)statbuf, flags);
-    return maybe_proc_version_stat(ret, pathname, statbuf);
+    return maybe_proc_version_stat(ret, pathname, statbuf, entry_errno);
 }
 
 // Hook statx
-int statx(int dirfd, const char *pathname, int flags, unsigned int mask, struct statx *statxbuf) {
+static int cortex_statx(int dirfd, const char *pathname, int flags, unsigned int mask, struct statx *statxbuf) {
     // Rust's standard library asks whether statx exists by calling it with a NULL path and buffer
     // (EFAULT means it does). glibc's header declares both as nonnull, so the compiler would drop
     // the NULL check below and read the path: every Rust program (rg, rustc, cargo...) crashed.
@@ -1598,6 +1762,10 @@ int statx(int dirfd, const char *pathname, int flags, unsigned int mask, struct 
         statxbuf->stx_gid = (uint32_t)gid;
     }
     return ret;
+}
+
+int statx(int dirfd, const char *pathname, int flags, unsigned int mask, struct statx *statxbuf) {
+    return CORTEX_KEEP_ERRNO(cortex_statx(dirfd, pathname, flags, mask, statxbuf));
 }
 
 #endif /* !CORTEX_HOST_TEST */

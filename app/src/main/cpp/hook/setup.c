@@ -312,6 +312,21 @@ static ssize_t proc_self_cmdline_length(void) {
     return total;
 }
 
+// ld.so's own entry in the list of loaded objects has the name ld.so was started by, which is the first
+// string of the area that is about to be written over: it said "sleep" then. gdb took it for the program
+// a second time, at ld.so's address, and set every breakpoint there too, and dladdr(), dl_iterate_phdr()
+// and dlopen() had the wrong name for ld.so. The entry gets a copy of the string.
+static void keep_object_names(const char *area, const char *area_end) {
+    extern struct r_debug _r_debug __attribute__((weak));
+    struct r_debug *objects = &_r_debug;
+    if (!objects) return;
+    for (struct link_map *m = objects->r_map; m; m = m->l_next) {
+        if (m->l_name < area || m->l_name >= area_end) continue;
+        char *copy = strdup(m->l_name);
+        if (copy) m->l_name = copy;
+    }
+}
+
 // The command line of a program the loader runs is the loader's: "ld-linux-aarch64.so.1 --preload
 // HOOK --library-path DIRS --argv0 sleep /bin/gnusleep 300". Every glibc program looked like the
 // loader to what reads /proc/PID/cmdline (pidof and killall5 match the name in it, ps -o args and
@@ -352,6 +367,8 @@ __attribute__((constructor(106))) static void cortex_present_cmdline(int argc, c
     // where the program is, while the command line still says so
     real_exe_from_cmdline();
 
+    keep_object_names(area, area_end);
+
     char *old_name = program_invocation_name;
     size_t short_off = 0;
     if (old_name && program_invocation_short_name >= old_name && program_invocation_short_name <= old_name + strlen(old_name)) {
@@ -371,6 +388,47 @@ __attribute__((constructor(106))) static void cortex_present_cmdline(int argc, c
     if (new_name) {
         program_invocation_name = new_name;
         program_invocation_short_name = new_name + short_off;
+    }
+}
+
+// The auxiliary vector of a program ld.so started: ld.so corrected its own copy of it when it had loaded
+// the program, and the kernel's, which debuggers read (traced_start.h), is brought up to it here. AT_EXECFN
+// is the program's path, in memory that stays (ld.so left the first word of the command line there, which
+// cortex_present_cmdline() has just moved). A program with several names (links to one file) is told the
+// name it was started by, which only the command line has: the path is that of the file.
+__attribute__((constructor(107))) static void cortex_present_auxv(int argc, char **argv, char **envp) {
+    if (!envp) return;
+    char **e = envp;
+    while (*e) e++;
+    // Read here and not with getauxval(), which finds nothing in glibc 2.35 for a program that ld.so was
+    // given as an argument
+    ElfW(auxv_t) *own = (ElfW(auxv_t) *)(e + 1), *kernel = NULL;
+    char *kernel_path = NULL;
+    for (int i = 0; i < 64 && own[i].a_type != AT_NULL; i++) {
+        if (own[i].a_type == AT_CORTEX_KERNEL_AUXV) kernel = (ElfW(auxv_t) *)own[i].a_un.a_val;
+        if (own[i].a_type == AT_CORTEX_KERNEL_EXECFN) kernel_path = (char *)own[i].a_un.a_val;
+    }
+    if (!kernel) return; // not started by the runner, or the environment is not where it was
+    init_cortex_hook();
+    real_exe_from_cmdline(); // when the command line was left as it is
+    const char *path = g_real_exe;
+    if (path[0] == '/') {
+        size_t rlen = rootfs_prefix_len(path);
+        if (rlen > 0 && path[rlen] == '/') path += rlen;
+    }
+    if (argc > 0 && argv && argv[0] && argv[0][0] != '\0' && argv[0][0] != '-') { // "-bash": a login shell
+        const char *name = strrchr(argv[0], '/'), *file = strrchr(path, '/');
+        if (!file || strcmp(name ? name + 1 : argv[0], file + 1) != 0) path = argv[0];
+    }
+    if (path[0] == '\0') return;
+    if (kernel_path) put_execfn(kernel_path, path);
+    for (ElfW(auxv_t) *a = own; a->a_type != AT_NULL; a++) {
+        if (a->a_type == AT_EXECFN) a->a_un.a_val = (uintptr_t)path;
+        if (a->a_type != AT_PHDR && a->a_type != AT_PHENT && a->a_type != AT_PHNUM && a->a_type != AT_ENTRY &&
+            a->a_type != AT_BASE && a->a_type != AT_EXECFN) continue;
+        for (ElfW(auxv_t) *k = kernel; k->a_type != AT_NULL; k++) {
+            if (k->a_type == a->a_type) k->a_un.a_val = a->a_un.a_val;
+        }
     }
 }
 

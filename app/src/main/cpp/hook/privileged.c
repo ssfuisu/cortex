@@ -228,7 +228,7 @@ int syncfs(int fd) {
     return 0;
 }
 
-int capget(void *hdrp, void *datap) {
+static int cortex_capget(void *hdrp, void *datap) {
     static int (*orig_capget)(void *, void *) = NULL;
     if (!orig_capget) orig_capget = (int (*)(void *, void *))dlsym(RTLD_NEXT, "capget");
     if (orig_capget && orig_capget(hdrp, datap) == 0) {
@@ -241,6 +241,10 @@ int capget(void *hdrp, void *datap) {
     }
     errno = 0;
     return 0;
+}
+
+int capget(void *hdrp, void *datap) {
+    return CORTEX_KEEP_ERRNO(cortex_capget(hdrp, datap));
 }
 int capset(void *hdrp, const void *datap) { (void)hdrp; (void)datap; return 0; }
 
@@ -965,6 +969,7 @@ long syscall(long number, ...) {
 
 static void cortex_read_hostname(char *out, size_t cap) {
     if (cap == 0) return;
+    int saved_errno = errno;
     if (g_cortex_root[0] != '\0') {
         char path[PATH_MAX];
         size_t n = cortex_append(path, sizeof(path), 0, g_cortex_root, g_cortex_root_len);
@@ -983,12 +988,14 @@ static void cortex_read_hostname(char *out, size_t cap) {
                     if (len >= cap) len = cap - 1;
                     memcpy(out, buf, len);
                     out[len] = '\0';
+                    errno = saved_errno;
                     return;
                 }
             }
         }
     }
     cortex_copy_cstr(out, cap, "localhost");
+    errno = saved_errno;
 }
 
 int gethostname(char *name, size_t len) {

@@ -493,6 +493,7 @@ class MainActivity : AppCompatActivity() {
         val fontSizeStr = prefs.getString("terminal_font_size", "11") ?: "11"
         val fontSize = fontSizeStr.toFloatOrNull() ?: 11f
         terminalView.setTerminalTextSize(fontSize)
+        terminalView.sideMarginDp = prefs.getString("terminal_side_margin", null)?.toFloatOrNull() ?: 4f
 
         val themeKey = prefs.getString("terminal_theme", "amoled") ?: "amoled"
         org.cortex.terminal.emulator.TerminalColor.applyTheme(themeKey)

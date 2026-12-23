@@ -71,6 +71,7 @@
     <string name="pref_cat_appearance">Изглед и фонт</string>
     <string name="pref_theme_title">Шема боја</string>
     <string name="pref_font_size_title">Величина фонта</string>
+    <string name="pref_side_margin_title">Бочне маргине</string>
     <string name="pref_session_tabs_title">Картице сесија</string>
     <string name="pref_session_tabs_summary">Трака изнад терминала за пребацивање између сесија и покретање нових</string>
     <string name="pref_cat_language">Језик</string>

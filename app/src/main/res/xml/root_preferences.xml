@@ -17,6 +17,14 @@
             app:title="@string/pref_font_size_title"
             app:useSimpleSummaryProvider="true" />
 
+        <ListPreference
+            app:defaultValue="4"
+            app:entries="@array/side_margin_entries"
+            app:entryValues="@array/side_margin_values"
+            app:key="terminal_side_margin"
+            app:title="@string/pref_side_margin_title"
+            app:useSimpleSummaryProvider="true" />
+
         <SwitchPreferenceCompat
             app:defaultValue="true"
             app:key="show_session_tabs"

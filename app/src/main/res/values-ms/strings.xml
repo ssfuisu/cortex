@@ -71,6 +71,7 @@
     <string name="pref_cat_appearance">Rupa &amp; Fon</string>
     <string name="pref_theme_title">Skema Warna</string>
     <string name="pref_font_size_title">Saiz Fon</string>
+    <string name="pref_side_margin_title">Jidar sisi</string>
     <string name="pref_session_tabs_title">Tab sesi</string>
     <string name="pref_session_tabs_summary">Jalur di atas terminal untuk bertukar antara sesi dan memulakan sesi baharu</string>
     <string name="pref_cat_language">Bahasa</string>
