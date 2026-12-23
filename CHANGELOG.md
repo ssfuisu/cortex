@@ -43,6 +43,11 @@ of a GitHub release from the section of its version here. Older versions are des
   `link()`, `linkat()`, `rename()` and other wrapped calls that try something first and then succeed
   another way left the error of the first try in `errno`. All of the hook's file, user and lock functions
   now leave `errno` as it was when they succeed.
+- **Every Go program sees Ubuntu's files, whatever its size.** The code Cortex adds to a Go program needs
+  9 KB of the padding between the program's segments. How long that is depends on the size of the
+  program, and in about one of fifty it was too short: the program was started without the code and
+  found neither `/etc/resolv.conf` nor the programs of Ubuntu. The code now goes to the end of such a
+  file, as a segment of its own, and `CORTEX_NO_GOSYS=1` takes it out again exactly, as before.
 - **The dynamic linker has its own name in a program's list of libraries.** Since 1.30.10 it had the name
   the program was started by, so gdb took it for a second copy of the program when it attached and set
   breakpoints in it too, and `dladdr()` and `dl_iterate_phdr()` gave the wrong file.

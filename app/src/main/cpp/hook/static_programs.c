@@ -96,7 +96,7 @@ static int go_disabled(void);
 // What was done to a file is recorded with its size and time, with the rootfs and the runner (a Go
 // program carries the paths of both: the runner's directory is another one after every update of the
 // app, #102) and with the code Go programs are given (go_programs.c): a newer Cortex looks at the
-// programs again.
+// programs again. The number it starts with is raised when more programs can be handled than before.
 static void static_marker(const struct stat *st, char *buf, size_t size) {
     unsigned fingerprint = 0;
     const char *off = "";
@@ -107,7 +107,7 @@ static void static_marker(const struct stat *st, char *buf, size_t size) {
     runner = g_exec_runner[0] != '\0' ? g_exec_runner : getenv("CORTEX_EXEC_RUNNER");
     if (!runner || runner[0] != '/') runner = "";
 #endif
-    snprintf(buf, size, "4 %lld %lld.%09ld %08x %s%s%s%s", (long long)st->st_size, (long long)st->st_mtim.tv_sec,
+    snprintf(buf, size, "5 %lld %lld.%09ld %08x %s%s%s%s", (long long)st->st_size, (long long)st->st_mtim.tv_sec,
              (long)st->st_mtim.tv_nsec, fingerprint, g_cortex_root, off, runner[0] ? " " : "", runner);
 }
 
