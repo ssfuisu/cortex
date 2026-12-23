@@ -14,6 +14,7 @@ import android.graphics.Rect
 import android.graphics.Typeface
 import android.text.InputType
 import android.os.Build
+import android.os.Bundle
 import android.util.AttributeSet
 import android.view.GestureDetector
 import android.view.Gravity
@@ -59,6 +60,8 @@ class TerminalView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
 
+    private val accessibility = TerminalAccessibility(this)
+
     var session: TerminalSession? = null
         set(value) {
             val previous = field
@@ -90,6 +93,7 @@ class TerminalView @JvmOverloads constructor(
             isAltPressed = false
             updateTerminalDimensions()
             postInvalidate()
+            if (previous !== value) accessibility.onSessionChanged()
         }
 
     // New output (on the PTY reader thread): redraw, and now and then re-scan for links and search
@@ -105,6 +109,7 @@ class TerminalView @JvmOverloads constructor(
             }
         }
         postScreenUpdate()
+        accessibility.onOutput()
     }
 
     override fun onAttachedToWindow() {
@@ -123,6 +128,7 @@ class TerminalView @JvmOverloads constructor(
         removeCallbacks(selectionAutoScrollRunnable)
         removeCallbacks(syncUpdateTimeoutRunnable)
         stopCursorBlink()
+        accessibility.onDetached()
         hideActionPopup()
         isSelecting = false
         session?.setFocused(false)
@@ -419,7 +425,7 @@ class TerminalView @JvmOverloads constructor(
         if (isMouseActive) {
             val cols = emulator.buffer.cols
             val rows = emulator.buffer.rows
-            val col = ((touchX / charWidth) + 1).toInt().coerceIn(1, cols)
+            val col = (((touchX - textLeft) / charWidth) + 1).toInt().coerceIn(1, cols)
             val row = ((touchY / charHeight) + 1).toInt().coerceIn(1, rows)
             val isUp = lines > 0
             val count = kotlin.math.abs(lines)
@@ -585,7 +591,7 @@ class TerminalView @JvmOverloads constructor(
             if (emulator != null && emulator.isMouseTrackingActive) {
                 val cols = emulator.buffer.cols
                 val rows = emulator.buffer.rows
-                val col = ((e.x / charWidth) + 1).toInt().coerceIn(1, cols)
+                val col = (((e.x - textLeft) / charWidth) + 1).toInt().coerceIn(1, cols)
                 val row = ((e.y / charHeight) + 1).toInt().coerceIn(1, rows)
                 session?.write(emulator.getMouseClickSequence(button = 0, col = col, row = row))
             }
@@ -625,6 +631,22 @@ class TerminalView @JvmOverloads constructor(
         invalidate()
     }
 
+    /**
+     * The space left free at the left and the right edge, for screens with curved edges and cases with
+     * raised ones, which hide the first and the last characters of the lines (#120).
+     */
+    var sideMarginDp = 0f
+        set(value) {
+            if (field == value) return
+            field = value
+            updateTerminalDimensions()
+            invalidate()
+        }
+
+    /** Where the first cell of a line begins, in pixels: after the margin, with the lines in the middle. */
+    var textLeft = 0f
+        private set
+
     fun applyTheme() {
         cursorPaint.color = TerminalColor.CURSOR_COLOR
         // Links, selection handles and search hits are in the accent of the scheme
@@ -656,7 +678,11 @@ class TerminalView @JvmOverloads constructor(
 
     private fun updateTerminalDimensions() {
         if (width > 0 && height > 0 && charWidth > 0 && charHeight > 0) {
-            val newCols = max(10, (width / charWidth).toInt())
+            val margin = sideMargin(width, sideMarginDp * resources.displayMetrics.density, charWidth)
+            val textWidth = width - 2 * margin
+            val newCols = max(MIN_COLS, (textWidth / charWidth).toInt())
+            // What is left over of the width goes to both sides; without a margin the text begins at the edge
+            textLeft = if (margin > 0) ((width - newCols * charWidth) / 2).toInt().coerceAtLeast(0).toFloat() else 0f
             val newRows = max(4, (height / charHeight).toInt())
             // A session that was not on screen when the view changed size (another tab during a
             // rotation) still has the old size: it is told too
@@ -666,7 +692,7 @@ class TerminalView @JvmOverloads constructor(
                 cols = newCols
                 rows = newRows
                 scrollOffset = 0
-                session?.updateDimensions(rows, cols, width, height)
+                session?.updateDimensions(rows, cols, textWidth, height)
             }
         }
     }
@@ -685,6 +711,8 @@ class TerminalView @JvmOverloads constructor(
             postInvalidateDelayed(16)
             return
         }
+        val untranslated = canvas.save()
+        canvas.translate(textLeft, 0f)
         try {
             val sel = if (isSelecting) getNormalizedSelection() else null
             for (r in 0 until rows) {
@@ -767,8 +795,10 @@ class TerminalView @JvmOverloads constructor(
                     }
                 }
             }
+            canvas.restoreToCount(untranslated)
             drawScrollOverlay(canvas, buffer.history.size)
         } finally {
+            canvas.restoreToCount(untranslated)
             emulator.lock.unlock()
         }
     }
@@ -1098,10 +1128,10 @@ class TerminalView @JvmOverloads constructor(
         val startScreenR = minR + scrollOffset
         val endScreenR = maxR + scrollOffset
 
-        val startHandleX = minC * charWidth - radius * 0.7f
+        val startHandleX = textLeft + minC * charWidth - radius * 0.7f
         val startHandleY = (startScreenR + 1) * charHeight + radius
 
-        val endHandleX = (maxC + 1) * charWidth + radius * 0.7f
+        val endHandleX = textLeft + (maxC + 1) * charWidth + radius * 0.7f
         val endHandleY = (endScreenR + 1) * charHeight + radius
 
         when (event.action) {
@@ -1183,7 +1213,7 @@ class TerminalView @JvmOverloads constructor(
     }
 
     private fun screenXToCol(x: Float): Int {
-        return (x / charWidth).toInt().coerceIn(0, cols - 1)
+        return ((x - textLeft) / charWidth).toInt().coerceIn(0, cols - 1)
     }
 
     private fun getNormalizedSelection(): IntArray {
@@ -1293,7 +1323,7 @@ class TerminalView @JvmOverloads constructor(
         val pos = actionPopupPosition(
             viewLeft = origin[0], viewTop = origin[1], viewWidth = width, viewHeight = height,
             popupWidth = layout.measuredWidth, popupHeight = layout.measuredHeight,
-            selectionLeft = (norm[1] * charWidth).toInt(),
+            selectionLeft = (textLeft + norm[1] * charWidth).toInt(),
             selectionTop = ((norm[0] + scrollOffset).coerceIn(0, rows - 1) * charHeight).toInt(),
             selectionBottom = ((norm[2] + scrollOffset + 1).coerceIn(1, rows) * charHeight).toInt(),
             gap = (8 * density).toInt(),
@@ -1308,6 +1338,7 @@ class TerminalView @JvmOverloads constructor(
     }
 
     fun clearSelection() {
+        accessibility.onTyped()
         if (isSelecting) {
             isSelecting = false
             selectionAutoScrollDirection = 0
@@ -1342,7 +1373,7 @@ class TerminalView @JvmOverloads constructor(
     }
 
     /** Cut: copied, then what delete does to the selection (the command line, when the cursor is in it). */
-    private fun cutSelectionToClipboard(): Boolean {
+    internal fun cutSelectionToClipboard(): Boolean {
         val text = selectedTerminalText()
         if (text != null) putOnClipboard(text)
         deleteSelection()
@@ -1502,6 +1533,30 @@ class TerminalView @JvmOverloads constructor(
         }
     }
 
+    /** The first and the last cell of the selection (row, column, row, column) by the rows on the screen. */
+    internal fun selectionOnScreen(): IntArray {
+        val norm = getNormalizedSelection()
+        return intArrayOf(norm[0] + scrollOffset, norm[1], norm[2] + scrollOffset, norm[3])
+    }
+
+    /** Selects from one cell of the screen to another, for a screen reader: without the bar of buttons. */
+    internal fun selectOnScreen(row1: Int, col1: Int, row2: Int, col2: Int) {
+        hideActionPopup()
+        selectStartRow = row1 - scrollOffset
+        selectStartCol = col1
+        selectEndRow = row2 - scrollOffset
+        selectEndCol = col2
+        isSelecting = true
+        invalidate()
+    }
+
+    /** Shows the scrollback [offset] lines back; 0 is the screen. */
+    internal fun showScrollback(offset: Int) {
+        if (scrollOffset == offset) return
+        scrollOffset = offset
+        invalidate()
+    }
+
     /** The text of the selection, for a keyboard that copies it itself; null without one. */
     private fun selectedTerminalText(): String? {
         if (!isSelecting) return null
@@ -1516,13 +1571,19 @@ class TerminalView @JvmOverloads constructor(
 
     /**
      * What delete does to a selection (#32). The text on the screen is the programs', so what can be
-     * taken away is what is being typed: with the cursor in the selection (all of it selected, say), the
-     * command line is cleared, with End and then the kill of the line that shells and the tty know
-     * (Ctrl+E, Ctrl+U). Not in a full-screen program, where those keys mean other things (in nano
-     * Ctrl+U pastes). The selection is gone after it either way; true when the line was cleared.
+     * taken away is what is being typed. A selection inside the line the cursor is in is deleted as a
+     * user would: the cursor goes to its end, then Backspace (#122). With more than that line selected
+     * and the cursor in it (all of it selected, say), the command line is cleared, with End and then the
+     * kill of the line that shells and the tty know (Ctrl+E, Ctrl+U). Not in a full-screen program,
+     * where those keys mean other things (in nano Ctrl+U pastes). The selection is gone after it either
+     * way; true when something was deleted.
      */
     private fun deleteSelection(): Boolean {
         if (!isSelecting) return false
+        val norm = getNormalizedSelection()
+        val screen = accessibility.screenText(scrolledBack = false)
+        val (from, to) = screen.range(norm[0], norm[1], norm[2], norm[3])
+        if (norm[0] >= 0 && from < to && accessibility.replaceOnCursorLine(from, to, screen = screen)) return true
         val emulator = session?.emulator
         var clear = false
         if (emulator != null) {
@@ -1676,7 +1737,7 @@ class TerminalView @JvmOverloads constructor(
     private fun handleUrlTap(x: Float, y: Float): Boolean {
         val screenRow = (y / charHeight).toInt()
         if (screenRow !in 0 until rows) return false
-        val col = (x / charWidth).toInt()
+        val col = kotlin.math.floor((x - textLeft) / charWidth).toInt()
         if (col !in 0 until cols) return false
         val bufferRow = screenRow - scrollOffset
 
@@ -1830,11 +1891,21 @@ class TerminalView @JvmOverloads constructor(
                 }
             }
 
+            /**
+             * The spaces before the cursor and what is composed. What the keyboard gets of them begins
+             * with a comma: with nothing but spaces before the cursor some keyboards take each word for
+             * the first of a sentence and give it a capital letter ("apt Install", #122). Not when it
+             * asks for a few characters only, which it does for the ones it is about to delete.
+             */
             override fun getTextBeforeCursor(n: Int, flags: Int): CharSequence {
                 val want = n.coerceAtLeast(0)
                 val composed = composingText.toString().takeLast(want)
-                return " ".repeat(minOf(spaces, want - composed.length)) + composed
+                val blank = minOf(spaces, want - composed.length)
+                return (if (blank >= IME_COMMA_FROM) "," + " ".repeat(blank - 1) else " ".repeat(blank)) + composed
             }
+
+            /** No capital letters: a command line is not a sentence. */
+            override fun getCursorCapsMode(reqModes: Int): Int = 0
 
             override fun getTextAfterCursor(n: Int, flags: Int): CharSequence = ""
 
@@ -2335,44 +2406,29 @@ class TerminalView @JvmOverloads constructor(
 
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
         super.onInitializeAccessibilityNodeInfo(info)
-        info.className = "android.widget.EditText"
-        info.isFocusable = true
-        info.isFocused = isFocused
-        info.isScrollable = true
-
-        val emulator = session?.emulator
-        if (emulator != null) {
-            val visibleText = StringBuilder()
-            emulator.lock.withLock {
-                val buffer = emulator.buffer
-                for (r in 0 until rows) {
-                    val row = buffer.getVisibleRow(r, scrollOffset)
-                    val text = row.getText()
-                    if (text.isNotEmpty()) {
-                        visibleText.append(text).append("\n")
-                    }
-                }
-            }
-            info.text = visibleText.toString().trimEnd()
-            info.contentDescription = context.getString(R.string.terminal_screen_desc, cols, rows)
-        } else {
-            info.contentDescription = context.getString(R.string.terminal_screen_inactive_desc)
-        }
+        accessibility.fill(info)
     }
+
+    override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean =
+        accessibility.perform(action, arguments) ?: super.performAccessibilityAction(action, arguments)
 }
 
-/**
- * The line the keyboard is shown: one space, with the cursor after it. The terminal keeps no text of
- * its own (what is typed goes to the program at once), and a keyboard that sees nothing before the
- * cursor deletes once for a held backspace and then stops (Gboard). With the space there, each repeat
- * is one backspace for the program, and after it the line is the space again.
- */
 /**
  * How many spaces the keyboard sees before its cursor on a fresh line. Many, so that a held backspace
  * finds something to delete for long (a keyboard that sees nothing before the cursor deletes once and
  * stops, #32).
  */
 internal const val IME_SPACES = 256
+
+/** The fewest columns a terminal has here, however large the text or narrow the window is. */
+internal const val MIN_COLS = 10
+
+/** The margin at each side in pixels: [wanted], or as much of it as leaves room for [MIN_COLS] columns. */
+internal fun sideMargin(width: Int, wanted: Float, charWidth: Float): Int =
+    minOf(wanted, (width - MIN_COLS * charWidth) / 2).toInt().coerceAtLeast(0)
+
+/** From how many of them on the first of the spaces the keyboard sees is a comma (see getTextBeforeCursor). */
+internal const val IME_COMMA_FROM = 4
 
 /**
  * The color behind selected text (which is drawn in black): white on the dark schemes, as it was, and

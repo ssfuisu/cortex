@@ -7,7 +7,7 @@
 #ifndef CORTEX_HOST_TEST
 
 // Hook faccessat
-int faccessat(int dirfd, const char *pathname, int mode, int flags) {
+static int cortex_faccessat(int dirfd, const char *pathname, int mode, int flags) {
     init_cortex_hook();
     if (!pathname) {
         errno = EFAULT;
@@ -67,6 +67,10 @@ int faccessat(int dirfd, const char *pathname, int mode, int flags) {
     return 0;
 }
 
+int faccessat(int dirfd, const char *pathname, int mode, int flags) {
+    return CORTEX_KEEP_ERRNO(cortex_faccessat(dirfd, pathname, mode, flags));
+}
+
 int faccessat2(int dirfd, const char *pathname, int mode, int flags) {
     return faccessat(dirfd, pathname, mode, flags);
 }
@@ -86,7 +90,7 @@ int eaccess(const char *pathname, int mode) {
 }
 
 // Hook chmod
-int chmod(const char *pathname, mode_t mode) {
+static int cortex_chmod(const char *pathname, mode_t mode) {
     static int (*orig_chmod)(const char *, mode_t) = NULL;
     if (!orig_chmod) orig_chmod = (int (*)(const char *, mode_t))dlsym(RTLD_NEXT, "chmod");
     if (!orig_chmod) return -1;
@@ -103,8 +107,12 @@ int chmod(const char *pathname, mode_t mode) {
     return ret;
 }
 
+int chmod(const char *pathname, mode_t mode) {
+    return CORTEX_KEEP_ERRNO(cortex_chmod(pathname, mode));
+}
+
 // Hook fchmod
-int fchmod(int fd, mode_t mode) {
+static int cortex_fchmod(int fd, mode_t mode) {
     static int (*orig_fchmod)(int, mode_t) = NULL;
     if (!orig_fchmod) orig_fchmod = (int (*)(int, mode_t))dlsym(RTLD_NEXT, "fchmod");
     if (!orig_fchmod) return -1;
@@ -119,8 +127,12 @@ int fchmod(int fd, mode_t mode) {
     return ret;
 }
 
+int fchmod(int fd, mode_t mode) {
+    return CORTEX_KEEP_ERRNO(cortex_fchmod(fd, mode));
+}
+
 // Hook fchmodat
-int fchmodat(int dirfd, const char *pathname, mode_t mode, int flags) {
+static int cortex_fchmodat(int dirfd, const char *pathname, mode_t mode, int flags) {
     static int (*orig_fchmodat)(int, const char *, mode_t, int) = NULL;
     if (!orig_fchmodat) orig_fchmodat = (int (*)(int, const char *, mode_t, int))dlsym(RTLD_NEXT, "fchmodat");
     if (!orig_fchmodat) return -1;
@@ -137,8 +149,12 @@ int fchmodat(int dirfd, const char *pathname, mode_t mode, int flags) {
     return ret;
 }
 
+int fchmodat(int dirfd, const char *pathname, mode_t mode, int flags) {
+    return CORTEX_KEEP_ERRNO(cortex_fchmodat(dirfd, pathname, mode, flags));
+}
+
 // Hook unlink
-int unlink(const char *pathname) {
+static int cortex_unlink(const char *pathname) {
     static int (*orig_unlink)(const char *) = NULL;
     if (!orig_unlink) orig_unlink = (int (*)(const char *))dlsym(RTLD_NEXT, "unlink");
     char buf[PATH_MAX];
@@ -161,8 +177,12 @@ int unlink(const char *pathname) {
     return ret;
 }
 
+int unlink(const char *pathname) {
+    return CORTEX_KEEP_ERRNO(cortex_unlink(pathname));
+}
+
 // Hook unlinkat
-int unlinkat(int dirfd, const char *pathname, int flags) {
+static int cortex_unlinkat(int dirfd, const char *pathname, int flags) {
     static int (*orig_unlinkat)(int, const char *, int) = NULL;
     if (!orig_unlinkat) orig_unlinkat = (int (*)(int, const char *, int))dlsym(RTLD_NEXT, "unlinkat");
     char buf[PATH_MAX];
@@ -187,8 +207,12 @@ int unlinkat(int dirfd, const char *pathname, int flags) {
     return ret;
 }
 
+int unlinkat(int dirfd, const char *pathname, int flags) {
+    return CORTEX_KEEP_ERRNO(cortex_unlinkat(dirfd, pathname, flags));
+}
+
 // Hook rmdir
-int rmdir(const char *pathname) {
+static int cortex_rmdir(const char *pathname) {
     static int (*orig_rmdir)(const char *) = NULL;
     if (!orig_rmdir) orig_rmdir = (int (*)(const char *))dlsym(RTLD_NEXT, "rmdir");
     char buf[PATH_MAX];
@@ -201,6 +225,10 @@ int rmdir(const char *pathname) {
     return ret;
 }
 
+int rmdir(const char *pathname) {
+    return CORTEX_KEEP_ERRNO(cortex_rmdir(pathname));
+}
+
 // The app is root for the programs it runs, and root enters and writes every directory whatever its
 // mode; the app does not. dpkg makes each new directory with mode 0 and sets the mode a moment later,
 // and a chmod that fails is reported as done (see chmod), which left directories nobody could put a
@@ -209,7 +237,7 @@ int rmdir(const char *pathname) {
 #define NEW_DIR_OWNER_RIGHTS S_IRWXU
 
 // Hook mkdir
-int mkdir(const char *pathname, mode_t mode) {
+static int cortex_mkdir(const char *pathname, mode_t mode) {
     static int (*orig_mkdir)(const char *, mode_t) = NULL;
     if (!orig_mkdir) orig_mkdir = (int (*)(const char *, mode_t))dlsym(RTLD_NEXT, "mkdir");
     char buf[PATH_MAX];
@@ -220,8 +248,12 @@ int mkdir(const char *pathname, mode_t mode) {
     return ret;
 }
 
+int mkdir(const char *pathname, mode_t mode) {
+    return CORTEX_KEEP_ERRNO(cortex_mkdir(pathname, mode));
+}
+
 // Hook mkdirat
-int mkdirat(int dirfd, const char *pathname, mode_t mode) {
+static int cortex_mkdirat(int dirfd, const char *pathname, mode_t mode) {
     static int (*orig_mkdirat)(int, const char *, mode_t) = NULL;
     if (!orig_mkdirat) orig_mkdirat = (int (*)(int, const char *, mode_t))dlsym(RTLD_NEXT, "mkdirat");
     char buf[PATH_MAX];
@@ -230,6 +262,10 @@ int mkdirat(int dirfd, const char *pathname, mode_t mode) {
     if (ret != 0 && refused_in_repaired_dir(dirfd, target)) ret = orig_mkdirat(dirfd, target, mode | NEW_DIR_OWNER_RIGHTS);
     if (ret == 0) ow_record_new_at(dirfd, target, AT_SYMLINK_NOFOLLOW);
     return ret;
+}
+
+int mkdirat(int dirfd, const char *pathname, mode_t mode) {
+    return CORTEX_KEEP_ERRNO(cortex_mkdirat(dirfd, pathname, mode));
 }
 
 // Hook inotify_add_watch
@@ -245,7 +281,7 @@ int inotify_add_watch(int fd, const char *pathname, uint32_t mask) {
 }
 
 // Hook rename
-int rename(const char *oldpath, const char *newpath) {
+static int cortex_rename(const char *oldpath, const char *newpath) {
     static int (*orig_rename)(const char *, const char *) = NULL;
     if (!orig_rename) orig_rename = (int (*)(const char *, const char *))dlsym(RTLD_NEXT, "rename");
     char buf1[PATH_MAX];
@@ -274,8 +310,12 @@ int rename(const char *oldpath, const char *newpath) {
     return ret;
 }
 
+int rename(const char *oldpath, const char *newpath) {
+    return CORTEX_KEEP_ERRNO(cortex_rename(oldpath, newpath));
+}
+
 // Hook renameat
-int renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath) {
+static int cortex_renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath) {
     static int (*orig_renameat)(int, const char *, int, const char *) = NULL;
     if (!orig_renameat) orig_renameat = (int (*)(int, const char *, int, const char *))dlsym(RTLD_NEXT, "renameat");
     char buf1[PATH_MAX];
@@ -303,6 +343,10 @@ int renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpat
     return ret;
 }
 
+int renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath) {
+    return CORTEX_KEEP_ERRNO(cortex_renameat(olddirfd, oldpath, newdirfd, newpath));
+}
+
 // renameat2() where the kernel or the file system has none (ENOSYS, or EINVAL for the flag on
 // FUSE and old kernels): RENAME_NOREPLACE as a check and a rename, the other flags refused. The
 // flags were dropped, and "mv -n" replaced the file it was told to keep.
@@ -322,7 +366,7 @@ static int renameat2_fallback(int olddirfd, const char *oldpath, int newdirfd, c
 }
 
 // Hook renameat2
-int renameat2(int olddirfd, const char *oldpath, int newdirfd, const char *newpath, unsigned int flags) {
+static int cortex_renameat2(int olddirfd, const char *oldpath, int newdirfd, const char *newpath, unsigned int flags) {
     static int (*orig_renameat2)(int, const char *, int, const char *, unsigned int) = NULL;
     if (!orig_renameat2) {
         orig_renameat2 = (int (*)(int, const char *, int, const char *, unsigned int))dlsym(RTLD_NEXT, "renameat2");
@@ -358,6 +402,10 @@ int renameat2(int olddirfd, const char *oldpath, int newdirfd, const char *newpa
     return ret;
 }
 
+int renameat2(int olddirfd, const char *oldpath, int newdirfd, const char *newpath, unsigned int flags) {
+    return CORTEX_KEEP_ERRNO(cortex_renameat2(olddirfd, oldpath, newdirfd, newpath, flags));
+}
+
 // A target the hook rewrites is longer as the kernel stores it (it starts with the rootfs path). Read
 // straight into a small buffer, it was cut off before it was rewritten, and the shorter result told
 // the caller it had all of it: coreutils' readlink, which starts with 64 bytes, printed
@@ -371,7 +419,7 @@ static ssize_t readlink_into(char *buf, size_t bufsiz, const char *full, ssize_t
 }
 
 // Hook readlink
-ssize_t readlink(const char *pathname, char *buf, size_t bufsiz) {
+static ssize_t cortex_readlink(const char *pathname, char *buf, size_t bufsiz) {
     // as the kernel answers it (the target is read into a buffer of the hook's own below)
     if (bufsiz == 0) {
         errno = EINVAL;
@@ -401,8 +449,12 @@ ssize_t readlink(const char *pathname, char *buf, size_t bufsiz) {
     return into == buf ? ret : readlink_into(buf, bufsiz, full, ret);
 }
 
+ssize_t readlink(const char *pathname, char *buf, size_t bufsiz) {
+    return CORTEX_KEEP_ERRNO(cortex_readlink(pathname, buf, bufsiz));
+}
+
 // Hook readlinkat
-ssize_t readlinkat(int dirfd, const char *pathname, char *buf, size_t bufsiz) {
+static ssize_t cortex_readlinkat(int dirfd, const char *pathname, char *buf, size_t bufsiz) {
     // as the kernel answers it (the target is read into a buffer of the hook's own below)
     if (bufsiz == 0) {
         errno = EINVAL;
@@ -430,6 +482,10 @@ ssize_t readlinkat(int dirfd, const char *pathname, char *buf, size_t bufsiz) {
     }
     ret = postprocess_readlink(pathname, into, ret, into_size);
     return into == buf ? ret : readlink_into(buf, bufsiz, full, ret);
+}
+
+ssize_t readlinkat(int dirfd, const char *pathname, char *buf, size_t bufsiz) {
+    return CORTEX_KEEP_ERRNO(cortex_readlinkat(dirfd, pathname, buf, bufsiz));
 }
 
 // Fortified readlink variants used by dpkg / update-alternatives
@@ -537,7 +593,7 @@ int lremovexattr(const char *path, const char *name) {
 }
 
 // Hook symlink
-int symlink(const char *target, const char *linkpath) {
+static int cortex_symlink(const char *target, const char *linkpath) {
     static int (*orig_symlink)(const char *, const char *) = NULL;
     if (!orig_symlink) orig_symlink = (int (*)(const char *, const char *))dlsym(RTLD_NEXT, "symlink");
     char pbuf[PATH_MAX], tbuf[PATH_MAX];
@@ -549,8 +605,12 @@ int symlink(const char *target, const char *linkpath) {
     return ret;
 }
 
+int symlink(const char *target, const char *linkpath) {
+    return CORTEX_KEEP_ERRNO(cortex_symlink(target, linkpath));
+}
+
 // Hook symlinkat
-int symlinkat(const char *target, int newdirfd, const char *linkpath) {
+static int cortex_symlinkat(const char *target, int newdirfd, const char *linkpath) {
     static int (*orig_symlinkat)(const char *, int, const char *) = NULL;
     if (!orig_symlinkat) orig_symlinkat = (int (*)(const char *, int, const char *))dlsym(RTLD_NEXT, "symlinkat");
     char pbuf[PATH_MAX], tbuf[PATH_MAX];
@@ -562,8 +622,12 @@ int symlinkat(const char *target, int newdirfd, const char *linkpath) {
     return ret;
 }
 
+int symlinkat(const char *target, int newdirfd, const char *linkpath) {
+    return CORTEX_KEEP_ERRNO(cortex_symlinkat(target, newdirfd, linkpath));
+}
+
 // Hook linkat
-int linkat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath, int flags) {
+static int cortex_linkat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath, int flags) {
     static int (*orig_linkat)(int, const char *, int, const char *, int) = NULL;
     if (!orig_linkat) orig_linkat = (int (*)(int, const char *, int, const char *, int))dlsym(RTLD_NEXT, "linkat");
     char obuf[PATH_MAX], nbuf[PATH_MAX];
@@ -575,6 +639,10 @@ int linkat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath,
         ret = cortex_emulate_hardlinkat_flags(olddirfd, rold, newdirfd, rnew, flags);
     }
     return ret;
+}
+
+int linkat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath, int flags) {
+    return CORTEX_KEEP_ERRNO(cortex_linkat(olddirfd, oldpath, newdirfd, newpath, flags));
 }
 
 // Hook link
@@ -866,10 +934,14 @@ long pathconf(const char *path, int name) {
 // File.delete() fail (and Gradle with it, #113), and nftw() and glob() found nothing (#114).
 
 // remove(): unlink(), or rmdir() for a directory, as the C library does
-int remove(const char *pathname) {
+static int cortex_remove(const char *pathname) {
     if (unlink(pathname) == 0) return 0;
     if (errno != EISDIR) return -1;
     return rmdir(pathname);
+}
+
+int remove(const char *pathname) {
+    return CORTEX_KEEP_ERRNO(cortex_remove(pathname));
 }
 
 // A walk of the C library starts at the real path of the one asked for: what it gives the program's

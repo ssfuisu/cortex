@@ -71,6 +71,7 @@
     <string name="pref_cat_appearance">Wygląd i czcionka</string>
     <string name="pref_theme_title">Schemat kolorów</string>
     <string name="pref_font_size_title">Rozmiar czcionki</string>
+    <string name="pref_side_margin_title">Marginesy boczne</string>
     <string name="pref_session_tabs_title">Karty sesji</string>
     <string name="pref_session_tabs_summary">Pasek nad terminalem do przełączania między sesjami i uruchamiania nowych</string>
     <string name="pref_cat_language">Język</string>

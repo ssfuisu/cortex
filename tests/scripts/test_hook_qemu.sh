@@ -1798,6 +1798,7 @@ fi
 cat > "$work/cmdline_view.c" <<'EOC'
 #define _GNU_SOURCE
 #include <errno.h>
+#include <link.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -1820,6 +1821,11 @@ int main(int argc, char **argv) {
     int cleared = 1;
     for (size_t j = off; j < len; j++) if (area[j]) cleared = 0;
     printf("\nrest %s\n", cleared ? "cleared" : "left");
+    // ld.so's name in the list of loaded objects was in that area too
+    struct link_map *ld = _r_debug.r_map;
+    while (ld && ld->l_addr != _r_debug.r_ldbase) ld = ld->l_next;
+    const char *ld_name = ld ? strrchr(ld->l_name, '/') : NULL;
+    printf("loader %s\n", ld_name && strncmp(ld_name, "/ld-linux-", 10) == 0 ? "named" : ld ? ld->l_name : "not found");
     char exe[4096];
     ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
     if (n > 0) { exe[n] = 0; printf("exe %s\n", exe); }
@@ -1839,6 +1845,7 @@ want="args sleep 300 -x
 name sleep short sleep
 area sleep 300 -x
 rest cleared
+loader named
 exe $work/cmdline_view"
 check "the command line is the program's own, without the loader and its options (#116)" test "$out" = "$want"
 [ "$out" = "$want" ] || { echo "        got:"; echo "$out" | sed 's/^/        /'; }
@@ -1850,11 +1857,12 @@ check "a name with a directory keeps it, and the C library's short name is the l
 [ "$out" = "$want" ] || { echo "        got:"; echo "$out" | sed 's/^/        /'; }
 if [ -e "$work/hook-arm.so" ] && arm-linux-gnueabihf-gcc -std=gnu11 -O2 -w -o "$work/cmdline_view32" "$work/cmdline_view.c" 2>/dev/null; then
   out=$(cd "$work" && env -i CORTEX_ROOT="$work/root" HOME="$work" timeout 60 qemu-arm "$armcross/ld-linux-armhf.so.3" \
-    --preload "$work/hook-arm.so" --library-path "$armcross" --argv0 sleep "$work/cmdline_view32" 300 -x 2>&1 | grep -v "cannot be preloaded" | sed -n '1,4p')
+    --preload "$work/hook-arm.so" --library-path "$armcross" --argv0 sleep "$work/cmdline_view32" 300 -x 2>&1 | grep -v "cannot be preloaded" | sed -n '1,5p')
   want="args sleep 300 -x
 name sleep short sleep
 area sleep 300 -x
-rest cleared"
+rest cleared
+loader named"
   check "32-bit ARM: the same command line" test "$out" = "$want"
   [ "$out" = "$want" ] || { echo "        got:"; echo "$out" | sed 's/^/        /'; }
 fi
@@ -2006,6 +2014,178 @@ $sh_args"
 check "a file with an execute bit and no program or \"#!\" is ENOEXEC for execv and posix_spawn, and run by /bin/sh for execvp and posix_spawnp (#117)" test "$out" = "$want"
 [ "$out" = "$want" ] || { echo "        got:"; echo "$out" | sed 's/^/        /'; }
 [ "$ne_mounted" = 1 ] || echo "  note  no noexec mount here: EACCES for every file was not reproduced"
+
+# A call that works leaves errno alone, as the C library's do (#125). Android refuses the hard links the
+# hook then makes another way, and the hook looks into tables that may not be there: linkat() and link()
+# left EACCES, rename() ENOENT, and musl's test suite and programs that look at errno afterwards failed.
+# denied.so stands below the hook and answers as Android's kernel does.
+aarch64-linux-gnu-gcc -std=gnu11 -shared -fPIC -O2 -w -o "$work/denied.so" -x c - <<'EOC' || { echo "denied.so did not build"; exit 1; }
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+static int refuse(int e) { errno = e; return -1; }
+static int version(const char *p) { return p && strcmp(p, "/proc/version") == 0; }
+#define NEXT(f) static __typeof__(f) *next; if (!next) next = dlsym(RTLD_NEXT, #f)
+int linkat(int a, const char *b, int c, const char *d, int e) { return refuse(EACCES); }
+int link(const char *a, const char *b) { return refuse(EACCES); }
+int renameat2(int a, const char *b, int c, const char *d, unsigned e) { return e ? refuse(EINVAL) : renameat(a, b, c, d); }
+int chmod(const char *p, mode_t m) { return refuse(EPERM); }
+int fchmodat(int d, const char *p, mode_t m, int f) { return refuse(EPERM); }
+int open(const char *p, int f, ...) {
+    va_list a; va_start(a, f); int m = va_arg(a, int); va_end(a);
+    NEXT(open);
+    return version(p) ? refuse(EACCES) : next(p, f, m);
+}
+FILE *fopen(const char *p, const char *m) { NEXT(fopen); return version(p) ? (refuse(EACCES), NULL) : next(p, m); }
+int stat(const char *p, struct stat *s) { NEXT(stat); return version(p) ? refuse(EACCES) : next(p, s); }
+int fstatat(int d, const char *p, struct stat *s, int f) { NEXT(fstatat); return version(p) ? refuse(EACCES) : next(d, p, s, f); }
+EOC
+prog errno_kept <<'EOC'
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <grp.h>
+#include <pwd.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/utsname.h>
+#include <unistd.h>
+static int bad;
+static void put(const char *p) { int f = open(p, O_CREAT | O_WRONLY | O_TRUNC, 0644); write(f, "x", 1); close(f); }
+// errno is 77 before each call: it is still 77 after one that worked
+#define T(call, ok) do { for (int k = 0; k < 2; k++) { unlink("b"); put("a"); errno = 77; long r = (long)(call); int e = errno; \
+    if (!(r ok) || e != 77) { bad++; printf("%s: %ld, errno %d (%s)\n", #call, r, e, strerror(e)); } } } while (0)
+int main(void) {
+    struct stat st;
+    struct utsname u;
+    char buf[256];
+    mkdir("/tmp/errno", 0755);
+    if (chdir("/tmp/errno") != 0) return 2;
+    // the tables of emulated links and of owners exist, as in a rootfs in use
+    put("first"); unlink("second"); link("first", "second"); chown("first", 5, 5);
+    T(link("a", "b"), == 0);
+    T(link("/tmp/errno/a", "/tmp/errno/b"), == 0);
+    T(linkat(AT_FDCWD, "a", AT_FDCWD, "b", 0), == 0);
+    T(syscall(SYS_linkat, AT_FDCWD, "a", AT_FDCWD, "b", 0), == 0);
+    T(rename("a", "b"), == 0);
+    T(rename("/tmp/errno/a", "/tmp/errno/b"), == 0);
+    T(renameat(AT_FDCWD, "a", AT_FDCWD, "b"), == 0);
+    T(renameat2(AT_FDCWD, "a", AT_FDCWD, "b", 0), == 0);
+    T(renameat2(AT_FDCWD, "a", AT_FDCWD, "b", RENAME_NOREPLACE), == 0);
+    T(symlink("a", "b"), == 0);
+    T(chmod("a", 04755), == 0);
+    T(fchmodat(AT_FDCWD, "a", 0600, 0), == 0);
+    T(chown("a", 7, 7), == 0);
+    T(unlink("a"), == 0);
+    T(remove("a"), == 0);
+    T(stat("/proc/version", &st), == 0);
+    T(fstatat(AT_FDCWD, "/proc/version", &st, 0), == 0);
+    T(open("/proc/version", O_RDONLY), >= 0);
+    T(fopen("/proc/version", "r"), != 0);
+    T(open("a", O_RDONLY), >= 0);
+    T(access("a", W_OK), == 0);
+    T(uname(&u), == 0);
+    T(gethostname(buf, sizeof(buf)), == 0);
+    // and a call that fails still says why
+    errno = 77;
+    if (link("missing", "b") != -1 || errno != ENOENT) { bad++; printf("link of a missing file: errno %d\n", errno); }
+    put("a"); put("b"); errno = 77;
+    if (link("a", "b") != -1 || errno != EEXIST) { bad++; printf("link to a name that is there: errno %d\n", errno); }
+    if (rename("missing", "b") != -1 || errno != ENOENT) { bad++; printf("rename of a missing file: errno %d\n", errno); }
+    if (open("missing", O_RDONLY) != -1 || errno != ENOENT) { bad++; printf("open of a missing file: errno %d\n", errno); }
+    printf("%d wrong\n", bad);
+    return 0;
+}
+EOC
+mkdir -p "$work/root/var/lib/cortex"
+out=$(run "$work/errno_kept")
+check "errno is left alone by calls that succeed (#125)" test "$out" = "0 wrong"
+[ "$out" = "0 wrong" ] || echo "$out" | sed 's/^/        /'
+out=$( (cd "$work" && env -i CORTEX_ROOT="$work/root" HOME="$work" timeout 60 qemu-aarch64 "$cross/ld-linux-aarch64.so.1" \
+  --preload "$work/hook.so $work/denied.so" --library-path "$cross" "$work/errno_kept" 2>&1) | grep -v "cannot be preloaded")
+check "errno is left alone where the call is refused and done another way, as on Android (#125)" test "$out" = "0 wrong"
+[ "$out" = "0 wrong" ] || echo "$out" | sed 's/^/        /'
+
+# The auxiliary vector of a program the runner starts (#123): the kernel wrote it for the runner, and gdb,
+# radare2 and Frida, which find the program and its dynamic linker with /proc/PID/auxv, found neither
+# (AT_BASE was 0). Both getauxval() and the file describe the program now. (The debuggers themselves need
+# ptrace, which the emulator does not have.)
+cat > "$work/auxv_view.c" <<'EOC'
+#define _GNU_SOURCE
+#include <elf.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <link.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/auxv.h>
+#include <unistd.h>
+extern const ElfW(Ehdr) __ehdr_start;
+extern char _start[];
+extern struct r_debug _r_debug __attribute__((weak));
+static int wrong;
+static void view(const char *from, unsigned long type, unsigned long value) {
+    unsigned long base = &_r_debug ? _r_debug.r_ldbase : 0;
+    const char *name = type == AT_PHDR ? "phdr" : type == AT_BASE ? "base" : type == AT_ENTRY ? "entry" : "phnum";
+    unsigned long want = type == AT_PHDR ? (unsigned long)&__ehdr_start + __ehdr_start.e_phoff : type == AT_BASE ? base :
+                         type == AT_ENTRY ? (unsigned long)_start : __ehdr_start.e_phnum;
+    if (value != want) printf("%s %s %#lx, not %#lx\n", from, name, value, want), wrong++;
+}
+int main(void) {
+    static const unsigned long types[] = {AT_PHDR, AT_PHNUM, AT_BASE, AT_ENTRY};
+    for (int i = 0; i < 4; i++) view("getauxval", types[i], getauxval(types[i]));
+    ElfW(auxv_t) v[64];
+    errno = 0;
+    int fd = open("/proc/self/auxv", O_RDONLY);
+    if (errno) printf("errno %d after open\n", errno), wrong++;
+    int n = (int)(read(fd, v, sizeof(v)) / (ssize_t)sizeof(v[0])), seen = 0;
+    for (int i = 0; i < n; i++)
+        for (int k = 0; k < 4; k++)
+            if (v[i].a_type == types[k]) view("auxv", types[k], v[i].a_un.a_val), seen++;
+    if (seen != 4 || n < 1 || v[n - 1].a_type != AT_NULL) printf("auxv: %d entries, %d seen\n", n, seen), wrong++;
+    // The last one is where the kernel's own vector (prctl(PR_GET_AUXV)) says the path is (traced_start.h)
+    const char *kernel = (const char *)getauxval(0xC0F);
+    printf("execfn %s\nkernel %s\n%d wrong\n", (const char *)getauxval(AT_EXECFN), kernel ? kernel : "none", wrong);
+    return 0;
+}
+EOC
+view_auxv() { # emulator, runner, hook, libraries, their ld.so, program, its name
+  # shellcheck disable=SC2086
+  (cd "$work" && env -i CORTEX_ROOT="$work/root" HOME="$work" CORTEX_EXEC_BIN="$5" timeout 60 "$1" "$2" --preload "$3" \
+    --library-path "$4" --argv0 "$7" "$6" 2>&1 | grep -v "cannot be preloaded")
+}
+aarch64-linux-gnu-gcc -std=gnu11 -O2 -w -o "$work/root/usr/bin/auxv_view" "$work/auxv_view.c" || { echo "auxv_view did not build"; exit 1; }
+want="execfn /usr/bin/auxv_view
+kernel /usr/bin/auxv_view
+0 wrong"
+out=$(view_auxv qemu-aarch64 "$work/libcortex-exec.so" "$work/hook.so" "$cross" "$cross/ld-linux-aarch64.so.1" "$work/root/usr/bin/auxv_view" auxv_view)
+check "the auxiliary vector describes the program and its dynamic linker, for debuggers (#123)" test "$out" = "$want"
+[ "$out" = "$want" ] || echo "$out" | sed 's/^/        /'
+# Ubuntu 26.04's coreutils is one program under many names, and asks the kernel's vector for the one it
+# was started by (#124)
+want="execfn other
+kernel other
+0 wrong"
+out=$(view_auxv qemu-aarch64 "$work/libcortex-exec.so" "$work/hook.so" "$cross" "$cross/ld-linux-aarch64.so.1" "$work/root/usr/bin/auxv_view" other)
+check "a program with several names finds the one it was started by in the auxiliary vector" test "$out" = "$want"
+[ "$out" = "$want" ] || echo "$out" | sed 's/^/        /'
+if [ -e "$work/hook-arm.so" ] && arm-linux-gnueabihf-gcc -std=gnu11 -O2 -w -o "$work/root/usr/bin/auxv_view32" "$work/auxv_view.c" 2>/dev/null &&
+   arm-linux-gnueabihf-gcc ${runner_flags/-mgeneral-regs-only/} -w -o "$work/libcortex-exec32.so" "$here/app/src/main/cpp/cortex-exec.c"; then
+  out=$(view_auxv qemu-arm "$work/libcortex-exec32.so" "$work/hook-arm.so" "$armcross" "$armcross/ld-linux-armhf.so.3" "$work/root/usr/bin/auxv_view32" auxv_view32)
+  want="execfn /usr/bin/auxv_view32
+kernel /usr/bin/auxv_view32
+0 wrong"
+  check "the auxiliary vector describes the program on 32-bit ARM too (#123)" test "$out" = "$want"
+  [ "$out" = "$want" ] || echo "$out" | sed 's/^/        /'
+fi
 
 echo
 echo "$passed passed, $failed failed"

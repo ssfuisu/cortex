@@ -125,7 +125,7 @@ jobs:
         id: cache-hook
         with:
           path: hook-libs
-          key: cortex-hook-${{ hashFiles('app/src/main/cpp/cortex-hook.c', 'app/src/main/cpp/hook/**', 'app/src/main/cpp/gosys/**', 'scripts/build-gosys.sh', 'app/src/main/cpp/root/**', '.github/workflows/build-release.yml') }}
+          key: cortex-hook-${{ hashFiles('app/src/main/cpp/cortex-hook.c', 'app/src/main/cpp/*.h', 'app/src/main/cpp/hook/**', 'app/src/main/cpp/gosys/**', 'scripts/build-gosys.sh', 'app/src/main/cpp/root/**', '.github/workflows/build-release.yml') }}
 
       - name: Build Glibc cortex-hook Libraries
         if: steps.cache-hook.outputs.cache-hit != 'true'
@@ -353,7 +353,8 @@ jobs:
       # Static Go programs (hook/go_programs.c, gosys/): built for AArch64, patched like the hook does
       # and run with qemu-user on a root file system of Ubuntu's own arm64 packages. It also makes
       # the added code's header, which the native tests below compile the hook with. The hook's own
-      # programs under qemu-user (test_hook_qemu.sh) run here too.
+      # programs under qemu-user (test_hook_qemu.sh) and the launcher for other apps
+      # (test_runtime_package.sh) run here too.
       - name: Test static Go programs
         if: github.event_name == 'pull_request' || github.event.inputs.dry_run == 'true'
         env:
@@ -363,6 +364,7 @@ jobs:
           scripts/ci-apt-install.sh qemu-user gcc-aarch64-linux-gnu libc6-dev-arm64-cross binutils-aarch64-linux-gnu
           bash tests/scripts/test_go_programs.sh
           CORTEX_REQUIRE_QEMU_TESTS=1 bash tests/scripts/test_hook_qemu.sh
+          CORTEX_REQUIRE_QEMU_TESTS=1 bash tests/scripts/test_runtime_package.sh
 
       # The hook's own work per call (stat, open, starting a program...), counted in instructions with
       # valgrind on this runner, against tests/bench/hook-cost-baseline.txt: a change that makes a call
@@ -411,6 +413,13 @@ jobs:
               print(f"ERROR: libcortex-exec.so has relocations:\n{rel}")
               sys.exit(1)
           EOF
+
+      - name: Package the Runtime for Other Apps (from the debug APKs)
+        if: github.event_name == 'pull_request'
+        run: |
+          scripts/build-runtime-package.sh test /tmp/cortex-runtime-test.zip \
+            "$(find app/build/outputs/apk/debug -name '*arm64-v8a*.apk' | head -n 1)" \
+            "$(find app/build/outputs/apk/debug -name '*armeabi-v7a*.apk' | head -n 1)"
 
       - name: Upload the Debug APKs for the Emulator Test
         if: github.event_name == 'pull_request'
@@ -585,6 +594,15 @@ jobs:
           path: release-apks/*.apk
           retention-days: ${{ github.event.inputs.dry_run == 'true' && 1 || 90 }}
 
+      # The runner, the hook and the terminal functions of these APKs, with a program that starts them, for
+      # apps that have a root file system of their own (docs/embedding.md)
+      - name: Package the Runtime for Other Apps
+        if: github.event_name != 'pull_request'
+        run: |
+          VERSION=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts | head -n 1)
+          scripts/build-runtime-package.sh "$VERSION" "release-apks/cortex-runtime-$VERSION.zip" \
+            release-apks/Cortex-arm64-v8a-signed.apk release-apks/Cortex-armeabi-v7a-signed.apk
+
       # The debug app and UbuntuOnDeviceTest for Firebase Test Lab (device-test.yml), when the
       # repository is set up for it (tests/device/README.md)
       - name: Build the APKs for the Device Test
@@ -604,20 +622,21 @@ jobs:
 
       # Anyone can check that a release's APK was built here from this repository's source, by this
       # workflow, at this commit: gh attestation verify FILE --repo ssfuisu/cortex (signing/README.md)
-      - name: Checksums of the APKs
+      - name: Checksums of the Release Files
         if: github.event_name != 'pull_request' && github.event.inputs.dry_run != 'true' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
         working-directory: release-apks
         run: |
-          sha256sum Cortex-arm64-v8a-signed.apk Cortex-armeabi-v7a-signed.apk > SHA256SUMS.txt
+          sha256sum Cortex-arm64-v8a-signed.apk Cortex-armeabi-v7a-signed.apk cortex-runtime-*.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Attest the APKs
+      - name: Attest the Release Files
         if: github.event_name != 'pull_request' && github.event.inputs.dry_run != 'true' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             release-apks/Cortex-arm64-v8a-signed.apk
             release-apks/Cortex-armeabi-v7a-signed.apk
+            release-apks/cortex-runtime-*.zip
 
       - name: Create GitHub Release
         if: github.event_name != 'pull_request' && github.event.inputs.dry_run != 'true' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
@@ -678,8 +697,9 @@ jobs:
             echo "#### Downloads"
             echo "- \`Cortex-arm64-v8a-signed.apk\`: 64-bit ARM (almost all current phones)"
             echo "- \`Cortex-armeabi-v7a-signed.apk\`: 32-bit ARM"
+            echo "- \`cortex-runtime-${VERSION#v}.zip\`: for developers, Cortex's runtime for other apps ([how to use it](https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/embedding.md))"
             echo
-            echo "\`SHA256SUMS.txt\` has the checksums. Each APK also has a build attestation: \`gh attestation verify Cortex-arm64-v8a-signed.apk --repo ${GITHUB_REPOSITORY}\` shows it was built by this repository's workflow from the tagged source."
+            echo "\`SHA256SUMS.txt\` has the checksums. Each file also has a build attestation: \`gh attestation verify Cortex-arm64-v8a-signed.apk --repo ${GITHUB_REPOSITORY}\` shows it was built by this repository's workflow from the tagged source."
             echo
             echo "How to verify a download: [signing/README.md](https://github.com/${GITHUB_REPOSITORY}/blob/main/signing/README.md). All versions: [CHANGELOG.md](https://github.com/${GITHUB_REPOSITORY}/blob/main/CHANGELOG.md)."
           } > release-notes.md
@@ -689,6 +709,7 @@ jobs:
           gh release create "$VERSION" \
             release-apks/Cortex-arm64-v8a-signed.apk \
             release-apks/Cortex-armeabi-v7a-signed.apk \
+            release-apks/cortex-runtime-*.zip \
             release-apks/SHA256SUMS.txt \
             --target "$(git rev-parse HEAD)" \
             --title "Cortex Release $VERSION" \

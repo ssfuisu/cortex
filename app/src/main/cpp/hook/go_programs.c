@@ -20,7 +20,9 @@
 //     and go back to the instruction after the "svc".
 // The code maps the paths of the calls into the rootfs, as the hook does for C programs, and starts
 // the programs of the rootfs through the hook. The file keeps its size, its times and its mode;
-// only the program headers, the padding and one instruction differ. The file is changed back and
+// only the program headers, the padding and one instruction differ. (How long the padding is depends on
+// the size of the code before it. In about one program of fifty none is long enough: the code goes to
+// the end of the file then, as a segment of its own, go_own_segment.) The file is changed back and
 // patched again when the code of a newer Cortex differs (the trailer says what to undo).
 
 #ifdef CORTEX_HAVE_GOSYS
@@ -31,6 +33,9 @@
 #define GO_PF_W 2u
 #define GO_ET_EXEC 2
 #define GO_ET_DYN 3
+#define GO_PT_GNU_STACK 0x6474e551u
+#define GO_FAR 1u         // gosys_trailer.reserved: the call site was connected the far way (go_connect)
+#define GO_OWN_SEGMENT 2u // and: the code is a segment of its own at the end of the file (go_own_segment)
 
 struct go_ph {
     uint32_t type, flags;
@@ -268,7 +273,8 @@ static void go_build_image(unsigned char *img, const struct gosys_hdr *strings, 
     t.text_index = info->text_index;
     t.rw_index = info->rw_index;
     t.site_file_off = info->site_file_off;
-    t.reserved = info->reserved; // 1: a far connection (go_connect)
+    t.reserved = info->reserved;
+    t.reserved2 = info->reserved2;
     memcpy(img + GOSYS_BLOB_SIZE - sizeof(t), &t, sizeof(t));
 }
 
@@ -284,12 +290,56 @@ static uint32_t go_blob_fingerprint(void) {
     return fp;
 }
 
-// Gives the program its old segments and call back: the added code is zeroed, the data segment
-// is shortened, the instruction is a "svc #0" again.
+// Writes the program header of a segment of its own for the code (make), or the empty PT_GNU_STACK that
+// was there before, with the flags and the alignment it had
+static int go_write_own_header(int wfd, const struct go_ph *entry, int make, uint32_t old_flags, uint64_t old_align,
+                               uint64_t off, uint64_t vaddr) {
+    unsigned char e[56];
+    memset(e, 0, sizeof(e));
+    wr32(e, make ? 1u /* PT_LOAD */ : GO_PT_GNU_STACK);
+    wr32(e + 4, make ? 4u /* PF_R */ | GO_PF_X : old_flags);
+    if (make) {
+        go_wr64(e + 8, off);
+        go_wr64(e + 16, vaddr);
+        go_wr64(e + 24, vaddr);
+        go_wr64(e + 32, GOSYS_BLOB_SIZE);
+        go_wr64(e + 40, GOSYS_BLOB_SIZE);
+    }
+    go_wr64(e + 48, make ? 0x10000u : old_align);
+    return go_pwrite_all(wfd, e, sizeof(e), entry->pos);
+}
+
+// For a program with no padding that holds the code: the place of the code after the end of the file, and
+// the entry of the program header table that can describe it. That is PT_GNU_STACK's, the only one that a
+// program can do without: it says that the stack is not executable, which is what AArch64 has without it
+// as well (the kernel, and glibc's ld.so). Segments have to be in the order of their addresses, so it
+// has to come after all of them in the table, as linkers write it. The index of the entry, or -1.
+static int go_own_segment(int fd, const struct go_ph *ph, int n, const struct stat *st, uint64_t mem_end,
+                          uint64_t *cave_v, uint64_t *cave_off, uint64_t *align) {
+    int own = -1;
+    for (int i = 0; i < n; i++) {
+        if (ph[i].type == GO_PT_GNU_STACK) own = i;
+        else if (ph[i].type == 1 /* PT_LOAD */) own = -1;
+    }
+    if (own < 0) return -1;
+    // Only an empty one, which can be put back from its flags and its alignment
+    unsigned char e[56];
+    if (pread(fd, e, sizeof(e), (off_t)ph[own].pos) != (ssize_t)sizeof(e)) return -1;
+    for (int i = 8; i < 48; i++)
+        if (e[i] != 0) return -1;
+    *align = go_rd64(e + 48);
+    *cave_off = go_align_up((uint64_t)st->st_size, 64);
+    // Pages of its own behind the data segment, at the same place in a page as in the file
+    *cave_v = go_align_up(mem_end, 0x10000) + 0x10000 + (*cave_off & 0xffff);
+    return own;
+}
+
+// Gives the program its old segments and call back: the added code is zeroed (or cut off the end of the
+// file), the data segment is shortened, the instruction is a "svc #0" again.
 static int go_undo(int wfd, struct go_ph *ph, int cave_seg, const struct gosys_trailer *tr, int64_t site_off) {
     uint64_t cave_off = ph[cave_seg].offset + ph[cave_seg].filesz - tr->total_size;
     unsigned char word[4];
-    if (tr->reserved & 1u) {
+    if (tr->reserved & GO_FAR) {
         // A far connection took the two loads before the call as well
         unsigned char three[12];
         wr32(three, GO_LDR_X4);
@@ -300,16 +350,25 @@ static int go_undo(int wfd, struct go_ph *ph, int cave_seg, const struct gosys_t
         wr32(word, GO_SVC);
         if (go_pwrite_all(wfd, word, 4, (uint64_t)site_off) != 0) return -1;
     }
-    unsigned char sz[16];
-    go_wr64(sz, tr->text_orig_filesz);
-    go_wr64(sz + 8, tr->text_orig_filesz);
-    if (go_pwrite_all(wfd, sz, 16, ph[cave_seg].pos + 32) != 0) return -1;
-    wr32(word, tr->text_orig_flags);
-    if (go_pwrite_all(wfd, word, 4, ph[cave_seg].pos + 4) != 0) return -1;
+    if (tr->reserved & GO_OWN_SEGMENT) {
+        if (go_write_own_header(wfd, &ph[cave_seg], 0, tr->text_orig_flags, tr->reserved2, 0, 0) != 0) return -1;
+    } else {
+        unsigned char sz[16];
+        go_wr64(sz, tr->text_orig_filesz);
+        go_wr64(sz + 8, tr->text_orig_filesz);
+        if (go_pwrite_all(wfd, sz, 16, ph[cave_seg].pos + 32) != 0) return -1;
+        wr32(word, tr->text_orig_flags);
+        if (go_pwrite_all(wfd, word, 4, ph[cave_seg].pos + 4) != 0) return -1;
+    }
     if (tr->rw_index < GO_MAX_PH) {
         unsigned char mem[8];
         go_wr64(mem, tr->rw_orig_memsz);
         if (go_pwrite_all(wfd, mem, 8, ph[tr->rw_index].pos + 40) != 0) return -1;
+    }
+    struct stat now;
+    if ((tr->reserved & GO_OWN_SEGMENT) && fstat(wfd, &now) == 0 && (uint64_t)now.st_size == cave_off + tr->total_size &&
+        tr->text_orig_filesz <= cave_off && cave_off - tr->text_orig_filesz < 64) {
+        return ftruncate(wfd, (off_t)tr->text_orig_filesz); // (something added behind the code since: it stays, and zeros before it)
     }
     unsigned char *zero = (unsigned char *)calloc(1, tr->total_size);
     if (!zero) return -1;
@@ -447,7 +506,7 @@ static int prepare_go_program(int fd, const char *path, const struct stat *st) {
         memset(&cn, 0, sizeof(cn));
         // Is it what would be put there now? (the code of an older Cortex differs)
         if (tr.total_size == GOSYS_BLOB_SIZE && tr.rw_index < (uint32_t)n && ph[tr.rw_index].type == 1 &&
-            go_connect(cave_v, site_v, &cn) && cn.far == (int)(tr.reserved & 1u)) {
+            go_connect(cave_v, site_v, &cn) && cn.far == (int)(tr.reserved & GO_FAR)) {
             uint64_t scratch_v = go_align_up(ph[tr.rw_index].vaddr + tr.rw_orig_memsz, 64);
             go_build_image(img, &strings, cave_v, scratch_v, &cn, &tr);
             same = pread(fd, have, GOSYS_BLOB_SIZE, (off_t)cave_off) == (ssize_t)GOSYS_BLOB_SIZE &&
@@ -479,12 +538,16 @@ static int prepare_go_program(int fd, const char *path, const struct stat *st) {
             rc = -1;
             goto done;
         }
+        const struct timespec times[2] = { st->st_atim, st->st_mtim };
+        futimens(wfd, times);
         close(wfd);
         wfd = -1;
         if (made_writable) fchmod(fd, st->st_mode & 07777);
         free(img);
         free(have);
-        return prepare_go_program(fd, path, st);
+        struct stat plain = *st, now;
+        if (fstat(fd, &now) == 0) plain.st_size = now.st_size; // shorter, without the code at its end
+        return prepare_go_program(fd, path, &plain);
     }
 
     // A place for the code: the end of a segment that is followed by padding up to the next one. The
@@ -542,21 +605,26 @@ static int prepare_go_program(int fd, const char *path, const struct stat *st) {
             free(pad);
         }
     }
-    int rw = order[nl - 1];
+    int rw = order[nl - 1], own = 0;
+    uint64_t scratch_v = go_align_up(ph[rw].vaddr + ph[rw].memsz, 64), own_align = 0;
+    if (text < 0) {
+        text = go_own_segment(fd, ph, n, st, scratch_v + GOSYS_SCRATCH_SIZE, &cave_v, &cave_off, &own_align);
+        own = text >= 0;
+    }
     struct go_conn cn;
     memset(&cn, 0, sizeof(cn));
     if (text < 0 || !(ph[rw].flags & GO_PF_W) || rw == text || !go_connect(cave_v, site_v, &cn)) goto done;
 
-    uint64_t scratch_v = go_align_up(ph[rw].vaddr + ph[rw].memsz, 64);
     struct gosys_trailer info;
     memset(&info, 0, sizeof(info));
-    info.text_orig_filesz = ph[text].filesz;
+    info.text_orig_filesz = own ? (uint64_t)st->st_size : ph[text].filesz;
     info.text_orig_flags = ph[text].flags;
     info.rw_orig_memsz = ph[rw].memsz;
     info.text_index = (uint32_t)text;
     info.rw_index = (uint32_t)rw;
     info.site_file_off = (uint64_t)site_off;
-    info.reserved = cn.far ? 1u : 0u;
+    info.reserved = (cn.far ? GO_FAR : 0u) | (own ? GO_OWN_SEGMENT : 0u);
+    info.reserved2 = own_align;
     go_build_image(img, &strings, cave_v, scratch_v, &cn, &info);
 
     wfd = go_open_for_write(fd, st, path, &made_writable);
@@ -571,9 +639,11 @@ static int prepare_go_program(int fd, const char *path, const struct stat *st) {
     go_wr64(sz, cave_v + GOSYS_BLOB_SIZE - ph[text].vaddr);
     go_wr64(sz + 8, cave_v + GOSYS_BLOB_SIZE - ph[text].vaddr);
     rc = go_pwrite_all(wfd, img, GOSYS_BLOB_SIZE, cave_off);
+    if (rc != 0 && own && ftruncate(wfd, st->st_size) != 0) goto done; // a full disk: nothing of it stays
     if (rc == 0) rc = go_pwrite_all(wfd, mem, 8, ph[rw].pos + 40);
-    if (rc == 0) rc = go_pwrite_all(wfd, sz, 16, ph[text].pos + 32);
-    if (rc == 0 && !(ph[text].flags & GO_PF_X)) {
+    if (rc == 0 && own) rc = go_write_own_header(wfd, &ph[text], 1, 0, 0, cave_off, cave_v);
+    if (rc == 0 && !own) rc = go_pwrite_all(wfd, sz, 16, ph[text].pos + 32);
+    if (rc == 0 && !own && !(ph[text].flags & GO_PF_X)) {
         wr32(word, ph[text].flags | GO_PF_X);
         rc = go_pwrite_all(wfd, word, 4, ph[text].pos + 4);
     }

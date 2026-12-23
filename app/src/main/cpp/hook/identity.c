@@ -311,8 +311,8 @@ int CORTEX_SHADOW_SYM(ulckpwdf)(void) {
 
 
 // Group lookup helper: reads $CORTEX_ROOT/etc/group or falls back to known entries
-static int cortex_lookup_group(const char *search_name, gid_t search_gid, int by_name,
-                               struct group *grp, char *buf, size_t buflen) {
+static int cortex_find_group(const char *search_name, gid_t search_gid, int by_name,
+                             struct group *grp, char *buf, size_t buflen) {
     if (!grp || !buf || buflen < 64) {
         return ERANGE;
     }
@@ -507,9 +507,18 @@ static int cortex_lookup_group(const char *search_name, gid_t search_gid, int by
     return 0;
 }
 
+// errno stays as it was: the answer is the error number returned
+static int cortex_lookup_group(const char *search_name, gid_t search_gid, int by_name,
+                               struct group *grp, char *buf, size_t buflen) {
+    int saved_errno = errno;
+    int err = cortex_find_group(search_name, search_gid, by_name, grp, buf, buflen);
+    errno = saved_errno;
+    return err;
+}
+
 // Passwd lookup helper: reads $CORTEX_ROOT/etc/passwd or falls back to known entries
-static int cortex_lookup_passwd(const char *search_name, uid_t search_uid, int by_name,
-                                struct passwd *pwd, char *buf, size_t buflen) {
+static int cortex_find_passwd(const char *search_name, uid_t search_uid, int by_name,
+                              struct passwd *pwd, char *buf, size_t buflen) {
     if (!pwd || !buf || buflen < 128) {
         return ERANGE;
     }
@@ -716,6 +725,14 @@ static int cortex_lookup_passwd(const char *search_name, uid_t search_uid, int b
     str_cursor += shell_len;
 
     return 0;
+}
+
+static int cortex_lookup_passwd(const char *search_name, uid_t search_uid, int by_name,
+                                struct passwd *pwd, char *buf, size_t buflen) {
+    int saved_errno = errno;
+    int err = cortex_find_passwd(search_name, search_uid, by_name, pwd, buf, buflen);
+    errno = saved_errno;
+    return err;
 }
 
 #ifndef CORTEX_HOST_TEST

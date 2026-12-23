@@ -8,6 +8,7 @@
 #include <elf.h>
 #include <stdint.h>
 #include <stddef.h>
+#include "traced_start.h"
 
 #if defined(__aarch64__)
 typedef Elf64_Ehdr Elf_Ehdr;
@@ -212,6 +213,14 @@ struct loaded_image {
     uword bias;
     uword end;  // past the highest page of the image
 };
+
+// glibc's dynamic linker, by the name of its file
+static int is_ldso(const char *path) {
+    const char *base = path;
+    for (const char *p = path; *p; p++)
+        if (*p == '/') base = p + 1;
+    return c_strncmp(base, "ld-linux", 8) == 0 || c_strncmp(base, "ld-2.", 5) == 0 || c_strncmp(base, "ld.so", 5) == 0;
+}
 
 static void load_elf(const char *path, uword pagesz, int check_interp, struct loaded_image *out, char *interp_buf, size_t interp_cap) {
     int fd = (int)sc6(SYS_openat, AT_FDCWD, (long)path, O_RDONLY, 0, 0, 0);
@@ -1283,12 +1292,6 @@ static int cx_patch_svcs(const struct cx_ranges *r, uword base, uword end, uword
     return 1;
 }
 
-static int cx_is_ldso(const char *path) {
-    const char *base = path;
-    for (const char *p = path; *p; p++)
-        if (*p == '/') base = p + 1;
-    return cx_starts(base, "ld-linux") || cx_starts(base, "ld-2.") || cx_starts(base, "ld.so");
-}
 
 // Whether the program is Go's (its build-ID note): Go makes its system calls in one place, which
 // gets code of its own in the file (hook/go_programs.c), and its stacks are too small for ours
@@ -1388,8 +1391,9 @@ static void cx_copy(char *dst, uword cap, const char *src) {
 }
 #endif
 
+// traced: what the register of CORTEX_TRACED_REQUEST held (see traced_start.h)
 __attribute__((used))
-void cortex_exec_main(uword *orig_sp) {
+void cortex_exec_main(uword *orig_sp, uword traced) {
     uword argc = orig_sp[0];
     char **argv = (char **)&orig_sp[1];
     char **envp = argv + argc + 1;
@@ -1480,7 +1484,7 @@ void cortex_exec_main(uword *orig_sp) {
             if (cx_eq(envp[i], "CORTEX_STATIC_PATHS=0")) off = 1;
         // glibc's dynamic linker, which starts every dynamic program of the rootfs (the hook then
         // takes its calls), and Go's programs (hook/go_programs.c) are left as they were
-        if (!musl && !off && g_cx_root_len && !cx_is_ldso(bin_path) && !cx_is_go(bin_path, &main_img)) paths = 1;
+        if (!musl && !off && g_cx_root_len && !is_ldso(bin_path) && !cx_is_go(bin_path, &main_img)) paths = 1;
         if (paths) {
             // /proc/self/exe of the program: its file, links followed
             int fd = (int)sc6(SYS_openat, AT_FDCWD, (long)bin_path, O_RDONLY, 0, 0, 0);
@@ -1518,7 +1522,7 @@ void cortex_exec_main(uword *orig_sp) {
     size_t out_envc = drop_env_idx >= 0 ? envc - 1 : envc;
     // Place the target frame well below cortex_exec_main's stack frame so populating it cannot
     // overwrite our locals or saved registers before branching to target_entry.
-    size_t aux_slots = n_aux + 8;
+    size_t aux_slots = n_aux + 10;
     size_t words = 1 + (size_t)argc + 1 + out_envc + 1 + aux_slots * 2;
     uword frame_bytes = (uword)((words * sizeof(uword) + 15) & ~(size_t)15);
     uword *new_sp = (uword *)(((uword)orig_sp - 16384 - frame_bytes) & ~(uword)15);
@@ -1536,7 +1540,12 @@ void cortex_exec_main(uword *orig_sp) {
     Elf_auxv *dst_aux = (Elf_auxv *)&new_sp[pos];
     size_t da = 0;
     int seen_phdr = 0, seen_phent = 0, seen_phnum = 0, seen_entry = 0, seen_base = 0, seen_execfn = 0;
-    uword base_val = has_interp ? interp_img.base : 0;
+    // ld.so started with a program as its argument: the program's dynamic linker is what was loaded here.
+    // The kernel would say 0 (nobody asked it for one), and those who look for the dynamic linker with
+    // AT_BASE, debuggers above all, found none.
+    int ldso_first = !has_interp && argc > 1 && is_ldso(bin_path);
+    uword base_val = has_interp ? interp_img.base : ldso_first ? main_img.base : 0;
+    char *kernel_execfn = NULL; // the kernel's copy of the path of this runner
 
     for (size_t i = 0; i < n_aux; i++) {
         Elf_auxv entry = aux[i];
@@ -1546,9 +1555,14 @@ void cortex_exec_main(uword *orig_sp) {
         case AT_PHNUM:  entry.a_un.a_val = main_img.phnum; seen_phnum = 1; break;
         case AT_ENTRY:  entry.a_un.a_val = main_img.entry; seen_entry = 1; break;
         case AT_BASE:   entry.a_un.a_val = base_val; seen_base = 1; break;
-        case AT_EXECFN: entry.a_un.a_val = (uword)bin_path; seen_execfn = 1; break;
+        case AT_EXECFN:
+            kernel_execfn = (char *)entry.a_un.a_val;
+            entry.a_un.a_val = (uword)bin_path;
+            seen_execfn = 1;
+            break;
         default: break;
         }
+        aux[i].a_un.a_val = entry.a_un.a_val; // the kernel's vector too: see traced_start.h
         dst_aux[da++] = entry;
     }
     if (!seen_phdr)   dst_aux[da++] = (Elf_auxv){ .a_type = AT_PHDR, .a_un.a_val = main_img.phdr };
@@ -1557,9 +1571,37 @@ void cortex_exec_main(uword *orig_sp) {
     if (!seen_entry)  dst_aux[da++] = (Elf_auxv){ .a_type = AT_ENTRY, .a_un.a_val = main_img.entry };
     if (!seen_base)   dst_aux[da++] = (Elf_auxv){ .a_type = AT_BASE, .a_un.a_val = base_val };
     if (!seen_execfn) dst_aux[da++] = (Elf_auxv){ .a_type = AT_EXECFN, .a_un.a_val = (uword)bin_path };
+    if (ldso_first) {
+        // The hook goes on with these, when the program is known (hook/setup.c)
+        dst_aux[da++] = (Elf_auxv){ .a_type = AT_CORTEX_KERNEL_AUXV, .a_un.a_val = (uword)aux };
+        if (kernel_execfn) dst_aux[da++] = (Elf_auxv){ .a_type = AT_CORTEX_KERNEL_EXECFN, .a_un.a_val = (uword)kernel_execfn };
+    } else if (kernel_execfn) {
+        put_execfn(kernel_execfn, bin_path);
+    }
     dst_aux[da] = (Elf_auxv){ .a_type = AT_NULL, .a_un.a_val = 0 };
 
     uword target_entry = has_interp ? interp_img.entry : main_img.entry;
+    if (traced == CORTEX_TRACED_REQUEST) {
+        // A debugger's hook takes it from here: it sets the registers and goes on at the entry
+        struct cortex_traced_start start = {
+            .magic = CORTEX_TRACED_REQUEST,
+            .sp = (uword)new_sp,
+            .entry = target_entry,
+            .auxv = (uword)dst_aux,
+            .kernel_auxv = (uword)aux,
+            .ldso = ldso_first ? main_img.base : 0,
+        };
+#if defined(__aarch64__)
+        register struct cortex_traced_start *at __asm__("x0") = &start;
+        __asm__ volatile("brk #0\n" : : "r"(at) : "memory");
+#elif defined(__thumb__)
+        register struct cortex_traced_start *at __asm__("r0") = &start;
+        __asm__ volatile(".inst.n 0xde01\n" : : "r"(at) : "memory");
+#else
+        register struct cortex_traced_start *at __asm__("r0") = &start;
+        __asm__ volatile(".inst 0xe7f001f0\n" : : "r"(at) : "memory");
+#endif
+    }
 #if defined(__aarch64__)
     register uword r_sp __asm__("x19") = (uword)new_sp;
     register uword r_entry __asm__("x16") = target_entry;
@@ -1628,11 +1670,14 @@ void cortex_exec_main(uword *orig_sp) {
 #if defined(__aarch64__)
 __asm__(
     ".text\n"
+    ".balign 8\n"
+    ".word " CORTEX_STR(CORTEX_ENTRY_MARK0) ", " CORTEX_STR(CORTEX_ENTRY_MARK1) "\n"
     ".global _start\n"
     ".type _start, %function\n"
     "_start:\n"
     "  mov x29, #0\n"
     "  mov x30, #0\n"
+    "  mov x1, x9\n"
     "  mov x0, sp\n"
     "  b cortex_exec_main\n"
 );
@@ -1640,6 +1685,8 @@ __asm__(
 __asm__(
     ".text\n"
     ".syntax unified\n"
+    ".balign 8\n"
+    ".word " CORTEX_STR(CORTEX_ENTRY_MARK0) ", " CORTEX_STR(CORTEX_ENTRY_MARK1) "\n"
 #ifdef __thumb__
     ".thumb\n"
     ".thumb_func\n"
@@ -1649,6 +1696,7 @@ __asm__(
     "_start:\n"
     "  mov fp, #0\n"
     "  mov lr, #0\n"
+    "  mov r1, r9\n"
     "  mov r0, sp\n"
     "  b cortex_exec_main\n"
 );

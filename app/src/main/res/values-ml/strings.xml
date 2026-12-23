@@ -71,6 +71,7 @@
     <string name="pref_cat_appearance">രൂപവും ഫോണ്ടും</string>
     <string name="pref_theme_title">വർണ്ണ സ്കീം</string>
     <string name="pref_font_size_title">ഫോണ്ട് വലുപ്പം</string>
+    <string name="pref_side_margin_title">വശങ്ങളിലെ മാർജിൻ</string>
     <string name="pref_session_tabs_title">സെഷൻ ടാബുകൾ</string>
     <string name="pref_session_tabs_summary">സെഷനുകൾ മാറാനും പുതിയവ തുടങ്ങാനും ടെർമിനലിന് മുകളിലെ ഒരു സ്ട്രിപ്പ്</string>
     <string name="pref_cat_language">ഭാഷ</string>

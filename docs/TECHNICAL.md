@@ -59,6 +59,8 @@ flowchart LR
 
 The library is about 13,000 lines of C in [`app/src/main/cpp/hook`](../app/src/main/cpp/hook), with tests that run it under qemu on every change.
 
+The same files can start programs in another Android app that has a root file system of its own. Every release has them as `cortex-runtime-VERSION.zip`: [embedding.md](embedding.md) says how to use them.
+
 ### Is this PRoot or fakechroot?
 
 **Not PRoot.** PRoot runs programs under `ptrace` and stops them at the system calls that take a path. Cortex never traces anything.

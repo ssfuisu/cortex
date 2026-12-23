@@ -71,6 +71,7 @@
     <string name="pref_cat_appearance">চেহারা ও ফন্ট</string>
     <string name="pref_theme_title">রঙের স্কিম</string>
     <string name="pref_font_size_title">ফন্টের আকার</string>
+    <string name="pref_side_margin_title">পাশের মার্জিন</string>
     <string name="pref_session_tabs_title">সেশন ট্যাব</string>
     <string name="pref_session_tabs_summary">সেশনের মধ্যে পরিবর্তন করতে ও নতুন সেশন শুরু করতে টার্মিনালের উপরের একটি স্ট্রিপ</string>
     <string name="pref_cat_language">ভাষা</string>

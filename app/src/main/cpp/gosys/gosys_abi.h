@@ -63,14 +63,14 @@ struct gosys_trailer {
     char magic[8];           // "CXGOEND1"
     uint32_t version;
     uint32_t total_size;     // the added code, header to trailer
-    uint64_t text_orig_filesz;   // the segment that holds it: its size before
+    uint64_t text_orig_filesz;   // the segment that holds it: its size before (a segment of its own: the file's)
     uint64_t rw_orig_memsz;      // the data segment: its size before
     uint32_t text_index;         // their numbers in the program header table
     uint32_t rw_index;
     uint32_t text_orig_flags;
-    uint32_t reserved;           // bit 0: the call site was connected the far way (go_programs.c, go_connect)
+    uint32_t reserved;           // GO_FAR, GO_OWN_SEGMENT (go_programs.c)
     uint64_t site_file_off;      // the instruction that was replaced (a "svc #0")
-    uint64_t reserved2;
+    uint64_t reserved2;          // a segment of its own: the alignment its program header had before
 };
 
 _Static_assert(sizeof(struct gosys_trailer) == 64, "the trailer is 64 bytes");

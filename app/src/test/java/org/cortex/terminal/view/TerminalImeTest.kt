@@ -53,8 +53,8 @@ class TerminalImeTest {
         assertEquals(0, attrs.inputType and InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD)
 
         assertTrue(ic.setComposingText("ㅎ", 1))
-        assertEquals("         ㅎ", ic.getTextBeforeCursor(10, 0).toString())
-        assertEquals("         ㅎ", ic.getSurroundingText(10, 10, 0)?.text.toString())
+        assertEquals(",        ㅎ", ic.getTextBeforeCursor(10, 0).toString())
+        assertEquals(",        ㅎ", ic.getSurroundingText(10, 10, 0)?.text.toString())
         assertTrue(ic.getExtractedText(ExtractedTextRequest(), 0)?.text.toString().endsWith(" ㅎ"))
 
         assertTrue(ic.setComposingText("하", 1))

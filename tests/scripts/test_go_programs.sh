@@ -203,6 +203,56 @@ os.chmod(sys.argv[2], 0o755)
 print(start, n, end - start)
 EOF3
 }
+# Copies a program with other data in all of its paddings, but for the last bytes of each
+fill_paddings() { # input, output, how many bytes stay zero
+  python3 - "$1" "$2" "$3" <<'EOF3'
+import os, struct, sys
+d = bytearray(open(sys.argv[1], "rb").read())
+phoff, = struct.unpack_from("<Q", d, 32)
+phentsize, phnum = struct.unpack_from("<HH", d, 54)
+segs = []
+for i in range(phnum):
+    t, fl, off, va, pa, fsz, msz, al = struct.unpack_from("<IIQQQQQQ", d, phoff + i * phentsize)
+    if t == 1:
+        segs.append((va, off, fsz))
+segs.sort()
+for a, b in zip(segs, segs[1:]):
+    for i in range(a[1] + a[2], b[1] - int(sys.argv[3])):
+        if d[i] == 0:
+            d[i] = 0x5a
+open(sys.argv[2], "wb").write(d)
+os.chmod(sys.argv[2], 0o755)
+EOF3
+}
+# Where the added code is: "padding", "end" (a segment of its own at the end of the file) or "none"
+code_is_in() {
+  python3 - "$1" <<'EOF3'
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+phoff, = struct.unpack_from("<Q", d, 32)
+phentsize, phnum = struct.unpack_from("<HH", d, 54)
+where, last = "none", -1
+for i in range(phnum):
+    t, fl, off, va, pa, fsz, msz, al = struct.unpack_from("<IIQQQQQQ", d, phoff + i * phentsize)
+    if t != 1:
+        continue
+    assert va > last and va % al == off % al, "the segments are not in order, or not aligned"
+    last = va + msz - 1
+    if d[off + fsz - 64:off + fsz - 56] == b"CXGOEND1":
+        assert fl == 5
+        where = "end" if off + fsz == len(d) else "padding"
+print(where)
+EOF3
+}
+# How long the paddings of a program are is chance (the size of its code): the file keeps its size when
+# one of them holds the code
+size_is_right() { # file, its size before
+  case $(code_is_in "$1") in
+    padding) test "$(stat -c %s "$1")" = "$2" ;;
+    end) test "$(stat -c %s "$1")" -gt "$2" ;;
+    *) false ;;
+  esac
+}
 
 echo "== the program without the patch"
 run_in_root "$work/gotest" > "$work/plain.out"
@@ -215,7 +265,7 @@ mtime=$(stat -c %Y "$work/patched")
 size=$(stat -c %s "$work/patched")
 "$work/gopatch" "$root" "$work/patched" >/dev/null
 check "the file changed" test "$(hash_of "$work/patched")" != "$before"
-check "the file keeps its size" test "$(stat -c %s "$work/patched")" = "$size"
+check "the file keeps its size" size_is_right "$work/patched" "$size"
 check "the file keeps its time" test "$(stat -c %Y "$work/patched")" = "$mtime"
 check "the call site is a branch now" bash -c "aarch64-linux-gnu-objdump -d '$work/patched' 2>/dev/null | grep -B1 -E 'cmn\s+x0, #0xfff' | grep -q -E '\sb\s+0x'"
 run_in_root "$work/patched" | same_as_expected > "$work/diff.out" 2>&1
@@ -395,7 +445,7 @@ for junk in 4300 15000; do
   "$work/gopatch" "$root" "$work/meta" >/dev/null
   check "$junk bytes of other data: the hook patches it" test "$(hash_of "$work/meta")" != "$before"
   check "the other data is as it was" cmp -s -n "$gap_junk" -i "$gap_start:$gap_start" "$work/meta" "$work/meta-before"
-  check "the file keeps its size" test "$(stat -c %s "$work/meta")" = "$(stat -c %s "$work/meta-before")"
+  check "the file keeps its size" size_is_right "$work/meta" "$(stat -c %s "$work/meta-before")"
   run_in_root "$work/meta" | same_as_expected > "$work/diff.out" 2>&1
   check "and it sees the file system and starts its programs" test ! -s "$work/diff.out"
   [ -s "$work/diff.out" ] && sed 's/^/        /' "$work/diff.out" | head -30
@@ -408,19 +458,69 @@ for junk in 4300 15000; do
   "$work/gopatch" "$root" "$work/meta" >/dev/null
   check "a newer Cortex replaces the code of an older one in it, to the same result" test "$(hash_of "$work/meta")" = "$once"
 done
-# Not enough zeros left after the other data: nothing is written
-pad_with_data "$work/gotest" "$work/meta-full" 16000 >/dev/null
-before=$(hash_of "$work/meta-full")
-"$work/gopatch" "$root" "$work/meta-full" >/dev/null
-check "with too little room left the file is left as it is" test "$(hash_of "$work/meta-full")" = "$before"
-rm -f "$work/meta" "$work/meta-before" "$work/meta-full"
+rm -f "$work/meta" "$work/meta-before"
+
+echo "== a program without a padding that holds the code"
+# How long the paddings are depends on the size of the code before them, so a program may have none of 9 KB:
+# one of fifty, and the test program itself with one release of Go. The code goes to the end of the file.
+no_room() { # what it is, the program, how it is started: "" (by the emulator) or hook (by bash with the hook)
+  local before size once
+  fill_paddings "$2" "$work/full" 4000
+  cp "$work/full" "$work/full2"
+  before=$(hash_of "$work/full")
+  size=$(stat -c %s "$work/full")
+  "$work/gopatch" "$root" "$work/full" >/dev/null
+  check "$1: the code is a segment of its own at the end of the file" test "$(code_is_in "$work/full")" = end
+  check "$1: the rest of the file is as it was, but for the headers and the call" \
+    test "$(cmp -l -n "$size" "$work/full" "$work/full2" | wc -l)" -le 76
+  once=$(hash_of "$work/full")
+  "$work/gopatch" "$root" "$work/full" >/dev/null
+  check "$1: a second patch changes nothing" test "$(hash_of "$work/full")" = "$once"
+  if [ "$3" = hook ]; then
+    cp "$work/full2" "$root/usr/bin/gotest-full"
+    via_hook "/usr/bin/gotest-full" | same_as_expected > "$work/diff.out" 2>&1
+    check "$1: the hook put it there too" test "$(code_is_in "$root/usr/bin/gotest-full")" = end
+  else
+    run_in_root "$work/full" | same_as_expected > "$work/diff.out" 2>&1
+  fi
+  check "$1: it sees the file system and starts its programs" test ! -s "$work/diff.out"
+  [ -s "$work/diff.out" ] && sed 's/^/        /' "$work/diff.out" | head -30
+  CORTEX_NO_GOSYS=1 "$work/gopatch" "$root" "$work/full" >/dev/null
+  check "$1: CORTEX_NO_GOSYS takes the code out again, exactly" test "$(hash_of "$work/full")" = "$before"
+  # For another rootfs the code is replaced, and the file does not grow each time
+  mkdir -p "$work/rootfs3"
+  "$work/gopatch" "$root" "$work/full" >/dev/null
+  "$work/gopatch" "$work/rootfs3" "$work/full" >/dev/null
+  check "$1: for another rootfs it is replaced" test "$(hash_of "$work/full")" != "$once"
+  "$work/gopatch" "$root" "$work/full" >/dev/null
+  check "$1: and back, to the same file" test "$(hash_of "$work/full")" = "$once"
+  # Data that something added behind it stays when the code is taken out
+  printf 'more data' >> "$work/full"
+  CORTEX_NO_GOSYS=1 "$work/gopatch" "$root" "$work/full" >/dev/null
+  check "$1: data added behind the code stays" test "$(code_is_in "$work/full") $(tail -c 9 "$work/full")" = "none more data"
+  rm -f "$work/full" "$work/full2" "$root/usr/bin/gotest-full"
+}
+no_room "a static program" "$work/gotest" ""
+[ -e "$work/gotest-android" ] && no_room "a program for Android" "$work/gotest-android" hook
+# With cgo the system's linker makes the file and glibc's ld.so loads it (#101)
+if (cd "$here/tests/go/gotest" && CC=aarch64-linux-gnu-gcc GOTOOLCHAIN= GOFLAGS=-mod=mod CGO_ENABLED=1 GOOS=linux GOARCH=arm64 \
+    go build -trimpath -ldflags "-s -w -linkmode=external" -o "$work/gotest-cgo" .) 2>"$work/cgo-build.err" &&
+   readelf -lW "$work/gotest-cgo" | grep -q 'interpreter: /lib/ld-linux'; then
+  no_room "a program with cgo" "$work/gotest-cgo" hook
+else
+  echo "  skip  a program with cgo (it did not build: $(head -1 "$work/cgo-build.err"))"
+fi
 
 echo "== a newer Cortex replaces the code of an older one"
 cp "$work/gotest" "$work/upgraded"
 "$work/gopatch-old" "$root" "$work/upgraded" >/dev/null
 older=$(hash_of "$work/upgraded")
-run_in_root "$work/upgraded" | same_as_expected > "$work/diff.out" 2>&1
-check "a program patched with the older code works" test ! -s "$work/diff.out"
+if [ "$(code_is_in "$work/upgraded")" = none ]; then
+  echo "  skip  a program patched with the older code works (it found no room in this one)"
+else
+  run_in_root "$work/upgraded" | same_as_expected > "$work/diff.out" 2>&1
+  check "a program patched with the older code works" test ! -s "$work/diff.out"
+fi
 "$work/gopatch" "$root" "$work/upgraded" >/dev/null
 check "the newer patcher changed it" test "$(hash_of "$work/upgraded")" != "$older"
 fresh=$(hash_of "$work/patched")

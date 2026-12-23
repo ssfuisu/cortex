@@ -71,6 +71,7 @@
     <string name="pref_cat_appearance">Vzhled a písmo</string>
     <string name="pref_theme_title">Barevné schéma</string>
     <string name="pref_font_size_title">Velikost písma</string>
+    <string name="pref_side_margin_title">Boční okraje</string>
     <string name="pref_session_tabs_title">Karty relací</string>
     <string name="pref_session_tabs_summary">Pruh nad terminálem pro přepínání mezi relacemi a spouštění nových</string>
     <string name="pref_cat_language">Jazyk</string>

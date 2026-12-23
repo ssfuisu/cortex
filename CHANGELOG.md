@@ -4,6 +4,57 @@ What changed in each version of Cortex Terminal, newest first. The release workf
 of a GitHub release from the section of its version here. Older versions are described on the
 [GitHub releases](https://github.com/ssfuisu/cortex/releases) page.
 
+## 1.30.12 (2026-12-23)
+
+### Added
+
+- **Side margins for the terminal** ([#120](https://github.com/ssfuisu/cortex/issues/120)). Settings >
+  Appearance & Font > Side margins leaves 0 to 32 dp free left and right of the text, for curved screens
+  and cases with raised edges. It is 4 dp unless you change it. Touch, selection, links and mouse
+  reports follow the text, and on a narrow screen the margin shrinks before the terminal has fewer than
+  10 columns.
+- **Cortex's runtime for other apps** ([#124](https://github.com/ssfuisu/cortex/issues/124)). The release
+  has a new file, `cortex-runtime-1.30.12.zip`, with the ELF runner, the hook and the PTY functions as
+  `jniLibs` and as an AAR, for both architectures. A new program, `libcortex-run.so`, starts programs of a
+  root file system that belongs to your app, configured with options:
+  `libcortex-run.so --rootfs DIR --user 1000:1000 --cwd /src -- make`. It works with `ProcessBuilder` or
+  with the PTY functions. Tested with Ubuntu 24.04 and 26.04 and Debian 12.
+  [docs/embedding.md](docs/embedding.md) describes it.
+
+### Fixed
+
+- **Screen readers can move the cursor, select and edit in the terminal**
+  ([#122](https://github.com/ssfuisu/cortex/issues/122)). The terminal was one view without a text for a
+  screen reader. It is now a text field to it, with the text of the screen, the cursor and the selection,
+  and the actions to step by character, word, line and page, to set the selection, copy, cut, paste and
+  replace the text. In the command line these move the program's own cursor with the arrow keys, so
+  editing in the middle of a command works. In the output they only read.
+- **Keyboards no longer start commands with a capital letter**
+  ([#122](https://github.com/ssfuisu/cortex/issues/122)). An empty line looked like the start of a sentence
+  to some keyboards, which then wrote `Apt install`. The text the terminal shows to the keyboard no
+  longer does.
+- **gdb, radare2 and Frida can debug programs** ([#123](https://github.com/ssfuisu/cortex/issues/123)). The
+  kernel's auxiliary vector of a program described Cortex's ELF runner, which is the file that was
+  executed, so debuggers did not find the program, its dynamic linker or its libraries. The vector on the
+  stack, `/proc/PID/auxv` and what a tracer reads of them now describe the program and `ld.so`. gdb's
+  breakpoints, `start`, backtraces and `info sharedlibrary`, `gdb -p`, gdbserver, `r2 -d` and Frida's
+  attach and spawn work. `starti` stops in the dynamic linker, just before the program is loaded.
+- **`errno` is kept when a call succeeds** ([#125](https://github.com/ssfuisu/cortex/issues/125)).
+  `link()`, `linkat()`, `rename()` and other wrapped calls that try something first and then succeed
+  another way left the error of the first try in `errno`. All of the hook's file, user and lock functions
+  now leave `errno` as it was when they succeed.
+- **Every Go program sees Ubuntu's files, whatever its size.** The code Cortex adds to a Go program needs
+  9 KB of the padding between the program's segments. How long that is depends on the size of the
+  program, and in about one of fifty it was too short: the program was started without the code and
+  found neither `/etc/resolv.conf` nor the programs of Ubuntu. The code now goes to the end of such a
+  file, as a segment of its own, and `CORTEX_NO_GOSYS=1` takes it out again exactly, as before.
+- **The dynamic linker has its own name in a program's list of libraries.** Since 1.30.10 it had the name
+  the program was started by, so gdb took it for a second copy of the program when it attached and set
+  breakpoints in it too, and `dladdr()` and `dl_iterate_phdr()` gave the wrong file.
+- **Programs that ask the kernel for their own name find it.** The coreutils of a stock Ubuntu 26.04 are
+  one Rust program that reads its name from the kernel's copy of the auxiliary vector, which had the
+  runner's: `coreutils: unknown program 'libcortex-exec'`. That name is now the program's.
+
 ## 1.30.11 (2026-12-19)
 
 ### Fixed

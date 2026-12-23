@@ -71,6 +71,7 @@
     <string name="pref_cat_appearance">外観とフォント</string>
     <string name="pref_theme_title">配色</string>
     <string name="pref_font_size_title">フォントサイズ</string>
+    <string name="pref_side_margin_title">左右の余白</string>
     <string name="pref_session_tabs_title">セッションタブ</string>
     <string name="pref_session_tabs_summary">セッションの切り替えや新規作成ができる、ターミナル上部のバー</string>
     <string name="pref_cat_language">言語</string>

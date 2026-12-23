@@ -71,6 +71,7 @@
     <string name="pref_cat_appearance">Udseende og skrifttype</string>
     <string name="pref_theme_title">Farveskema</string>
     <string name="pref_font_size_title">Skriftstørrelse</string>
+    <string name="pref_side_margin_title">Sidemargener</string>
     <string name="pref_session_tabs_title">Sessionsfaner</string>
     <string name="pref_session_tabs_summary">En bjælke over terminalen til at skifte mellem sessioner og starte nye</string>
     <string name="pref_cat_language">Sprog</string>
