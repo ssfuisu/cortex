@@ -1,30 +1,30 @@
 {
  "version": "v1.30.12",
- "date": "2026-12-24",
+ "date": "2026-12-25",
  "where": "Android 14 emulator (API 34), arm64-v8a APK",
  "packages": [
   {
    "name": "python3",
    "ok": true,
-   "seconds": 57,
+   "seconds": 52,
    "why": ""
   },
   {
    "name": "python3-venv-pip",
    "ok": true,
-   "seconds": 149,
+   "seconds": 145,
    "why": ""
   },
   {
    "name": "nodejs-npm",
    "ok": true,
-   "seconds": 334,
+   "seconds": 332,
    "why": ""
   },
   {
    "name": "c-gcc",
    "ok": true,
-   "seconds": 66,
+   "seconds": 63,
    "why": ""
   },
   {
@@ -42,31 +42,31 @@
   {
    "name": "rust",
    "ok": false,
-   "seconds": 40,
-   "why": "the test failed: $ printf \"fn main() { println!(\\\"hello from Rust\\\"); }\\n\" > h.rs && rustc h.rs -o hrs && ./hrs bash: line 1: 12877 Illegal instruction rustc h.rs -o hrs exit status 132"
+   "seconds": 37,
+   "why": "the test failed: $ printf \"fn main() { println!(\\\"hello from Rust\\\"); }\\n\" > h.rs && rustc h.rs -o hrs && ./hrs bash: line 1: 12980 Illegal instruction rustc h.rs -o hrs exit status 132"
   },
   {
    "name": "go",
    "ok": false,
-   "seconds": 28,
-   "why": "the test failed: $ printf \"package main\\nimport \\\"fmt\\\"\\nfunc main() { fmt.Println(\\\"hello from Go\\\") }\\n\" > h.go && go run h.go Error running /data/app/~~c_sxZvkmBTg5vJuE86XSiw==/org.cortex.terminal-0cWgFL4MAxTWphtJsPMJwg==/lib/arm64/libcortex-exec.so: Unable to get realpath of go exit status 255"
+   "seconds": 27,
+   "why": "the test failed: $ printf \"package main\\nimport \\\"fmt\\\"\\nfunc main() { fmt.Println(\\\"hello from Go\\\") }\\n\" > h.go && go run h.go Error running /data/app/~~Jk1Y0hXREujqF7ZAAfLFfw==/org.cortex.terminal-x9qY2k_8pRCcMuTn6vdcww==/lib/arm64/libcortex-exec.so: Unable to get realpath of go exit status 255"
   },
   {
    "name": "java",
    "ok": false,
    "seconds": 45,
-   "why": "the test failed: # bash: line 1: 13200 Aborted javac H.java exit status 134"
+   "why": "the test failed: # bash: line 1: 13312 Aborted javac H.java exit status 134"
   },
   {
    "name": "php",
    "ok": true,
-   "seconds": 306,
+   "seconds": 299,
    "why": ""
   },
   {
    "name": "ruby",
    "ok": true,
-   "seconds": 22,
+   "seconds": 21,
    "why": ""
   },
   {
@@ -78,61 +78,61 @@
   {
    "name": "lua",
    "ok": true,
-   "seconds": 10,
+   "seconds": 9,
    "why": ""
   },
   {
    "name": "git",
    "ok": true,
-   "seconds": 14,
+   "seconds": 13,
    "why": ""
   },
   {
    "name": "curl-https",
    "ok": true,
-   "seconds": 11,
+   "seconds": 10,
    "why": ""
   },
   {
    "name": "wget",
    "ok": true,
-   "seconds": 11,
+   "seconds": 9,
    "why": ""
   },
   {
    "name": "jq",
    "ok": true,
-   "seconds": 12,
+   "seconds": 11,
    "why": ""
   },
   {
    "name": "sqlite3",
    "ok": true,
-   "seconds": 9,
+   "seconds": 10,
    "why": ""
   },
   {
    "name": "zip-unzip",
    "ok": true,
-   "seconds": 11,
+   "seconds": 10,
    "why": ""
   },
   {
    "name": "xz-zstd",
    "ok": true,
-   "seconds": 11,
+   "seconds": 10,
    "why": ""
   },
   {
    "name": "rsync",
    "ok": true,
-   "seconds": 14,
+   "seconds": 13,
    "why": ""
   },
   {
    "name": "openssh-client",
    "ok": true,
-   "seconds": 17,
+   "seconds": 16,
    "why": ""
   },
   {
@@ -150,13 +150,13 @@
   {
    "name": "vim",
    "ok": true,
-   "seconds": 19,
+   "seconds": 18,
    "why": ""
   },
   {
    "name": "neovim",
    "ok": true,
-   "seconds": 19,
+   "seconds": 20,
    "why": ""
   },
   {
@@ -174,37 +174,37 @@
   {
    "name": "fish",
    "ok": true,
-   "seconds": 33,
+   "seconds": 25,
    "why": ""
   },
   {
    "name": "redis",
    "ok": true,
-   "seconds": 21,
+   "seconds": 22,
    "why": ""
   },
   {
    "name": "nginx",
    "ok": true,
-   "seconds": 22,
+   "seconds": 21,
    "why": ""
   },
   {
    "name": "mariadb",
    "ok": true,
-   "seconds": 101,
+   "seconds": 102,
    "why": ""
   },
   {
    "name": "postgresql-client",
    "ok": true,
-   "seconds": 44,
+   "seconds": 47,
    "why": ""
   },
   {
    "name": "postgresql",
    "ok": true,
-   "seconds": 128,
+   "seconds": 135,
    "why": ""
   }
  ]
