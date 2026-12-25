@@ -11,8 +11,8 @@
 // preloaded hook never sees. The ones Android's seccomp filter answers with SIGSYS therefore kill it:
 // set_robust_list at start-up, clone3 for every thread, rseq, and the others the hook's SIGSYS
 // handler catches for dynamic programs. Before such a program runs, Cortex patches those call sites
-// in its file to what that handler answers (0 for set_robust_list and the set*id family, -ENOSYS,
-// which glibc falls back from, for the rest), as scripts/patch-bootstrap-ld.py does to the rootfs
+// in its file to what that handler answers (0 for set_robust_list and the set*id family, which
+// libcortex-exec.so then answers for real, -ENOSYS, which glibc falls back from, for the rest), as scripts/patch-bootstrap-ld.py does to the rootfs
 // ld.so and libc at build time. The scanning is a pure function over a buffer (seccomp_patch.h), so
 // tests/native can check it against the script.
 #include "seccomp_patch.h"
@@ -107,7 +107,7 @@ static void static_marker(const struct stat *st, char *buf, size_t size) {
     runner = g_exec_runner[0] != '\0' ? g_exec_runner : getenv("CORTEX_EXEC_RUNNER");
     if (!runner || runner[0] != '/') runner = "";
 #endif
-    snprintf(buf, size, "5 %lld %lld.%09ld %08x %s%s%s%s", (long long)st->st_size, (long long)st->st_mtim.tv_sec,
+    snprintf(buf, size, "6 %lld %lld.%09ld %08x %s%s%s%s", (long long)st->st_size, (long long)st->st_mtim.tv_sec,
              (long)st->st_mtim.tv_nsec, fingerprint, g_cortex_root, off, runner[0] ? " " : "", runner);
 }
 
@@ -130,12 +130,17 @@ static int prepare_static_program_ex(const char *path, int go_only) {
     }
     static_marker(&st, marker, sizeof(marker));
     ssize_t seen_len = fgetxattr(fd, CORTEX_STATIC_XATTR, seen, sizeof(seen) - 1);
+    int patched_before = 0; // this very file, by a Cortex before the number was 6
     if (seen_len > 0) {
         seen[seen_len] = '\0';
         if (strcmp(seen, marker) == 0) {
             close(fd);
             return 0;
         }
+        int number = 0;
+        long long size = 0, sec = 0;
+        patched_before = sscanf(seen, "%d %lld %lld.", &number, &size, &sec) == 3 && number < 6 &&
+                         size == (long long)st.st_size && sec == (long long)st.st_mtim.tv_sec;
     }
 
     struct cortex_phdr ph[64];
@@ -198,6 +203,7 @@ static int prepare_static_program_ex(const char *path, int go_only) {
                                                                                   : CORTEX_STATIC_CHUNK + CORTEX_STATIC_OVERLAP;
                 if (pread(fd, code, len, (off_t)(ph[i].offset + at)) != (ssize_t)len) break;
                 size_t patched = a64_patch_seccomp_syscalls_lim(code, 0, main_len, len);
+                if (patched_before) patched += a64_mark_id_calls(code, 0, main_len, len);
                 sites_found += cxs_find_exec_sites(code, 0, main_len, len, ph[i].offset + at, ph[i].offset,
                                                    ph[i].vaddr, sites.site, &nsites, CORTEX_EXEC_SITES_MAX);
                 if (patched > 0) {

@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -148,6 +150,14 @@ func main() {
 		ubuntu()
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "ids" {
+		ids()
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "show-ids" {
+		showIds("shown")
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "stress" {
 		stress()
 		return
@@ -261,6 +271,90 @@ func main() {
 		cmd = exec.Command(host)
 		out, err := cmd.CombinedOutput()
 		show("exec-host", fmt.Sprintf("%q", string(out)), err)
+	}
+}
+
+func showIds(key string) {
+	groups, err := os.Getgroups()
+	show(key, fmt.Sprintf("%d %d %d %d %v", os.Getuid(), os.Geteuid(), os.Getgid(), os.Getegid(), groups), err)
+}
+
+func showOwner(key, name string) {
+	fi, err := os.Lstat(name)
+	if err != nil {
+		show(key, nil, err)
+		return
+	}
+	st := fi.Sys().(*syscall.Stat_t)
+	open := "-"
+	if f, err := os.Open(name); err == nil {
+		if fi, err := f.Stat(); err == nil {
+			o := fi.Sys().(*syscall.Stat_t)
+			open = fmt.Sprintf("%d:%d", o.Uid, o.Gid)
+		}
+		f.Close()
+	}
+	show(key, fmt.Sprintf("%d:%d open %s", st.Uid, st.Gid, open), nil)
+}
+
+// Who the program is and who owns the files, which a static program asks the kernel (#126): root of
+// the rootfs, not the app's Android user; and what it changes about that is so for it and for what it
+// starts from then on
+func ids() {
+	showIds("start")
+	if u, err := user.Current(); err != nil {
+		show("user", nil, err)
+	} else {
+		show("user", u.Username+" "+u.HomeDir, nil)
+	}
+	showOwner("owner", "/etc/os-release")
+	os.WriteFile("/home/user/go-owned", nil, 0o600)
+	os.WriteFile("/tmp/go-owned", nil, 0o600)
+	showOwner("owner-home", "/home/user/go-owned")
+	os.Chdir("/home/user")
+	showOwner("owner-home-relative", "go-owned")
+	os.Chdir("/tmp")
+	showOwner("owner-relative", "go-owned")
+	show("chown", os.Chown("/tmp/go-owned", 33, 34), nil)
+	showOwner("owner-chowned", "/tmp/go-owned")
+	f, err := os.Open("go-owned")
+	if err == nil {
+		show("fchown", f.Chown(0, 7), nil)
+		f.Close()
+	}
+	showOwner("owner-fchowned", "/tmp/go-owned")
+	show("lchown-back", os.Lchown("/tmp/go-owned", 0, 0), nil)
+	showOwner("owner-back", "/tmp/go-owned")
+	show("chown-missing", os.Chown("/tmp/not-here", 1, 1) != nil, nil)
+
+	// A program started as another user, by a child that shares this one's memory
+	self, _ := os.Executable()
+	cmd := exec.Command(self, "show-ids")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 1000, Gid: 1000, Groups: []uint32{1000, 27}}}
+	run("child", cmd)
+	showIds("parent")
+	run("child-plain", exec.Command(self, "show-ids"))
+	cmd = exec.Command(self, "show-ids")
+	cmd.Env = append(os.Environ(), "CORTEX_IDS=5,5,5:5,5,5")
+	run("child-own-env", cmd)
+
+	// The program itself: it cannot go back, its files are its user's, and so are its programs
+	show("setgroups", syscall.Setgroups([]int{1000, 27, 5}), nil)
+	show("setgid", syscall.Setgid(1000), nil)
+	show("setuid", syscall.Setuid(1000), nil)
+	showIds("changed")
+	show("setuid-back", syscall.Setuid(0), nil)
+	os.WriteFile("/tmp/go-user", nil, 0o600)
+	showOwner("owner-user", "/tmp/go-user")
+	os.Mkdir("/tmp/go-user-dir", 0o700)
+	showOwner("owner-user-dir", "/tmp/go-user-dir")
+	show("chown-others", os.Chown("/etc/os-release", 1000, 1000) != nil, nil)
+	show("chgrp-own", os.Chown("/tmp/go-user", -1, 27), nil)
+	showOwner("owner-chgrp", "/tmp/go-user")
+	run("child-of-changed", exec.Command(self, "show-ids"))
+	// The record of a file goes with it: a new one of that name is made by the same user again
+	for _, n := range []string{"/tmp/go-user", "/tmp/go-user-dir", "/tmp/go-owned", "/home/user/go-owned"} {
+		os.Remove(n)
 	}
 }
 

@@ -41,6 +41,50 @@ static char **clean_env_for_system(char *const envp[]) {
     return new_env;
 }
 
+// "LD_PRELOAD=/usr/lib/libjemalloc.so.2": ld.so opens the libraries itself, before the hook is there,
+// and looked for them in Android's tree ("cannot be preloaded (cannot open shared object file)"). The
+// whole variable with the paths of the rootfs in it (malloc'ed), NULL when they are right already.
+static char *map_ld_preload(const char *entry) {
+    const char *list = entry + 11;
+    int wants = 0;
+    for (const char *p = list; *p && !wants;) {
+        p += strspn(p, ": ");
+        wants = p[0] == '/' && rootfs_prefix_len(p) == 0;
+        p += strcspn(p, ": ");
+    }
+    if (!wants || g_cortex_root[0] == '\0') return NULL;
+    size_t names = 1;
+    for (const char *p = list; *p; p++) names += *p == ':' || *p == ' ';
+    size_t size = strlen(entry) + names * (g_cortex_root_len + 32) + 1, used = 11;
+    char *out = (char *)malloc(size);
+    if (!out) return NULL;
+    memcpy(out, "LD_PRELOAD=", 12);
+    int changed = 0;
+    for (const char *p = list; *p;) {
+        size_t sep = strspn(p, ": "), len = strcspn(p + sep, ": ");
+        char path[PATH_MAX], buf[PATH_MAX];
+        const char *name = p + sep, *mapped = NULL;
+        if (len > 0 && len < sizeof(path) && name[0] == '/') {
+            memcpy(path, name, len);
+            path[len] = '\0';
+            mapped = rewrite_path_in_root(path, buf, sizeof(buf));
+            // Not in Ubuntu's files: one of Android's (or none at all), left as it is
+            if (strcmp(mapped, path) == 0 || cortex_libc_syscall(SYS_faccessat, AT_FDCWD, mapped, F_OK) != 0) mapped = NULL;
+        }
+        if (used + sep + (mapped ? strlen(mapped) : len) + 1 > size) {
+            free(out);
+            return NULL;
+        }
+        used = cortex_append(out, size, used, p, sep);
+        used = mapped ? cortex_append(out, size, used, mapped, strlen(mapped)) : cortex_append(out, size, used, name, len);
+        changed |= mapped != NULL;
+        p = name + len;
+    }
+    if (changed) return out;
+    free(out);
+    return NULL;
+}
+
 static char **prepare_cortex_env(char *const envp[], const char *real_exe) {
     init_cortex_hook();
     int count = 0;
@@ -120,6 +164,13 @@ static char **prepare_cortex_env(char *const envp[], const char *real_exe) {
         }
         if (envp[i][0] == 'C' && (strncmp(envp[i], "CORTEX_IDS=", 11) == 0 || strncmp(envp[i], "CORTEX_BECOME=", 14) == 0)) {
             continue;
+        }
+        if (has_preload && envp[i][0] == 'L' && strncmp(envp[i], "LD_PRELOAD=", 11) == 0) {
+            char *mapped = map_ld_preload(envp[i]);
+            if (mapped) {
+                new_env[dst++] = mapped;
+                continue;
+            }
         }
         new_env[dst++] = envp[i];
     }

@@ -82,12 +82,70 @@ static const uint32_t k_go_syscall6[7] = {
 #define GO_LDR_X5 0xf9401fe5u // ldr x5, [sp, #56]
 #define GO_CMN_X0_4095 0xb13ffc1fu
 
+// Go asks who it is with a call of its own, syscall.rawSyscallNoError (os.Getuid, #126; and its copies
+// in golang.org/x/sys/unix): three arguments loaded, three registers zeroed, the number loaded, "svc #0",
+// two results stored. The five instructions from the first zero to the call become a jump to cxgo_noerr
+// (gosys.c), which zeroes the registers itself, with where to come back in x17. Go's assembler wrote
+// the zeros in two ways: the order of the first two new instructions tells which way it was.
+#define GO_MAX_NOERR 8
+#define GO_NOERR_WORDS 5
+struct go_noerr {
+    int64_t off;  // of the first of the five, in the file
+    uint64_t v;   // its address
+    int movz;     // the zeros are "movz xN, #0" (Go 1.19), else "mov xN, xzr"
+};
+struct go_noerrs {
+    int n;
+    struct go_noerr at[GO_MAX_NOERR];
+};
+
+static void go_noerr_words(int movz, uint32_t *w) {
+    for (uint32_t k = 0; k < 3; k++) w[k] = (movz ? 0xd2800000u : 0xaa1f03e0u) | (3 + k); // mov x3..x5, #0
+    w[3] = 0xf94007e8u;                                                                   // ldr x8, [sp, #8]
+    w[4] = GO_SVC;
+}
+
+// What they become for the code at cave_v: "adr x17, <after>" and the load of the number (in the other
+// order for the other zeros), adrp x16, add x16, br x16. 0 when the code is out of reach (4 GB).
+static uint32_t go_adrp(uint32_t rd, uint64_t pc, uint64_t target, int *ok);
+static int go_noerr_jump(const struct go_noerr *s, uint64_t cave_v, uint32_t *w) {
+    uint64_t to = cave_v + GOSYS_NOERR_OFF;
+    int ok = 1, adr = s->movz ? 1 : 0;
+    w[adr] = 0x10000011u | (uint32_t)(GO_NOERR_WORDS - adr) << 5; // adr x17, #(words - adr) * 4
+    w[1 - adr] = 0xf94007e8u;
+    w[2] = go_adrp(16, s->v + 8, to, &ok);
+    w[3] = 0x91000210u | ((uint32_t)(to & 0xfff) << 10);
+    w[4] = GO_BR_X16;
+    return ok;
+}
+
+// Whether the eight instructions at p are rawSyscallNoError's from its last argument on: 1 as Go made
+// them, 2 with the jump; *movz as above
+static int go_is_noerr(const unsigned char *p, int *movz) {
+    if (rd32(p + 20) != 0xf90017e0u || rd32(p + 24) != 0xf9001be1u || rd32(p + 28) != 0xd65f03c0u) return 0; // str x0, str x1, ret
+    uint32_t plain[GO_NOERR_WORDS];
+    for (*movz = 0; *movz < 2; (*movz)++) {
+        go_noerr_words(*movz, plain);
+        int same = 1;
+        for (int k = 0; k < GO_NOERR_WORDS && same; k++) same = rd32(p + 4 * k) == plain[k];
+        if (same) return 1;
+        int adr = *movz ? 1 : 0;
+        if (rd32(p + 4 * adr) == (0x10000011u | (uint32_t)(GO_NOERR_WORDS - adr) << 5) && rd32(p + 4 * (1 - adr)) == 0xf94007e8u &&
+            (rd32(p + 8) & 0x9f00001fu) == 0x90000010u && (rd32(p + 12) & 0xffc003ffu) == 0x91000210u && rd32(p + 16) == GO_BR_X16)
+            return 2;
+    }
+    return 0;
+}
+
 // Where Syscall6 makes its call: the file offset of the instruction after the seven loads (the
-// "svc #0", or the branch that replaced it). *found counts the places; the first is returned.
-static int64_t go_find_syscall6(int fd, const struct go_ph *ph, int n, int *found) {
+// "svc #0", or the branch that replaced it). *found counts the places; the first is returned. And
+// where the calls without an error are (above).
+static int64_t go_find_syscall6(int fd, const struct go_ph *ph, int n, int *found, struct go_noerrs *noerrs) {
     int64_t first = -1;
     *found = 0;
-    enum { CHUNK = 1 << 20, KEEP = 36 };
+    noerrs->n = 0;
+    int64_t last = -1;
+    enum { CHUNK = 1 << 20, KEEP = 44 }; // the longest of the two
     unsigned char *buf = (unsigned char *)malloc(CHUNK + KEEP);
     if (!buf) return -1;
     for (int i = 0; i < n; i++) {
@@ -97,8 +155,18 @@ static int64_t go_find_syscall6(int fd, const struct go_ph *ph, int n, int *foun
             uint64_t want = ph[i].filesz - pos;
             if (want > CHUNK + KEEP) want = CHUNK + KEEP;
             ssize_t got = pread(fd, buf, (size_t)want, (off_t)(ph[i].offset + pos));
-            if (got <= KEEP) break;
+            if (got < 36) break;
             for (ssize_t o = 0; o + 36 <= got; o += 4) {
+                if (rd32(buf + o) == 0xf9400be0u && o + 44 <= got && rd32(buf + o + 4) == 0xf9400fe1u &&
+                    rd32(buf + o + 8) == 0xf94013e2u) { // ldr x0, [sp, #16]; ldr x1, [sp, #24]; ldr x2, [sp, #32]
+                    int movz = 0;
+                    if (go_is_noerr(buf + o + 12, &movz) && noerrs->n < GO_MAX_NOERR) {
+                        uint64_t at = pos + (uint64_t)o + 12;
+                        int seen = noerrs->n > 0 && noerrs->at[noerrs->n - 1].off == (int64_t)(ph[i].offset + at);
+                        if (!seen) noerrs->at[noerrs->n++] = (struct go_noerr){ (int64_t)(ph[i].offset + at), ph[i].vaddr + at, movz };
+                    }
+                    continue;
+                }
                 if (rd32(buf + o) != k_go_syscall6[0]) continue;
                 int same = 1;
                 for (int k = 1; k < 5 && same; k++) same = rd32(buf + o + 4 * k) == k_go_syscall6[k];
@@ -108,11 +176,14 @@ static int64_t go_find_syscall6(int fd, const struct go_ph *ph, int n, int *foun
                 int far = (rd32(buf + o + 20) & 0x9f00001fu) == 0x90000010u && (rd32(buf + o + 24) & 0xffc003ffu) == 0x91000210u &&
                           rd32(buf + o + 28) == GO_BR_X16;
                 if (!plain && !far) continue;
-                if (*found == 0) first = (int64_t)(ph[i].offset + pos + (uint64_t)o + 28);
+                int64_t at = (int64_t)(ph[i].offset + pos + (uint64_t)o + 28);
+                if (*found > 0 && at == last) continue; // in both chunks
+                if (*found == 0) first = at;
+                last = at;
                 (*found)++;
             }
             if (pos + (uint64_t)got >= ph[i].filesz) break;
-            pos += (uint64_t)got - (KEEP - 4); // the next chunk starts where the last place of this could begin, no place is split or counted twice
+            pos += (uint64_t)got - (KEEP - 4); // the next chunk starts where the last place of this could begin: none is split
         }
     }
     free(buf);
@@ -336,9 +407,17 @@ static int go_own_segment(int fd, const struct go_ph *ph, int n, const struct st
 
 // Gives the program its old segments and call back: the added code is zeroed (or cut off the end of the
 // file), the data segment is shortened, the instruction is a "svc #0" again.
-static int go_undo(int wfd, struct go_ph *ph, int cave_seg, const struct gosys_trailer *tr, int64_t site_off) {
+static int go_undo(int wfd, struct go_ph *ph, int cave_seg, const struct gosys_trailer *tr, int64_t site_off,
+                   const struct go_noerrs *noerrs) {
     uint64_t cave_off = ph[cave_seg].offset + ph[cave_seg].filesz - tr->total_size;
     unsigned char word[4];
+    for (int i = 0; i < noerrs->n; i++) {
+        uint32_t w[GO_NOERR_WORDS];
+        unsigned char b[GO_NOERR_WORDS * 4];
+        go_noerr_words(noerrs->at[i].movz, w);
+        for (int k = 0; k < GO_NOERR_WORDS; k++) wr32(b + 4 * k, w[k]);
+        if (go_pwrite_all(wfd, b, sizeof(b), (uint64_t)noerrs->at[i].off) != 0) return -1;
+    }
     if (tr->reserved & GO_FAR) {
         // A far connection took the two loads before the call as well
         unsigned char three[12];
@@ -406,9 +485,30 @@ static int go_connect(uint64_t cave_v, uint64_t site_v, struct go_conn *c) {
     return ok && c->to_entry ? 2 : 0;
 }
 
-// The call site's new instructions: the branch, or the three of a far connection
-static int go_write_site(int wfd, const struct go_conn *cn, uint64_t site_off) {
+// Whether the calls without an error jump to the code at cave_v already
+static int go_noerrs_done(int fd, const struct go_noerrs *noerrs, uint64_t cave_v) {
+    for (int i = 0; i < noerrs->n; i++) {
+        uint32_t w[GO_NOERR_WORDS];
+        unsigned char b[GO_NOERR_WORDS * 4];
+        if (!go_noerr_jump(&noerrs->at[i], cave_v, w)) continue;
+        if (pread(fd, b, sizeof(b), (off_t)noerrs->at[i].off) != (ssize_t)sizeof(b)) return 0;
+        for (int k = 0; k < GO_NOERR_WORDS; k++)
+            if (rd32(b + 4 * k) != w[k]) return 0;
+    }
+    return 1;
+}
+
+// The call sites' new instructions: the jumps of the calls without an error, then the branch of Syscall6,
+// or the three of a far connection
+static int go_write_site(int wfd, const struct go_conn *cn, uint64_t site_off, const struct go_noerrs *noerrs, uint64_t cave_v) {
     unsigned char w[12];
+    for (int i = 0; i < noerrs->n; i++) {
+        uint32_t j[GO_NOERR_WORDS];
+        unsigned char b[GO_NOERR_WORDS * 4];
+        if (!go_noerr_jump(&noerrs->at[i], cave_v, j)) continue;
+        for (int k = 0; k < GO_NOERR_WORDS; k++) wr32(b + 4 * k, j[k]);
+        if (go_pwrite_all(wfd, b, sizeof(b), (uint64_t)noerrs->at[i].off) != 0) return -1;
+    }
     if (!cn->far) {
         wr32(w, cn->site[2]);
         return go_pwrite_all(wfd, w, 4, site_off);
@@ -430,7 +530,8 @@ static int prepare_go_program(int fd, const char *path, const struct stat *st) {
     if (machine != EM_AARCH64 || (etype != GO_ET_EXEC && etype != GO_ET_DYN)) return 0;
 
     int found = 0;
-    int64_t site_off = go_find_syscall6(fd, ph, n, &found);
+    struct go_noerrs noerrs;
+    int64_t site_off = go_find_syscall6(fd, ph, n, &found, &noerrs);
     if (found != 1) return 0; // not a Go of 1.19 or newer (or its function is not there once)
 
     // The loadable segments, by address
@@ -491,7 +592,7 @@ static int prepare_go_program(int fd, const char *path, const struct stat *st) {
             if (wfd < 0) {
                 rc = -1;
             } else {
-                rc = go_undo(wfd, ph, cave_seg, &tr, site_off);
+                rc = go_undo(wfd, ph, cave_seg, &tr, site_off, &noerrs);
                 changed = rc == 0;
             }
         }
@@ -519,6 +620,7 @@ static int prepare_go_program(int fd, const char *path, const struct stat *st) {
             size_t len = (3 - from) * 4;
             site_ok = pread(fd, cur, len, (off_t)site_off - (off_t)(2 - from) * 4) == (ssize_t)len;
             for (size_t k = from; site_ok && k < 3; k++) site_ok = rd32(cur + (k - from) * 4) == cn.site[k];
+            site_ok = site_ok && go_noerrs_done(fd, &noerrs, cave_v);
         }
         if (same && site_ok) goto done;
 
@@ -529,12 +631,12 @@ static int prepare_go_program(int fd, const char *path, const struct stat *st) {
         }
         if (same) {
             // The code is there, only the branch is not (a patch that was cut short)
-            rc = go_write_site(wfd, &cn, (uint64_t)site_off);
+            rc = go_write_site(wfd, &cn, (uint64_t)site_off, &noerrs, cave_v);
             changed = rc == 0;
             goto done;
         }
         // An older code, or other strings: back to the plain program, then patch again
-        if (go_undo(wfd, ph, cave_seg, &tr, site_off) != 0) {
+        if (go_undo(wfd, ph, cave_seg, &tr, site_off, &noerrs) != 0) {
             rc = -1;
             goto done;
         }
@@ -647,7 +749,7 @@ static int prepare_go_program(int fd, const char *path, const struct stat *st) {
         wr32(word, ph[text].flags | GO_PF_X);
         rc = go_pwrite_all(wfd, word, 4, ph[text].pos + 4);
     }
-    if (rc == 0) rc = go_write_site(wfd, &cn, (uint64_t)site_off);
+    if (rc == 0) rc = go_write_site(wfd, &cn, (uint64_t)site_off, &noerrs, cave_v);
     changed = rc == 0;
 
 done:

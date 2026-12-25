@@ -15,7 +15,7 @@
 #include <stdint.h>
 
 #ifndef GOSYS_VERSION
-#define GOSYS_VERSION 8u  // raised when the code or its header changes: patched programs are patched again
+#define GOSYS_VERSION 9u  // raised when the code or its header changes: patched programs are patched again
 #endif
 
 // The scratch memory for rewritten paths: a small state area and 64 slots, in zero-filled memory the
@@ -30,6 +30,7 @@
 #define GOSYS_SLOTS 64u
 #define GOSYS_SLOT_SIZE 32768u  // two paths (4K each), an argv array (8K), an environment array (16K)
 #define GOSYS_STATE_SIZE 1024u  // [4] rewriting mode, [8] execve calls on their way, [64 + 8 * slot] who has the slot (0: nobody)
+#define GOSYS_STATE_IDS 576u    // and the program's ids (struct sid_state, static_ids.h)
 #define GOSYS_SCRATCH_SIZE (GOSYS_STATE_SIZE + GOSYS_SLOTS * GOSYS_SLOT_SIZE)
 
 #define GOSYS_THUNK_BYTES 64u   // room for the small code that connects a call site to the code

@@ -564,6 +564,153 @@ int posix_spawn_file_actions_addclosefrom_np(posix_spawn_file_actions_t *file_ac
     return orig_addclosefrom(file_actions, cur);
 }
 
+// ---- Paths in the file actions of posix_spawn() ----------------------------------------------
+// The child of glibc's posix_spawn() opens files and changes its directory with system calls of its own,
+// past open() and chdir() above: their paths are mapped when the action is added. libuv does so for a
+// program that is started in a directory (1.53 and newer), and Rust's standard library: Neovim's plugin and
+// language server installations failed with ENOENT (#130).
+
+// One action as glibc keeps it (posix/spawn_int.h). The two that matter here have had their numbers since
+// glibc 2.29; spawn_actions_known() looks whether this C library does the same before anything is read.
+struct spawn_action {
+    int tag;
+    union {
+        struct {
+            int fd;
+            char *path;
+            int oflag;
+            mode_t mode;
+        } open;
+        struct {
+            int fd;
+            int newfd;
+        } dup2;
+        char *chdir_path;
+        int fchdir_fd;
+    } u;
+};
+enum { SPAWN_ACTION_DUP2 = 1, SPAWN_ACTION_OPEN = 2, SPAWN_ACTION_CHDIR = 3, SPAWN_ACTION_FCHDIR = 4 };
+
+typedef int (*spawn_addpath_f_type)(posix_spawn_file_actions_t *, const char *);
+typedef int (*spawn_addfd_f_type)(posix_spawn_file_actions_t *, int);
+
+static spawn_addpath_f_type real_addchdir(void) {
+    static spawn_addpath_f_type orig = NULL;
+    if (!orig) orig = (spawn_addpath_f_type)dlsym(RTLD_NEXT, "posix_spawn_file_actions_addchdir_np");
+    if (!orig) orig = (spawn_addpath_f_type)dlsym(RTLD_NEXT, "posix_spawn_file_actions_addchdir");
+    return orig;
+}
+
+static int spawn_actions_known(void) {
+    static int known = -1;
+    int k = __atomic_load_n(&known, __ATOMIC_RELAXED);
+    if (k >= 0) return k;
+    k = 0;
+    spawn_addpath_f_type add_chdir = real_addchdir();
+    spawn_addfd_f_type add_fchdir = (spawn_addfd_f_type)dlsym(RTLD_NEXT, "posix_spawn_file_actions_addfchdir_np");
+    posix_spawn_file_actions_t fa;
+    if (add_chdir && add_fchdir && posix_spawn_file_actions_init(&fa) == 0) {
+        if (add_fchdir(&fa, 7) == 0 && add_chdir(&fa, "/x") == 0 && fa.__used == 2) {
+            const struct spawn_action *a = (const struct spawn_action *)fa.__actions;
+            k = a[0].tag == SPAWN_ACTION_FCHDIR && a[0].u.fchdir_fd == 7 &&
+                a[1].tag == SPAWN_ACTION_CHDIR && strcmp(a[1].u.chdir_path, "/x") == 0;
+        }
+        posix_spawn_file_actions_destroy(&fa);
+    }
+    __atomic_store_n(&known, k, __ATOMIC_RELAXED);
+    return k;
+}
+
+// Whether an action changes the child's directory
+static int spawn_actions_change_dir(const posix_spawn_file_actions_t *file_actions) {
+    if (!file_actions || file_actions->__used <= 0 || !spawn_actions_known()) return 0;
+    const struct spawn_action *a = (const struct spawn_action *)file_actions->__actions;
+    for (int i = 0; i < file_actions->__used; i++) {
+        if (a[i].tag == SPAWN_ACTION_CHDIR || a[i].tag == SPAWN_ACTION_FCHDIR) return 1;
+    }
+    return 0;
+}
+
+// Puts dir/path (path alone when it is absolute) in dir
+static int spawn_dir_enter(char *dir, size_t size, const char *path) {
+    size_t len = path[0] == '/' ? 0 : strlen(dir);
+    size_t add = strlen(path);
+    if (len + add + 2 > size) return 0;
+    if (len > 0 && dir[len - 1] != '/') dir[len++] = '/';
+    memcpy(dir + len, path, add + 1);
+    return 1;
+}
+
+// The directory the actions leave the child in, in which it looks for a relative program path: 1 with a path
+// in dir, 0 when they do not change it (or it cannot be told)
+static int spawn_actions_dir(const posix_spawn_file_actions_t *file_actions, char *dir, size_t size) {
+    if (!spawn_actions_change_dir(file_actions)) return 0;
+    static char *(*orig_getcwd)(char *, size_t) = NULL;
+    if (!orig_getcwd) orig_getcwd = (char *(*)(char *, size_t))dlsym(RTLD_NEXT, "getcwd");
+    if (!orig_getcwd || !orig_getcwd(dir, size)) return 0;
+    const struct spawn_action *a = (const struct spawn_action *)file_actions->__actions;
+    for (int i = 0; i < file_actions->__used; i++) {
+        if (a[i].tag == SPAWN_ACTION_CHDIR) {
+            if (!spawn_dir_enter(dir, size, a[i].u.chdir_path)) return 0;
+        } else if (a[i].tag == SPAWN_ACTION_FCHDIR) {
+            // The descriptor may be one that the actions before made
+            int fd = a[i].u.fchdir_fd;
+            const char *opened = NULL;
+            for (int k = i - 1; k >= 0 && !opened; k--) {
+                if (a[k].tag == SPAWN_ACTION_DUP2 && a[k].u.dup2.newfd == fd) fd = a[k].u.dup2.fd;
+                else if (a[k].tag == SPAWN_ACTION_OPEN && a[k].u.open.fd == fd) opened = a[k].u.open.path;
+            }
+            char link[48];
+            if (!opened) {
+                snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+                ssize_t n = cortex_libc_syscall(SYS_readlinkat, AT_FDCWD, link, dir, size - 1);
+                if (n <= 0 || (size_t)n >= size - 1 || dir[0] != '/') return 0;
+                dir[n] = '\0';
+            } else if (!spawn_dir_enter(dir, size, opened)) {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+// The path for an action that is added after those of file_actions. A relative path is the kernel's to follow
+// in the child when an action before it changes the directory.
+static const char *spawn_action_path(const posix_spawn_file_actions_t *file_actions, const char *path, char *buf, size_t size) {
+    init_cortex_hook();
+    if (path[0] != '/' && spawn_actions_change_dir(file_actions)) return path;
+    return rewrite_path(path, buf, size);
+}
+
+int posix_spawn_file_actions_addopen(posix_spawn_file_actions_t *__restrict file_actions, int fd,
+                                     const char *__restrict path, int oflag, mode_t mode) {
+    static int (*orig_addopen)(posix_spawn_file_actions_t *, int, const char *, int, mode_t) = NULL;
+    if (!orig_addopen) {
+        orig_addopen = (int (*)(posix_spawn_file_actions_t *, int, const char *, int, mode_t))dlsym(RTLD_NEXT, "posix_spawn_file_actions_addopen");
+    }
+    if (!orig_addopen) return ENOSYS;
+    char buf[PATH_MAX];
+    const char *target = spawn_action_path(file_actions, path, buf, sizeof(buf));
+    if (target[0] == '/' || !spawn_actions_change_dir(file_actions)) {
+        int nofollow = oflag & O_NOFOLLOW;
+        target = (oflag & O_ACCMODE) == O_RDONLY && !(oflag & O_TRUNC) ? hl_to_read(AT_FDCWD, target, nofollow, buf)
+                                                                    : hl_before_change(AT_FDCWD, target, nofollow, buf);
+    }
+    return orig_addopen(file_actions, fd, target, oflag, mode);
+}
+
+int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t *__restrict file_actions, const char *__restrict path) {
+    spawn_addpath_f_type orig = real_addchdir();
+    if (!orig) return ENOSYS;
+    char buf[PATH_MAX];
+    return orig(file_actions, spawn_action_path(file_actions, path, buf, sizeof(buf)));
+}
+
+// The name POSIX.1-2024 gave it, which libuv asks dlsym() for first
+int posix_spawn_file_actions_addchdir(posix_spawn_file_actions_t *__restrict file_actions, const char *__restrict path) {
+    return posix_spawn_file_actions_addchdir_np(file_actions, path);
+}
+
 static int close_range_all(unsigned int first, unsigned int last, int flags) {
     static int (*orig_close_range)(unsigned int, unsigned int, int) = NULL;
     if (!orig_close_range) {
@@ -722,6 +869,22 @@ static long syscall_map_path(unsigned long arg, char *buf, size_t bufsz) {
     return (long)rewrite_path_in_root(p, buf, bufsz);
 }
 
+// A call that names a file while there are emulated hard links (shared_links.c)
+static __attribute__((noinline)) long syscall_with_links(long number, long *a) {
+    char buf[PATH_MAX];
+    long r;
+    if (hl_raw_before(number, a, buf, &r)) {
+        if (r < 0) errno = (int)-r;
+        return r < 0 ? -1 : r;
+    }
+    dev_t dev = 0;
+    ino_t ino = 0;
+    const int gone = hl_raw_gone(number, a, &dev, &ino);
+    r = call_orig_syscall(number, (unsigned long)a[0], (unsigned long)a[1], (unsigned long)a[2], (unsigned long)a[3], (unsigned long)a[4], (unsigned long)a[5]);
+    if (r == 0 && gone) unregister_emulated_hardlink(dev, ino);
+    return hl_raw_after(number, a, r);
+}
+
 long syscall(long number, ...) {
     va_list ap;
     va_start(ap, number);
@@ -751,6 +914,17 @@ long syscall(long number, ...) {
 #if defined(__NR_link)
     if (number == __NR_link) {
         return (long)link((const char *)arg1, (const char *)arg2);
+    }
+#endif
+
+    // Starting a program: as execve() does, not the kernel's (which finds Android's /bin, may not start
+    // a file of the app's storage, and takes /proc/self/exe for Cortex's runner)
+    if (number == SYS_execve) {
+        return (long)execve((const char *)arg1, (char *const *)arg2, (char *const *)arg3);
+    }
+#ifdef SYS_execveat
+    if (number == SYS_execveat) {
+        return (long)execveat((int)arg1, (const char *)arg2, (char *const *)arg3, (char *const *)arg4, (int)arg5);
     }
 #endif
 
@@ -960,6 +1134,7 @@ long syscall(long number, ...) {
             if (paths & 2u) arg2 = syscall_map_path(arg2, paths & 1u ? b1 : b0, sizeof(b0));
             if (paths & 4u) arg3 = syscall_map_path(arg3, b1, sizeof(b1));
             if (paths & 8u) arg4 = syscall_map_path(arg4, b1, sizeof(b1));
+            if (hardlinks_maybe_any()) return syscall_with_links(number, (long[]){ (long)arg1, (long)arg2, (long)arg3, (long)arg4, (long)arg5, (long)arg6 });
             return call_orig_syscall(number, arg1, arg2, arg3, arg4, arg5, arg6);
         }
     }

@@ -314,6 +314,107 @@ once=$(hash_of "$root/usr/bin/gotest")
 via_hook "/usr/bin/gotest" >/dev/null
 check "starting it again does not change it" test "$(hash_of "$root/usr/bin/gotest")" = "$once"
 
+echo "== who the program is, and who owns the files (#126)"
+# As on a phone: a user of its own that the kernel knows and Ubuntu does not (a root file system that
+# this user owns, when the test runs as root)
+idroot=$work/idroot
+cp -a "$root" "$idroot"
+printf 'root:x:0:0:root:/root:/bin/bash\ncortex:x:1000:1000::/home/user:/bin/bash\n' > "$idroot/etc/passwd"
+as_app=()
+if [ "$(id -u)" = 0 ] && command -v setpriv >/dev/null 2>&1; then
+  as_app=(setpriv --reuid 10234 --regid 10234 --clear-groups)
+  chown -R 10234:10234 "$idroot"
+  chmod 755 "$work"
+fi
+cp "$work/gotest" "$idroot/usr/bin/gotest"
+"$work/gopatch" "$idroot" "$idroot/usr/bin/gotest" >/dev/null
+raw_ids() { # CORTEX_IDS=... or nothing
+  (cd "$idroot/home/user" && "${as_app[@]}" env -i CORTEX_ROOT="$idroot" PATH=/usr/bin:/bin "$@" timeout 120 "$idroot/usr/bin/gotest" ids 2>&1)
+}
+cat > "$work/ids.want" <<'EOF'
+start=0 0 0 0 [0]
+user=root /root
+owner=0:0 open 0:0
+owner-home=1000:1000 open 1000:1000
+owner-home-relative=1000:1000 open 1000:1000
+owner-relative=0:0 open 0:0
+chown=<nil>
+owner-chowned=33:34 open 33:34
+fchown=<nil>
+owner-fchowned=0:7 open 0:7
+lchown-back=<nil>
+owner-back=0:0 open 0:0
+chown-missing=true
+child=shown=1000 1000 1000 1000 [1000 27] exit=0
+parent=0 0 0 0 [0]
+child-plain=shown=0 0 0 0 [0] exit=0
+child-own-env=shown=0 0 0 0 [0] exit=0
+setgroups=<nil>
+setgid=<nil>
+setuid=<nil>
+changed=1000 1000 1000 1000 [1000 27 5]
+setuid-back=operation not permitted
+owner-user=1000:1000 open 1000:1000
+owner-user-dir=1000:1000 open 1000:1000
+chown-others=true
+chgrp-own=<nil>
+owner-chgrp=1000:27 open 1000:27
+child-of-changed=shown=1000 1000 1000 1000 [1000 27 5] exit=0
+EOF
+retrying raw_ids | grep -v "cannot be preloaded" | diff -u "$work/ids.want" - > "$work/diff.out" 2>&1
+check "a Go program is root of the rootfs, may be another user, and sees and sets the owners of files" test ! -s "$work/diff.out"
+[ -s "$work/diff.out" ] && sed 's/^/        /' "$work/diff.out" | head -40
+out=$(retrying raw_ids CORTEX_IDS=1000,1000,1000:1000,1000,1000:1000,27 | sed -n 1,2p)
+check "and the user it was started as (CORTEX_IDS)" test "$out" = "start=1000 1000 1000 1000 [1000 27]
+user=cortex /home/user"
+# A static C program, through the runner: what it starts is who it is by then, whatever its environment says
+cat > "$work/idexec.c" <<'EOF'
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+static void start(void) {
+    int st;
+    pid_t p = fork();
+    if (p == 0) {
+        execl("/usr/bin/bash", "bash", "-c", "echo $UID $EUID", (char *)0);
+        _exit(1);
+    }
+    waitpid(p, &st, 0);
+}
+int main(void) {
+    start();
+    setenv("CORTEX_IDS", "5,5,5:5,5,5", 1);
+    start();
+    if (setgid(1000) || setuid(1000)) return 1;
+    start();
+    unsetenv("CORTEX_IDS");
+    start();
+    return 0;
+}
+EOF
+# shellcheck disable=SC2086
+runner_flags="-std=gnu11 -ffreestanding -fno-builtin -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -fvisibility=hidden -O2 -mgeneral-regs-only -fPIC -shared -nostdlib -Wl,-e,_start -Wl,-Bsymbolic -Wl,--no-undefined -Wl,-z,max-page-size=16384"
+if aarch64-linux-gnu-gcc $runner_flags -w -o "$idroot/libcortex-exec.so" "$here/app/src/main/cpp/cortex-exec.c" &&
+   aarch64-linux-gnu-gcc -O2 -static -o "$idroot/usr/bin/idexec" "$work/idexec.c"; then
+  raw_idexec() {
+    (cd "$idroot/home/user" && "${as_app[@]}" env -i CORTEX_ROOT="$idroot" PATH=/usr/bin:/bin CORTEX_EXEC_BIN="$idroot/usr/bin/idexec" timeout 120 "$idroot/libcortex-exec.so" idexec 2>&1)
+  }
+  out=$(retrying raw_idexec | grep -v "cannot be preloaded")
+  check "a static C program's ids are those of the programs it starts" test "$out" = "0 0
+0 0
+1000 1000
+1000 1000"
+  [ "$out" = "0 0
+0 0
+1000 1000
+1000 1000" ] || echo "$out" | sed 's/^/        /'
+else
+  bad "the static C program or the runner did not build"
+fi
+rm -rf "$idroot"
+
 echo "== a Go program built for Android (GOOS=android)"
 # Its file is a PIE that asks for Android's own linker (/system/bin/linker64), so it looks like a
 # dynamic program to the kernel and to the hook, though it has no C library and makes its own system

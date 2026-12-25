@@ -101,6 +101,7 @@ static void *cortex_next(void *own, const char *name) {
 #include "hook/paths.c"
 #include "hook/hardlinks.c"
 #include "hook/ids.c"
+#include "hook/shared_links.c"
 #include "hook/signals.c"
 #include "hook/setup.c"
 #include "hook/openat2_walk.c"

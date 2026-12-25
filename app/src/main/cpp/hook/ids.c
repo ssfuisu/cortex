@@ -273,30 +273,9 @@ static int ids_setgroups(size_t n, const gid_t *list) {
 
 // --- Owners ----------------------------------------------------------------------------------
 
-#define CORTEX_OW_MAGIC 0x6e774f43u // "COwn"
-#define CORTEX_OW_VERSION 1u
-#define CORTEX_OW_SLOTS 8192u      // a power of two
-#define CORTEX_OW_MAX_USED 6144u   // at most 3/4 full
-#define CORTEX_OW_EMPTY 0u
-#define CORTEX_OW_USED 1u
-#define CORTEX_OW_DELETED 2u
-
-typedef struct {
-    uint64_t dev, ino;
-    uint32_t uid, gid;
-    uint32_t state;
-    uint32_t pad;
-} cortex_ow_slot_t;
-
-typedef struct {
-    uint32_t magic, version;
-    uint32_t seq;                  // odd while a writer changes the table
-    uint32_t used, deleted;
-    uint32_t pad[11];
-    cortex_ow_slot_t slots[CORTEX_OW_SLOTS];
-} cortex_ow_table_t;
-
-#define CORTEX_OW_MAP_SIZE ((sizeof(cortex_ow_table_t) + 0xffff) & ~(size_t)0xffff)
+// Its layout, and how it is read and written (shared with the code of static programs)
+#define CORTEX_OW_YIELD() sched_yield()
+#include "../owners_table.h"
 
 static cortex_ow_table_t *g_ow_table = NULL;
 static long g_ow_next_try = 0;
@@ -311,7 +290,7 @@ static size_t ow_table_path(char *buf, size_t size) {
     init_cortex_hook();
 #endif
     if (g_cortex_root_len == 0) return 0;
-    static const char rel[] = "/var/lib/cortex/owners";
+    static const char rel[] = CORTEX_OW_REL_PATH;
     if (g_cortex_root_len + sizeof(rel) > size) return 0;
     memcpy(buf, g_cortex_root, g_cortex_root_len);
     memcpy(buf + g_cortex_root_len, rel, sizeof(rel));
@@ -405,12 +384,6 @@ static cortex_ow_table_t *ow_table(int create) {
     return t;
 }
 
-static uint32_t ow_hash(uint64_t dev, uint64_t ino) {
-    uint64_t h = (dev * 0x9e3779b97f4a7c15ULL) ^ (ino * 0xc2b2ae3d27d4eb4fULL);
-    h ^= h >> 29;
-    return (uint32_t)h & (CORTEX_OW_SLOTS - 1);
-}
-
 // Whether some file has an owner of its own: a stat() of everything else stops here
 static int ow_maybe_any(void) {
     cortex_ow_table_t *t = ow_table(0);
@@ -419,39 +392,11 @@ static int ow_maybe_any(void) {
 
 static int ow_get(uint64_t dev, uint64_t ino, uid_t *uid, gid_t *gid) {
     if (!ow_maybe_any()) return 0;
-    cortex_ow_table_t *t = g_ow_table;
-    // Writers hold the table for a moment; a sequence that stays odd is one a writer left when it
-    // died (the next writer repairs it): after a while the table is read as it is
-    for (int attempt = 0; attempt < 4096; attempt++) {
-        uint32_t seq = __atomic_load_n(&t->seq, __ATOMIC_ACQUIRE);
-        int last = attempt == 4095;
-        if ((seq & 1) && !last) {
-            if ((attempt & 63) == 63) sched_yield();
-            continue;
-        }
-        int found = 0;
-        uint32_t u = 0, g = 0;
-        uint32_t i = ow_hash(dev, ino);
-        for (uint32_t n = 0; n < CORTEX_OW_SLOTS; n++, i = (i + 1) & (CORTEX_OW_SLOTS - 1)) {
-            const cortex_ow_slot_t *s = &t->slots[i];
-            uint32_t state = __atomic_load_n(&s->state, __ATOMIC_RELAXED);
-            if (state == CORTEX_OW_EMPTY) break;
-            if (state == CORTEX_OW_USED && s->dev == dev && s->ino == ino) {
-                u = s->uid;
-                g = s->gid;
-                found = 1;
-                break;
-            }
-        }
-        __atomic_thread_fence(__ATOMIC_ACQUIRE);
-        if (!last && __atomic_load_n(&t->seq, __ATOMIC_RELAXED) != seq) continue;
-        if (found) {
-            *uid = (uid_t)u;
-            *gid = (gid_t)g;
-        }
-        return found;
-    }
-    return 0;
+    uint32_t u, g;
+    if (!ow_table_get(g_ow_table, dev, ino, &u, &g)) return 0;
+    *uid = (uid_t)u;
+    *gid = (gid_t)g;
+    return 1;
 }
 
 static int ow_lock_file(void) {
@@ -488,46 +433,8 @@ static void ow_put_for(uint64_t dev, uint64_t ino, uid_t uid, gid_t gid, uid_t d
         errno = saved_errno;
         return;
     }
-    // A writer that died while it wrote left the sequence odd: make it even again
-    if (t->seq & 1) __atomic_store_n(&t->seq, t->seq + 1, __ATOMIC_RELEASE);
-    __atomic_store_n(&t->seq, t->seq + 1, __ATOMIC_RELEASE);
-    __atomic_thread_fence(__ATOMIC_SEQ_CST);
-    uint32_t i = ow_hash(dev, ino);
-    cortex_ow_slot_t *free_slot = NULL;
-    cortex_ow_slot_t *hit = NULL;
-    for (uint32_t n = 0; n < CORTEX_OW_SLOTS; n++, i = (i + 1) & (CORTEX_OW_SLOTS - 1)) {
-        cortex_ow_slot_t *s = &t->slots[i];
-        if (s->state == CORTEX_OW_EMPTY) {
-            if (!free_slot) free_slot = s;
-            break;
-        }
-        if (s->state == CORTEX_OW_DELETED) {
-            if (!free_slot) free_slot = s;
-            continue;
-        }
-        if (s->dev == dev && s->ino == ino) {
-            hit = s;
-            break;
-        }
-    }
-    if (hit) {
-        if (set) {
-            hit->uid = (uint32_t)uid;
-            hit->gid = (uint32_t)gid;
-        } else {
-            __atomic_store_n(&hit->state, CORTEX_OW_DELETED, __ATOMIC_RELAXED);
-            t->used--;
-            t->deleted++;
-        }
-    } else if (set && free_slot && t->used < CORTEX_OW_MAX_USED) {
-        if (free_slot->state == CORTEX_OW_DELETED) t->deleted--;
-        free_slot->dev = dev;
-        free_slot->ino = ino;
-        free_slot->uid = (uint32_t)uid;
-        free_slot->gid = (uint32_t)gid;
-        __atomic_store_n(&free_slot->state, CORTEX_OW_USED, __ATOMIC_RELAXED);
-        t->used++;
-    }
+    ow_table_begin(t);
+    ow_table_put(t, dev, ino, (uint32_t)uid, (uint32_t)gid, set);
     // Many removals leave long chains of deleted slots: rebuild the table in place
     if (t->deleted > CORTEX_OW_SLOTS / 4) {
         static cortex_ow_slot_t live[CORTEX_OW_MAX_USED];
@@ -544,8 +451,7 @@ static void ow_put_for(uint64_t dev, uint64_t ino, uid_t uid, gid_t gid, uid_t d
         t->used = n_live;
         t->deleted = 0;
     }
-    __atomic_thread_fence(__ATOMIC_SEQ_CST);
-    __atomic_store_n(&t->seq, t->seq + 1, __ATOMIC_RELEASE);
+    ow_table_end(t);
     syscall(SYS_close, fd);
     pthread_mutex_unlock(&g_ow_lock);
     errno = saved_errno;
@@ -669,6 +575,11 @@ static int ow_presented_at(int dirfd, const char *path, int flags, struct stat *
     return ow_presented_at_for(dirfd, path, flags, st, 0, 0);
 }
 
+// A file with more names is one file for chown() too (shared_links.c): the path of the names' own file, and what
+// the file is once its owner is about to change
+static const char *hl_chown_path(int dirfd, const char *path, int flags, char *buf);
+static void hl_before_chown(int dirfd, const char *path, int flags, struct stat *real);
+
 // chown() and its relatives: root records the new owner of a file of the app; an ordinary user may
 // only give its own files to a group it is in, as on Linux. A file that is not the app's (Android's
 // /dev, /sdcard) has an owner the kernel tells: there is nothing to record. (path NULL: dirfd is
@@ -700,11 +611,14 @@ static int record_chown(int dirfd, const char *path, uid_t owner, gid_t group, i
     int ret = path ? ow_real_fstatat(dirfd, path, &real, flags) : ow_real_fstat(dirfd, &real);
     if (ret != 0 || real.st_uid != g_app_uid) return 0;
     if (new_uid == st.st_uid && new_gid == st.st_gid) return 0;
+    hl_before_chown(dirfd, path, flags, &real);
     ow_put_for((uint64_t)real.st_dev, (uint64_t)real.st_ino, new_uid, new_gid, def_u, def_g, 1);
     return 0;
 }
 
 static int fake_chown(int dirfd, const char *path, uid_t owner, gid_t group, int flags) {
+    char own[PATH_MAX];
+    if (path) path = hl_chown_path(dirfd, path, flags, own);
     return CORTEX_KEEP_ERRNO(record_chown(dirfd, path, owner, group, flags));
 }
 

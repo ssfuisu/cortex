@@ -5,7 +5,8 @@
 // process of the rootfs.
 
 // Emulated hard links. Android does not let apps create hard links, so link() falls back to a copy
-// (cortex_emulate_hardlinkat). Programs that check the result through the link count, such as the
+// (cortex_emulate_hardlinkat). The copies stay copies while nobody changes them; the first change of one
+// makes it the file of all of its names (shared_links.c, #129). Programs that check the result through the link count, such as the
 // lock files of shadow (link(file.PID, file.lock), then stat(file.PID).st_nlink == 2), and those
 // that look for files linked to each other (tar, rsync -H, du, find -samefile), are shown what a
 // real link would give: every copy of one emulated link reports the inode number of the original
@@ -38,14 +39,20 @@ typedef struct {
     uint64_t group_dev, group_ino; // the original, whose inode number every copy reports
     uint32_t state;
     uint32_t nlink;                // copies in the group
-    uint32_t pad[2];
+    uint32_t flags;                // CORTEX_HL_HOLDER, CORTEX_HL_STORED
+    uint32_t rec;                  // of a group with a file of its own (shared_links.c): 1 + the number of
+                                   // the record that says where that is; 0: all copies are the same
 } cortex_hl_slot_t;
+
+#define CORTEX_HL_HOLDER 1u // this copy is the group's file: the others are not looked at any more
+#define CORTEX_HL_STORED 2u // and it has no name in the group: it is kept in var/lib/cortex/links
 
 typedef struct {
     uint32_t magic, version;
     uint32_t seq;                  // odd while a writer changes the table
     uint32_t used, deleted;
-    uint32_t pad[11];
+    uint32_t shared;               // groups that have a file of their own
+    uint32_t pad[10];
     cortex_hl_slot_t slots[CORTEX_HL_SLOTS];
 } cortex_hl_table_t;
 
@@ -287,6 +294,8 @@ static int hl_put_locked(cortex_hl_table_t *t, const struct stat *st, uint64_t g
     s->group_dev = group_dev;
     s->group_ino = group_ino;
     s->nlink = 1;
+    s->flags = 0;
+    s->rec = 0;
     s->state = CORTEX_HL_USED;
     return 0;
 }
@@ -297,24 +306,36 @@ static void hl_remove_locked(cortex_hl_table_t *t, long i) {
     t->deleted++;
 }
 
+// Ends the record of a group's own file (shared_links.c); a file without a name is removed with it
+static void hl_free_record_locked(cortex_hl_table_t *t, uint32_t rec, int remove_file);
+
+static int hl_in_group(const cortex_hl_slot_t *s, uint64_t group_dev, uint64_t group_ino) {
+    return s->state == CORTEX_HL_USED && s->group_ino == group_ino && s->group_dev == group_dev;
+}
+
 // Gives every copy of a group its size; a group of one is a plain file again.
 static void hl_update_group_locked(cortex_hl_table_t *t, uint64_t group_dev, uint64_t group_ino) {
-    uint32_t n = 0;
-    long last = -1;
+    uint32_t names = 0;
+    long last = -1, stored = -1;
     for (uint32_t i = 0; i < CORTEX_HL_SLOTS; i++) {
         cortex_hl_slot_t *s = &t->slots[i];
-        if (s->state == CORTEX_HL_USED && s->group_ino == group_ino && s->group_dev == group_dev) {
-            n++;
+        if (!hl_in_group(s, group_dev, group_ino)) continue;
+        if (s->flags & CORTEX_HL_STORED) {
+            stored = (long)i;
+        } else {
+            names++;
             last = (long)i;
         }
     }
-    if (n == 1) {
-        hl_remove_locked(t, last);
+    if ((names == 1 && stored < 0) || (names == 0 && stored >= 0)) {
+        long i = names ? last : stored;
+        uint32_t rec = t->slots[i].rec;
+        hl_remove_locked(t, i);
+        if (rec) hl_free_record_locked(t, rec, names == 0);
         return;
     }
-    for (uint32_t i = 0; i < CORTEX_HL_SLOTS && n > 1; i++) {
-        cortex_hl_slot_t *s = &t->slots[i];
-        if (s->state == CORTEX_HL_USED && s->group_ino == group_ino && s->group_dev == group_dev) s->nlink = n;
+    for (uint32_t i = 0; i < CORTEX_HL_SLOTS && names > 0; i++) {
+        if (hl_in_group(&t->slots[i], group_dev, group_ino)) t->slots[i].nlink = names;
     }
 }
 
@@ -324,7 +345,16 @@ static void hl_update_group_locked(cortex_hl_table_t *t, uint64_t group_dev, uin
 static void hl_remove_copy_locked(cortex_hl_table_t *t, long i) {
     uint64_t group_dev = t->slots[i].group_dev, group_ino = t->slots[i].group_ino;
     int reported = t->slots[i].dev == group_dev && t->slots[i].ino == group_ino;
+    uint32_t rec = (t->slots[i].flags & CORTEX_HL_HOLDER) ? t->slots[i].rec : 0;
     hl_remove_locked(t, i);
+    if (rec) {
+        // The group's own file is gone (removed by a program that does not know of the links): the others
+        // are copies of what it was, as at the start
+        for (uint32_t j = 0; j < CORTEX_HL_SLOTS; j++) {
+            if (hl_in_group(&t->slots[j], group_dev, group_ino)) t->slots[j].rec = t->slots[j].flags = 0;
+        }
+        hl_free_record_locked(t, rec, 0);
+    }
     if (reported) {
         uint64_t new_dev = 0, new_ino = 0;
         int found = 0;
@@ -355,16 +385,22 @@ static void register_emulated_hardlink(const struct stat *old, const struct stat
     int fd = hl_write_begin(t);
     uint64_t group_dev = old->st_dev, group_ino = old->st_ino;
     long i = hl_find_locked(t, old->st_dev, old->st_ino);
-    if (i >= 0 && t->slots[i].mtime_sec == old->st_mtim.tv_sec) {
+    uint32_t rec = 0;
+    if (i >= 0 && ((t->slots[i].flags & CORTEX_HL_HOLDER) || t->slots[i].mtime_sec == old->st_mtim.tv_sec)) {
         // Linking a copy again: the new copy joins the same group
         group_dev = t->slots[i].group_dev;
         group_ino = t->slots[i].group_ino;
+        rec = t->slots[i].rec;
     } else {
         // A stale slot of an earlier file with this inode number
         if (i >= 0) hl_remove_copy_locked(t, i);
         hl_put_locked(t, old, group_dev, group_ino);
     }
-    if (hl_put_locked(t, copy, group_dev, group_ino) == 0 || hl_find_locked(t, old->st_dev, old->st_ino) >= 0) {
+    long c = hl_find_locked(t, copy->st_dev, copy->st_ino);
+    if (c >= 0 && c != i) hl_remove_copy_locked(t, c); // of an earlier file with the copy's number
+    int put = hl_put_locked(t, copy, group_dev, group_ino);
+    if (put == 0 && rec) t->slots[hl_find_locked(t, copy->st_dev, copy->st_ino)].rec = rec;
+    if (put == 0 || hl_find_locked(t, old->st_dev, old->st_ino) >= 0) {
         hl_update_group_locked(t, group_dev, group_ino);
     }
     hl_write_end(t, fd);
@@ -383,12 +419,42 @@ static void unregister_emulated_hardlink(dev_t dev, ino_t ino) {
     errno = saved_errno;
 }
 
-// Reads the slot of a copy without a lock: 1 and [out] when there is one.
-static int hl_read(cortex_hl_table_t *t, uint64_t dev, uint64_t ino, cortex_hl_slot_t *out) {
-    for (int tries = 0; tries < 64; tries++) {
+// The number stays odd: the writer is slow (it moves files), or it died. A lock that can be had says
+// which: no writer holds it.
+static void hl_heal(cortex_hl_table_t *t) {
+    if (!g_hl_shared || pthread_mutex_trylock(&g_hardlinks_lock) != 0) return;
+    char path[PATH_MAX];
+    int fd = hl_table_path(path, sizeof(path)) ? hl_open_file(path, 0) : -1;
+    if (fd >= 0) {
+        struct flock fl;
+        memset(&fl, 0, sizeof(fl));
+        fl.l_type = F_WRLCK;
+        fl.l_whence = SEEK_SET;
+        if (fcntl(fd, F_SETLK, &fl) == 0) {
+            uint32_t seq = __atomic_load_n(&t->seq, __ATOMIC_RELAXED);
+            if (seq & 1) __atomic_store_n(&t->seq, seq + 1, __ATOMIC_RELEASE);
+        }
+        syscall(SYS_close, fd);
+    }
+    pthread_mutex_unlock(&g_hardlinks_lock);
+}
+
+static void hl_wait(cortex_hl_table_t *t, int tries) {
+    if (tries < 64) {
+        sched_yield();
+        return;
+    }
+    struct timespec pause = { 0, 200000 };
+    nanosleep(&pause, NULL);
+    if (tries % 64 == 0) hl_heal(t);
+}
+
+// Reads the slot of a copy without a lock: 1 and [out] when there is one; *at is the table's number then.
+static int hl_read_at(cortex_hl_table_t *t, uint64_t dev, uint64_t ino, cortex_hl_slot_t *out, uint32_t *at) {
+    for (int tries = 0; tries < 2048; tries++) {
         uint32_t seq = __atomic_load_n(&t->seq, __ATOMIC_ACQUIRE);
         if (seq & 1) {
-            sched_yield();
+            hl_wait(t, tries);
             continue;
         }
         int found = 0;
@@ -404,20 +470,33 @@ static int hl_read(cortex_hl_table_t *t, uint64_t dev, uint64_t ino, cortex_hl_s
             }
         }
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
-        if (__atomic_load_n(&t->seq, __ATOMIC_RELAXED) == seq) return found;
+        if (__atomic_load_n(&t->seq, __ATOMIC_RELAXED) == seq) {
+            if (at) *at = seq;
+            return found;
+        }
     }
     return 0; // a writer that does not finish: as if there were no links
 }
 
+static int hl_read(cortex_hl_table_t *t, uint64_t dev, uint64_t ino, cortex_hl_slot_t *out) {
+    return hl_read_at(t, dev, ino, out, NULL);
+}
+
+// Whether st, of a copy whose group has a file of its own, is one of the group still (shared_links.c)
+static int hl_shared_member(const struct stat *st);
+
 // Makes a stat() result of an emulated hard link look like a real one: the inode number of the
 // original and the number of copies as the link count.
-static void apply_emulated_hardlink(struct stat *st) {
-    if (!st || !hardlinks_maybe_any()) return;
+static void apply_known_hardlink(struct stat *st) {
     cortex_hl_slot_t s;
     if (!hl_read(g_hl_table, st->st_dev, st->st_ino, &s)) return;
-    if (s.mtime_sec != (int64_t)st->st_mtim.tv_sec) return;
+    if (s.rec ? !hl_shared_member(st) : s.mtime_sec != (int64_t)st->st_mtim.tv_sec) return;
     if (s.nlink > (uint32_t)st->st_nlink) st->st_nlink = (nlink_t)s.nlink;
     st->st_ino = (ino_t)s.group_ino;
+}
+
+static inline void apply_emulated_hardlink(struct stat *st) {
+    if (st && hardlinks_maybe_any()) apply_known_hardlink(st);
 }
 
 // The app's own user and group, which the hook presents as root: getuid() and getpwuid() say so,
@@ -457,15 +536,25 @@ __attribute__((unused)) static void present_owner_as_root(uid_t *uid, gid_t *gid
 }
 
 // What the stat() family returns: emulated hard links as real ones, the app's files as their
-// default owner (0:0 in system paths, 1000:1000 under /home, or the owner chown() gave them).
-static void apply_stat_emulation_for(struct stat *st, int is_home) {
+// default owner (0:0 in system paths, 1000:1000 under /home, or the owner chown() gave them). named: of a file
+// that was named, not of one that is open: the copies of a group that has a file of its own say what that
+// file is (shared_links.c).
+static void hl_stat_shared_slow(struct stat *st);
+
+static void apply_named_stat_emulation(struct stat *st, int is_home, int named) {
     if (!st) return;
+    const int any = hardlinks_maybe_any(); // (asked once: without a table this looks at the clock)
+    if (any && named && __atomic_load_n(&g_hl_table->shared, __ATOMIC_RELAXED) > 0) hl_stat_shared_slow(st);
     uint64_t dev = (uint64_t)st->st_dev, ino = (uint64_t)st->st_ino;
-    apply_emulated_hardlink(st);
+    if (any) apply_known_hardlink(st);
     present_owner_ex(&st->st_uid, &st->st_gid, dev, ino, is_home ? 1000 : 0, is_home ? 1000 : 0);
 }
 
-static void apply_stat_emulation(struct stat *st) {
+static void apply_stat_emulation_for(struct stat *st, int is_home) {
+    apply_named_stat_emulation(st, is_home, 0);
+}
+
+__attribute__((unused)) static void apply_stat_emulation(struct stat *st) {
     apply_stat_emulation_for(st, 0);
 }
 
@@ -494,152 +583,4 @@ static int lookup_emulated_hardlink_at(int dirfd, const char *path, dev_t *dev, 
     }
     errno = saved_errno;
     return found;
-}
-
-// linkat()'s flags: AT_EMPTY_PATH links the file of olddirfd itself (an O_TMPFILE file made visible),
-// AT_SYMLINK_FOLLOW links what a symbolic link points to; without it a link links the link.
-static int cortex_emulate_hardlinkat_flags(int olddirfd, const char *rold, int newdirfd, const char *rnew, int flags) {
-    if (!rold || !rnew) {
-        errno = EINVAL;
-        return -1;
-    }
-    char fd_path[64];
-    int follow = (flags & AT_SYMLINK_FOLLOW) != 0;
-    if ((flags & AT_EMPTY_PATH) && rold[0] == '\0') {
-        if (olddirfd == AT_FDCWD) {
-            errno = EPERM; // the working directory, a directory
-            return -1;
-        }
-        snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", olddirfd);
-        olddirfd = AT_FDCWD;
-        rold = fd_path;
-        follow = 1; // the link of /proc is the way to the file
-    }
-    int stat_flags = follow ? 0 : AT_SYMLINK_NOFOLLOW;
-    struct stat st;
-#ifdef CORTEX_HOST_TEST
-    if (fstatat(olddirfd, rold, &st, stat_flags) != 0) {
-        return -1;
-    }
-#else
-    static int (*orig_fstatat)(int, const char *, struct stat *, int) = NULL;
-    if (!orig_fstatat) orig_fstatat = (int (*)(int, const char *, struct stat *, int))cortex_next((void *)fstatat, "fstatat");
-    if (orig_fstatat) {
-        if (orig_fstatat(olddirfd, rold, &st, stat_flags) != 0) return -1;
-    } else {
-        if (fstatat(olddirfd, rold, &st, stat_flags) != 0) return -1;
-    }
-#endif
-    if (S_ISDIR(st.st_mode)) {
-        errno = EPERM;
-        return -1;
-    }
-    if (S_ISLNK(st.st_mode)) {
-        // A link to a symbolic link is another symbolic link to the same place
-        char target[PATH_MAX];
-#ifdef CORTEX_HOST_TEST
-        ssize_t n = readlinkat(olddirfd, rold, target, sizeof(target) - 1);
-#else
-        static ssize_t (*orig_readlinkat)(int, const char *, char *, size_t) = NULL;
-        if (!orig_readlinkat) orig_readlinkat = (ssize_t (*)(int, const char *, char *, size_t))cortex_next((void *)readlinkat, "readlinkat");
-        ssize_t n = orig_readlinkat ? orig_readlinkat(olddirfd, rold, target, sizeof(target) - 1) : -1;
-#endif
-        if (n < 0) return -1;
-        target[n] = '\0';
-#ifdef CORTEX_HOST_TEST
-        return symlinkat(target, newdirfd, rnew);
-#else
-        static int (*orig_symlinkat)(const char *, int, const char *) = NULL;
-        if (!orig_symlinkat) orig_symlinkat = (int (*)(const char *, int, const char *))cortex_next((void *)symlinkat, "symlinkat");
-        return orig_symlinkat ? orig_symlinkat(target, newdirfd, rnew) : -1;
-#endif
-    }
-
-    // A name that is there already is EEXIST, as for link(): O_EXCL below says it. It is never
-    // removed first: lock files are made with link() precisely because it fails then (git's .lock,
-    // lockfile, dotlockfile), and a lock taken over this way let two programs hold it.
-
-#ifdef CORTEX_HOST_TEST
-    int fd_new = openat(newdirfd, rnew, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, st.st_mode & 0777);
-    if (fd_new < 0) return -1;
-    int fd_old = openat(olddirfd, rold, O_RDONLY | O_CLOEXEC);
-#else
-    static int (*orig_openat)(int, const char *, int, ...) = NULL;
-    if (!orig_openat) orig_openat = (int (*)(int, const char *, int, ...))cortex_next((void *)openat, "openat");
-    int fd_new = orig_openat ? orig_openat(newdirfd, rnew, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, st.st_mode & 0777)
-                             : openat(newdirfd, rnew, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, st.st_mode & 0777);
-    if (fd_new < 0) return -1;
-    int fd_old = orig_openat ? orig_openat(olddirfd, rold, O_RDONLY | O_CLOEXEC)
-                             : openat(olddirfd, rold, O_RDONLY | O_CLOEXEC);
-#endif
-    if (fd_old < 0) {
-        int err = errno;
-        close(fd_new);
-        unlinkat(newdirfd, rnew, 0);
-        errno = err;
-        return -1;
-    }
-
-    ssize_t sent = 0;
-    int copy_failed = 0;
-    while (sent < st.st_size) {
-        ssize_t s = sendfile(fd_new, fd_old, NULL, (size_t)(st.st_size - sent));
-        if (s > 0) {
-            sent += s;
-        } else {
-            break;
-        }
-    }
-    if (sent < st.st_size) {
-        char cbuf[16384];
-        ssize_t nread;
-        while ((nread = read(fd_old, cbuf, sizeof(cbuf))) > 0) {
-            ssize_t nwritten = 0;
-            while (nwritten < nread) {
-                ssize_t w = write(fd_new, cbuf + nwritten, nread - nwritten);
-                if (w < 0) {
-                    copy_failed = 1;
-                    break;
-                }
-                nwritten += w;
-            }
-            if (copy_failed) break;
-        }
-        if (nread < 0) copy_failed = 1;
-    }
-
-    fchmod(fd_new, st.st_mode & 0777);
-    // A hard link shares the times of the original (tar, dpkg and make compare them).
-    const struct timespec times[2] = { st.st_atim, st.st_mtim };
-    futimens(fd_new, times);
-    struct stat st_new;
-    memset(&st_new, 0, sizeof(st_new));
-#ifndef CORTEX_HOST_TEST
-    static int (*orig_fstat)(int, struct stat *) = NULL;
-    if (!orig_fstat) orig_fstat = (int (*)(int, struct stat *))cortex_next((void *)fstat, "fstat");
-    if (orig_fstat) orig_fstat(fd_new, &st_new);
-    else fstat(fd_new, &st_new);
-#else
-    fstat(fd_new, &st_new);
-#endif
-
-    close(fd_old);
-    close(fd_new);
-
-    if (copy_failed) {
-        unlinkat(newdirfd, rnew, 0);
-        errno = EIO;
-        return -1;
-    }
-
-    register_emulated_hardlink(&st, &st_new);
-    return 0;
-}
-
-static inline int cortex_emulate_hardlinkat(int olddirfd, const char *rold, int newdirfd, const char *rnew) {
-    return cortex_emulate_hardlinkat_flags(olddirfd, rold, newdirfd, rnew, 0);
-}
-
-static inline int cortex_emulate_hardlink(const char *rold, const char *rnew) {
-    return cortex_emulate_hardlinkat(AT_FDCWD, rold, AT_FDCWD, rnew);
 }

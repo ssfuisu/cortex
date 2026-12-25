@@ -91,7 +91,7 @@ The same files can start programs in another Android app that has a root file sy
 | **Paths** | `/` is the app's private directory, mapped in the libc calls | **Emulated** |
 | **Users and `sudo`** | Sessions start as `cortex@localhost` (uid 1000) with passwordless `sudo`. `su`, `runuser` and servers that drop privileges run in userspace, while `tsu` invokes real phone Android root (`su`) on rooted devices | **Emulated** |
 | **Forbidden calls** | `setuid` and the other calls Android's seccomp filter forbids are answered by a signal handler instead of killing the program | **Emulated** |
-| **Hard links** | Copies that report a real link count, the same in every process | **Emulated** |
+| **Hard links** | Android refuses `link()`. A copy with a real link count, the same in every process; from the first change on, all the names stand for one file, so contents, mode, owner, times and locks are shared | **Emulated** |
 | **SysV shared memory, memfd locks** | Files of Cortex's own (X11's MIT-SHM, PHP's opcache) | **Emulated** |
 | **Static programs** | Patched once in their file before their first start | **Adapted** |
 | **Maintenance tools** | A few that package installs call (`systemd-sysusers`, `mandb`, `update-mime-database`) are stand-ins that do nothing | **Adapted** |

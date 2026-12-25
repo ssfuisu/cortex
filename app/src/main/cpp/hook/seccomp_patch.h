@@ -10,16 +10,23 @@
 
 #define CORTEX_STATIC_WINDOW 16 // instructions between "mov x8, #nr" and its "svc #0"
 
+// What stands in for a call that changes the ids: "movz x0, #0, lsl #32", which is x0 = 0 written as no
+// compiler writes it. libcortex-exec.so knows the call by it (the number is still in x8) and does what
+// it asks for (static_ids.h); without it, it answers 0.
+#define CORTEX_ID_CALL_INSN 0xd2c00000u
+
 // AArch64: what the SIGSYS handler answers for syscall `nr`: 1 for 0, 2 for -ENOSYS, 0 to leave it.
-// set_robust_list keeps the script's no-op (x0 then holds its non-error first argument).
+// set_robust_list keeps the script's no-op (x0 then holds its non-error first argument). 4: 0, from
+// the instruction above.
 static int a64_blocked_syscall(unsigned int nr) {
     switch (nr) {
     case 99: // set_robust_list
         return 3;
     case 100: // get_robust_list
+        return 1;
     case 143: case 144: case 145: case 146: case 147: case 149: // setregid setgid setreuid setuid setresuid setresgid
     case 151: case 152: case 159: // setfsuid setfsgid setgroups
-        return 1;
+        return 4;
     case 97: case 217: case 218: case 219: // unshare add_key request_key keyctl
     case 268: case 277: case 280: case 293: // setns seccomp bpf rseq
         return 2;
@@ -62,6 +69,7 @@ static size_t a64_patch_seccomp_syscalls_lim(unsigned char *data, size_t start, 
             uint32_t next = rd32(data + s);
             if (next == 0xd4000001u) { // svc #0
                 wr32(data + s, result == 3 ? 0xd503201fu  /* nop */
+                             : result == 4 ? CORTEX_ID_CALL_INSN
                              : result == 1 ? 0xd2800000u  /* mov x0, #0 */
                                            : 0x928004a0u); /* mov x0, #-38 */
                 patched++;
@@ -71,6 +79,29 @@ static size_t a64_patch_seccomp_syscalls_lim(unsigned char *data, size_t start, 
         }
     }
     return patched;
+}
+
+// A program an older Cortex patched has "mov x0, #0" where its calls that change the ids were: these
+// become the instruction above. Only where glibc's test of the result follows, so that no other
+// "mov x0, #0" can be taken for one.
+static size_t a64_mark_id_calls(unsigned char *data, size_t start, size_t end, size_t limit) {
+    size_t marked = 0;
+    start = (start + 3) & ~(size_t)3;
+    if (end > limit) end = limit;
+    for (size_t pos = start; pos + 4 <= end; pos += 4) {
+        uint32_t insn = rd32(data + pos);
+        if ((insn & 0x7fe0001fu) != 0x52800008u || a64_blocked_syscall((insn >> 5) & 0xffff) != 4) continue;
+        for (size_t s = pos + 4, i = 0; s + 8 <= limit && i < CORTEX_STATIC_WINDOW; s += 4, i++) {
+            uint32_t next = rd32(data + s), test = rd32(data + s + 4);
+            if (next == 0xd2800000u && (test == 0xb140041fu || test == 0xb13ffc1fu)) { // cmn x0, #1, lsl #12; cmn x0, #0xfff
+                wr32(data + s, CORTEX_ID_CALL_INSN);
+                marked++;
+                break;
+            }
+            if (a64_ends_syscall_window(next)) break;
+        }
+    }
+    return marked;
 }
 
 static size_t a64_patch_seccomp_syscalls(unsigned char *data, size_t start, size_t end) {
