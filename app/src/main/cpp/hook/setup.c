@@ -25,8 +25,13 @@ static void cortex_tables_postfork(void) {
     pthread_mutex_unlock(&g_hardlinks_lock);
 }
 
+static void cortex_postfork_child(void) {
+    ids_after_fork();
+    cortex_tables_postfork();
+}
+
 static void cortex_register_atfork(void) {
-    pthread_atfork(cortex_tables_prefork, cortex_tables_postfork, cortex_tables_postfork);
+    pthread_atfork(cortex_tables_prefork, cortex_tables_postfork, cortex_postfork_child);
 }
 #endif
 

@@ -20,7 +20,8 @@ of a GitHub release from the section of its version here. Older versions are des
   `geteuid`, `getgid`, `getegid`, `getresuid`, `getresgid` and `getgroups` now answer as the C library's
   functions do, `stat` shows the owners Cortex shows elsewhere, and `chown` and `setuid` follow the same
   rules. This covers static C, C++ and Rust programs, static Go programs (Go 1.19 and newer), and
-  dynamic programs that make calls of their own, on 64-bit phones.
+  dynamic programs that make calls of their own, on 64-bit phones. A program that starts another one as a
+  different user from a `vfork()` child also keeps its own user now.
 - **A program can start itself again through `/proc/self/exe`** (#127). `execv("/proc/self/exe")` ran Cortex's own
   starter, which ended with "cannot open target ELF". Chromium's headless shell starts its child
   processes this way and crashed at once.

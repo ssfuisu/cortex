@@ -1253,6 +1253,37 @@ static void test_ids_and_owners(void) {
     errno = 0;
     ASSERT_TRUE(ids_setgroups(1, &one) == -1 && errno == EPERM, "only root sets the groups");
 
+    // A vfork() child uses this process's memory: what it changes is its own, as with the kernel's ids
+    memset(&g_ids, 0, sizeof(g_ids));
+    g_ids_pid = getpid();
+    int vst = -1;
+    pid_t vp = vfork();
+    if (vp == 0) {
+        gid_t two[2] = {1000, 27};
+        int ok = ids_setgroups(2, two) == 0 && ids_setuid(1, 1000) == 0 && ids_setuid(0, 1000) == 0;
+        const cortex_ids_t *c = ids_now();
+        ok = ok && c->r == 1000 && c->e == 1000 && c->s == 1000 && c->ge == 1000 && c->ngroups == 2 && ids_setuid(0, 0) == -1;
+        _exit(ok ? 0 : 1);
+    }
+    waitpid(vp, &vst, 0);
+    ASSERT_EQ(vst, 0, "a vfork() child becomes another user");
+    ASSERT_TRUE(ids_now()->e == 0 && ids_now()->ge == 0 && ids_now()->ngroups == 0, "and its parent stays root");
+    fflush(NULL);
+    vp = fork();
+    if (vp == 0) {
+        // a child without ids_after_fork() (_Fork, clone): the process's ids, then its own
+        int ok = ids_now()->e == 0 && ids_setuid(0, 33) == 0 && ids_now()->e == 33;
+        ids_after_fork();
+        ok = ok && g_ids.e == 33 && g_ids_child_pid == 0 && g_ids_pid == getpid() && ids_setuid(0, 0) == -1;
+        _exit(ok ? 0 : 1);
+    }
+    waitpid(vp, &vst, 0);
+    ASSERT_EQ(vst, 0, "a child has its parent's ids until it changes them");
+    ASSERT_EQ(ids_setuid(0, 1000), 0, "the parent changes its own");
+    ASSERT_EQ(g_ids.e, 1000, "where they are");
+    __atomic_store_n(&g_ids_child_pid, 0, __ATOMIC_RELEASE);
+    g_ids_pid = 0;
+
     // The ids a program is started with
     memset(&g_ids, 0, sizeof(g_ids));
     char *env = ids_env_for_exec(NULL, NULL);

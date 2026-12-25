@@ -33,9 +33,15 @@ typedef struct {
 static cortex_ids_t g_ids;  // all 0: root
 static int g_ids_loaded = 0;
 // Changes of the ids from two threads at once (setuid() and setgid()) are made one after the other.
-// A spin lock: the SIGSYS handler can take it too (no system call is made while it is held, so the
-// handler never runs in a thread that holds it).
+// A spin lock: the SIGSYS handler can take it too (no system call that Android could refuse is made
+// while it is held, so the handler never runs in a thread that holds it).
 static int g_ids_lock = 0;
+// The process g_ids is of (0: not known), and the ids of a child of it that changed its own while it
+// still used this memory (vfork: a server that starts a program as another user, and that would have
+// become that user itself).
+static pid_t g_ids_pid = 0;
+static cortex_ids_t g_ids_child;
+static pid_t g_ids_child_pid = 0; // 0: there was none
 
 static void ids_lock(void) {
     while (__atomic_exchange_n(&g_ids_lock, 1, __ATOMIC_ACQUIRE)) {
@@ -138,12 +144,40 @@ static void ids_load(void) {
     if (__atomic_load_n(&g_ids_loaded, __ATOMIC_ACQUIRE)) return;
     cortex_ids_t ids;
     if (ids_parse(cortex_libc_getenv("CORTEX_IDS"), &ids) == 0) g_ids = ids;
+    g_ids_pid = getpid();
     __atomic_store_n(&g_ids_loaded, 1, __ATOMIC_RELEASE);
 }
 
 static const cortex_ids_t *ids_now(void) {
     ids_load();
-    return &g_ids;
+    pid_t child = __atomic_load_n(&g_ids_child_pid, __ATOMIC_ACQUIRE);
+    if (child == 0) return &g_ids;
+    pid_t me = getpid();
+    if (me == g_ids_pid) return &g_ids;
+    // another child has what the process has, a child's child what that has
+    return me == child || getppid() != g_ids_pid ? &g_ids_child : &g_ids;
+}
+
+// The ids of this process for a change of them (g_ids_lock is held)
+static cortex_ids_t *ids_to_change(void) {
+    pid_t me = getpid();
+    if (g_ids_pid == 0 || me == g_ids_pid) return &g_ids;
+    if (me != g_ids_child_pid) {
+        const cortex_ids_t *now = ids_now();
+        if (now != &g_ids_child) g_ids_child = *now;
+        __atomic_store_n(&g_ids_child_pid, me, __ATOMIC_RELEASE);
+    }
+    return &g_ids_child;
+}
+
+// In the child of a fork(), which has memory of its own
+static void ids_after_fork(void) {
+    if (!__atomic_load_n(&g_ids_loaded, __ATOMIC_ACQUIRE)) return;
+    const cortex_ids_t *now = ids_now();
+    if (now != &g_ids) g_ids = *now;
+    g_ids_pid = getpid();
+    __atomic_store_n(&g_ids_child_pid, 0, __ATOMIC_RELEASE);
+    ids_unlock(); // a thread that held it is not here
 }
 
 // The app's real user, which "cortex-api no-fakeroot" runs as: nothing is presented for it
@@ -179,7 +213,7 @@ static int ids_in_groups(const cortex_ids_t *ids, gid_t gid) {
 // setresuid() and setresgid() as the kernel does them: the privileged (effective user root) may set
 // any id, the others only one they have (-1 leaves one as it is)
 static int ids_setres_locked(int group, unsigned long r, unsigned long e, unsigned long s) {
-    cortex_ids_t ids = g_ids;
+    cortex_ids_t *own = ids_to_change(), ids = *own;
     int privileged = ids.e == 0;
     uid_t *cur = group ? (uid_t *)&ids.gr : &ids.r;
     uid_t want[3] = {(uid_t)r, (uid_t)e, (uid_t)s};
@@ -194,7 +228,7 @@ static int ids_setres_locked(int group, unsigned long r, unsigned long e, unsign
     for (int i = 0; i < 3; i++) {
         if (want[i] != (uid_t)-1) cur[i] = want[i];
     }
-    g_ids = ids;
+    *own = ids;
     return 0;
 }
 
@@ -209,7 +243,7 @@ static int ids_setres(int group, unsigned long r, unsigned long e, unsigned long
 static int ids_setuid(int group, unsigned long id) {
     ids_load();
     ids_lock();
-    int ret = g_ids.e == 0 ? ids_setres_locked(group, id, id, id) : ids_setres_locked(group, (unsigned long)-1, id, (unsigned long)-1);
+    int ret = ids_to_change()->e == 0 ? ids_setres_locked(group, id, id, id) : ids_setres_locked(group, (unsigned long)-1, id, (unsigned long)-1);
     ids_unlock();
     return ret;
 }
@@ -221,7 +255,7 @@ static int ids_setre(int group, unsigned long r, unsigned long e) {
     ids_load();
     ids_lock();
     int ret = 0;
-    cortex_ids_t ids = g_ids;
+    cortex_ids_t *own = ids_to_change(), ids = *own;
     uid_t *cur = group ? (uid_t *)&ids.gr : &ids.r;
     int privileged = ids.e == 0;
     uid_t old_r = cur[0], old_e = cur[1], old_s = cur[2];
@@ -236,7 +270,7 @@ static int ids_setre(int group, unsigned long r, unsigned long e) {
         if ((uid_t)r != (uid_t)-1) cur[0] = (uid_t)r;
         if ((uid_t)e != (uid_t)-1) cur[1] = (uid_t)e;
         if ((uid_t)r != (uid_t)-1 || ((uid_t)e != (uid_t)-1 && (uid_t)e != old_r)) cur[2] = cur[1];
-        g_ids = ids;
+        *own = ids;
     }
     ids_unlock();
     return ret;
@@ -253,19 +287,20 @@ static int ids_setgroups(size_t n, const gid_t *list) {
         return -1;
     }
     ids_lock();
-    if (g_ids.e != 0) {
+    cortex_ids_t *own = ids_to_change();
+    if (own->e != 0) {
         ids_unlock();
         errno = EPERM;
         return -1;
     }
     if (n > CORTEX_IDS_MAX_GROUPS) n = CORTEX_IDS_MAX_GROUPS;
-    g_ids.ngroups = (int)n;
-    for (size_t i = 0; i < n; i++) g_ids.groups[i] = list[i];
+    own->ngroups = (int)n;
+    for (size_t i = 0; i < n; i++) own->groups[i] = list[i];
     // An empty list (setgroups(0, NULL), done before dropping to a user) leaves no group: the
     // default of one group stands for "not changed", so keep the effective group
     if (n == 0) {
-        g_ids.ngroups = 1;
-        g_ids.groups[0] = g_ids.ge;
+        own->ngroups = 1;
+        own->groups[0] = own->ge;
     }
     ids_unlock();
     return 0;
