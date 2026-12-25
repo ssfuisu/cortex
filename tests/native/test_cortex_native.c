@@ -1253,6 +1253,37 @@ static void test_ids_and_owners(void) {
     errno = 0;
     ASSERT_TRUE(ids_setgroups(1, &one) == -1 && errno == EPERM, "only root sets the groups");
 
+    // A vfork() child uses this process's memory: what it changes is its own, as with the kernel's ids
+    memset(&g_ids, 0, sizeof(g_ids));
+    g_ids_pid = getpid();
+    int vst = -1;
+    pid_t vp = vfork();
+    if (vp == 0) {
+        gid_t two[2] = {1000, 27};
+        int ok = ids_setgroups(2, two) == 0 && ids_setuid(1, 1000) == 0 && ids_setuid(0, 1000) == 0;
+        const cortex_ids_t *c = ids_now();
+        ok = ok && c->r == 1000 && c->e == 1000 && c->s == 1000 && c->ge == 1000 && c->ngroups == 2 && ids_setuid(0, 0) == -1;
+        _exit(ok ? 0 : 1);
+    }
+    waitpid(vp, &vst, 0);
+    ASSERT_EQ(vst, 0, "a vfork() child becomes another user");
+    ASSERT_TRUE(ids_now()->e == 0 && ids_now()->ge == 0 && ids_now()->ngroups == 0, "and its parent stays root");
+    fflush(NULL);
+    vp = fork();
+    if (vp == 0) {
+        // a child without ids_after_fork() (_Fork, clone): the process's ids, then its own
+        int ok = ids_now()->e == 0 && ids_setuid(0, 33) == 0 && ids_now()->e == 33;
+        ids_after_fork();
+        ok = ok && g_ids.e == 33 && g_ids_child_pid == 0 && g_ids_pid == getpid() && ids_setuid(0, 0) == -1;
+        _exit(ok ? 0 : 1);
+    }
+    waitpid(vp, &vst, 0);
+    ASSERT_EQ(vst, 0, "a child has its parent's ids until it changes them");
+    ASSERT_EQ(ids_setuid(0, 1000), 0, "the parent changes its own");
+    ASSERT_EQ(g_ids.e, 1000, "where they are");
+    __atomic_store_n(&g_ids_child_pid, 0, __ATOMIC_RELEASE);
+    g_ids_pid = 0;
+
     // The ids a program is started with
     memset(&g_ids, 0, sizeof(g_ids));
     char *env = ids_env_for_exec(NULL, NULL);
@@ -1506,7 +1537,7 @@ static void test_static_syscall_patching(void) {
     static const uint32_t code[] = {
         0xd2800c68, 0xd4000001,             // mov x8, #99 (set_robust_list); svc #0      -> nop
         0xd2803668, 0xaa0203e1, 0xd4000001, // mov x8, #435 (clone3); mov x1, x2; svc     -> mov x0, #-38
-        0x52801268, 0xd4000001,             // mov w8, #147 (setresuid); svc              -> mov x0, #0
+        0x52801268, 0xd4000001,             // mov w8, #147 (setresuid); svc              -> x0 = 0, marked
         0xd2800808, 0xd4000001,             // mov x8, #64 (write); svc                   untouched
         0xd28024a8, 0x14000002, 0xd4000001, // mov x8, #293 (rseq); b; svc               untouched: a branch
         0xd2803668, 0xd2800808, 0xd4000001, // mov x8, #435; mov x8, #64; svc            untouched: x8 rewritten
@@ -1516,11 +1547,27 @@ static void test_static_syscall_patching(void) {
     ASSERT_EQ(patch_seccomp_syscalls(buf, 0, sizeof(buf), 183), 3, "three AArch64 sites");
     ASSERT_EQ(rd32(buf + 4), 0xd503201fu, "set_robust_list -> nop (as the script)");
     ASSERT_EQ(rd32(buf + 16), 0x928004a0u, "clone3 -> mov x0, #-38");
-    ASSERT_EQ(rd32(buf + 24), 0xd2800000u, "setresuid (w8 form) -> mov x0, #0");
+    ASSERT_EQ(rd32(buf + 24), CORTEX_ID_CALL_INSN, "setresuid (w8 form) -> x0 = 0, marked for the runner");
     ASSERT_EQ(rd32(buf + 32), 0xd4000001u, "write is left alone");
     ASSERT_EQ(rd32(buf + 44), 0xd4000001u, "no patch across a branch");
     ASSERT_EQ(rd32(buf + 56), 0xd4000001u, "no patch after x8 is rewritten");
     ASSERT_EQ(patch_seccomp_syscalls(buf, 0, sizeof(buf), 183), 0, "patching twice changes nothing");
+
+    // What an older Cortex left in a program ("mov x0, #0" where setuid was) is marked for the runner, where
+    // glibc's test of the result follows it; any other "mov x0, #0" stays
+    static const uint32_t old[] = {
+        0x2a0003e0, 0xd2801248, 0xd2800000, 0xb140041f, // mov w0, w0; mov x8, #146; mov x0, #0; cmn x0, #1, lsl #12
+        0x52801268, 0xd2800000, 0xb13ffc1f,             // mov w8, #147; mov x0, #0; cmn x0, #0xfff
+        0xd2801248, 0xd2800000, 0xd65f03c0,             // mov x8, #146; mov x0, #0; ret
+        0xd2800c88, 0xd2800000, 0xb140041f,             // mov x8, #100 (get_robust_list): not an id's
+    };
+    unsigned char ob[sizeof(old)];
+    for (size_t i = 0; i < sizeof(old) / 4; i++) put32(ob + i * 4, old[i]);
+    ASSERT_EQ(a64_mark_id_calls(ob, 0, sizeof(ob), sizeof(ob)), 2, "two calls of an older Cortex are marked");
+    ASSERT_EQ(rd32(ob + 8), CORTEX_ID_CALL_INSN, "setuid");
+    ASSERT_EQ(rd32(ob + 20), CORTEX_ID_CALL_INSN, "setresuid");
+    ASSERT_EQ(rd32(ob + 32), 0xd2800000u, "a constant 0 of the program's own stays");
+    ASSERT_EQ(rd32(ob + 44), 0xd2800000u, "and so does another call's");
 
     unsigned char far[4 * 19];
     put32(far, 0xd2803668);

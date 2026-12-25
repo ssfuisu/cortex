@@ -270,6 +270,15 @@ static int is_ldconfig_name(const char *name) {
     return strcmp(name, "ldconfig") == 0 || strcmp(name, "ldconfig.real") == 0;
 }
 
+// ldconfig -p (--print-cache): the libraries are listed, nothing is written
+static int ldconfig_wants_list(char *const argv[]) {
+    for (int i = 1; argv && argv[0] && argv[i]; i++) {
+        if (strcmp(argv[i], "--print-cache") == 0) return 1;
+        if (argv[i][0] == '-' && argv[i][1] != '-' && strchr(argv[i], 'p')) return 1;
+    }
+    return 0;
+}
+
 // Ubuntu's own sudo and su (packages sudo, util-linux) cannot work in an app: they need setuid
 // root, and Android starts every app with "no new privileges". Cortex's sudo and su are scripts in
 // /usr/local/bin, which come first in the PATH a session starts with; a PATH that puts /bin or
@@ -319,6 +328,23 @@ static const char *privileged_wrapper(const char *path, char *buf, size_t bufsz)
     return buf;
 }
 
+// A program that starts itself again names it /proc/self/exe (Chromium's child processes, container
+// tools, programs that change their command line). For the kernel that is Cortex's runner, which was
+// told to run itself: "cortex-exec: cannot open target ELF" (#127). The program's own file is started
+// instead, as readlink() names it, and for /proc/PID/exe that of the other program. `buf` holds the
+// result; NULL for every other path.
+static const char *program_of_proc_exe(const char *path, char *buf, size_t size) {
+    if (!path || strncmp(path, "/proc/", 6) != 0) return NULL;
+    size_t len = strlen(path);
+    if (len < 11 || strcmp(path + len - 4, "/exe") != 0) return NULL;
+    int saved_errno = errno;
+    ssize_t n = readlink(path, buf, size - 1);
+    errno = saved_errno;
+    if (n <= 0 || buf[0] != '/') return NULL;
+    buf[n] = '\0';
+    return buf;
+}
+
 static int cortex_execve(const char *filename, char *const argv[], char *const envp[], int depth) {
     orig_execve_f_type orig_execve = real_execve();
     if (!orig_execve) {
@@ -333,12 +359,15 @@ static int cortex_execve(const char *filename, char *const argv[], char *const e
     filename = absolutize_exec_path(filename, abs_buf, sizeof(abs_buf));
 
     init_cortex_hook();
+    char program_buf[PATH_MAX];
+    const char *program = program_of_proc_exe(filename, program_buf, sizeof(program_buf));
+    if (program) filename = caller_path = program;
     char wrapper_buf[64];
     const char *wrapper = privileged_wrapper(filename, wrapper_buf, sizeof(wrapper_buf));
     if (wrapper) filename = caller_path = wrapper;
 
     char buf[PATH_MAX];
-    const char *target = rewrite_path(filename, buf, sizeof(buf));
+    const char *target = hl_to_exec(rewrite_path(filename, buf, sizeof(buf)), buf);
 
     const char *f_base = (filename != NULL) ? strrchr(filename, '/') : NULL;
     f_base = (f_base != NULL) ? f_base + 1 : (filename != NULL ? filename : "");
@@ -369,7 +398,10 @@ static int cortex_execve(const char *filename, char *const argv[], char *const e
         strcmp(prog_name, "update-desktop-database") == 0 ||
         strcmp(prog_name, "install-info") == 0 ||
         strcmp(prog_name, "install-sgmlcatalog") == 0) {
-        if (is_ldconfig_name(f_base) || is_ldconfig_name(prog_name)) ldconfig_mark_cache();
+        if (is_ldconfig_name(f_base) || is_ldconfig_name(prog_name)) {
+            if (ldconfig_wants_list(argv)) ldconfig_print_cache();
+            else ldconfig_mark_cache();
+        }
         _exit(0);
     }
     if (strcmp(f_base, "mountpoint") == 0 || strcmp(prog_name, "mountpoint") == 0) {
@@ -639,7 +671,7 @@ int execveat(int dirfd, const char *pathname, char *const argv[], char *const en
             }
         }
     }
-    return (int)syscall(SYS_execveat, (long)dirfd, (long)pathname, (long)argv, (long)envp, (long)flags, 0L);
+    return (int)cortex_libc_syscall(SYS_execveat, (long)dirfd, (long)pathname, (long)argv, (long)envp, (long)flags, 0L);
 }
 
 // ---- fork() ---------------------------------------------------------------------------------
@@ -726,6 +758,7 @@ pid_t fork(void) {
         errno = ENOSYS;
         return -1;
     }
+    hl_ready_for_children();
     int done = __atomic_load_n(&g_exec_prepared, __ATOMIC_ACQUIRE);
     if (done < 2) {
         static int forks = 0;
@@ -851,7 +884,8 @@ static int candidate_is_executable(const char *candidate) {
     return 1;
 }
 
-static int cortex_search_path(const char *file, const char *path_env, cortex_path_try_fn try_fn, void *ctx) {
+// child_dir: the directory a relative entry of PATH is looked for in, when it is not this process's (NULL)
+static int cortex_search_path(const char *file, const char *path_env, const char *child_dir, cortex_path_try_fn try_fn, void *ctx) {
     if (!path_env) path_env = "/usr/local/bin:/usr/bin:/bin";
     size_t file_len = strlen(file);
     int got_eacces = 0;
@@ -886,7 +920,14 @@ static int cortex_search_path(const char *file, const char *path_env, cortex_pat
             candidate[dir_len] = '/';
             memcpy(candidate + dir_len + 1, file, file_len + 1);
         }
-        int runnable = candidate_is_executable(candidate);
+        char in_child_dir[PATH_MAX];
+        const char *looked_at = candidate;
+        if (child_dir && candidate[0] != '/') {
+            int n = snprintf(in_child_dir, sizeof(in_child_dir), "%s/%s", child_dir, candidate);
+            if (n < 0 || (size_t)n >= sizeof(in_child_dir)) continue;
+            looked_at = in_child_dir;
+        }
+        int runnable = candidate_is_executable(looked_at);
         if (runnable < 0) continue;
         if (runnable == 0) {
             got_eacces = 1;
@@ -953,7 +994,7 @@ int execvpe(const char *file, char *const argv[], char *const envp[]) {
         return -1;
     }
     struct cortex_execvp_ctx ctx = {argv, envp};
-    cortex_search_path(file, path_of_env(envp), execvp_try, &ctx);
+    cortex_search_path(file, path_of_env(envp), NULL, execvp_try, &ctx);
     return -1;
 }
 
@@ -964,10 +1005,37 @@ int execvp(const char *file, char *const argv[]) {
 typedef int (*orig_posix_spawn_f_type)(pid_t *, const char *, const posix_spawn_file_actions_t *,
                                       const posix_spawnattr_t *, char *const [], char *const []);
 
+// Set in a thread while it is in pidfd_spawn() or pidfd_spawnp(), which are posix_spawn() except that they
+// give a descriptor of the child's process in place of its number.
+static __thread int g_spawn_gives_pidfd;
+
 static orig_posix_spawn_f_type real_posix_spawn(void) {
+    if (g_spawn_gives_pidfd) {
+        static orig_posix_spawn_f_type orig_pidfd_spawn = NULL; // int * is what pid_t * is, too
+        if (!orig_pidfd_spawn) orig_pidfd_spawn = (orig_posix_spawn_f_type)dlsym(RTLD_NEXT, "pidfd_spawn");
+        return orig_pidfd_spawn;
+    }
     static orig_posix_spawn_f_type orig_posix_spawn = NULL;
     if (!orig_posix_spawn) orig_posix_spawn = (orig_posix_spawn_f_type)dlsym(RTLD_NEXT, "posix_spawn");
     return orig_posix_spawn;
+}
+
+// What posix_spawn() or pidfd_spawn() returns for a child that was started with fork()
+static int spawned_by_fork(pid_t *pid, pid_t child) {
+    int result = child;
+    if (g_spawn_gives_pidfd) {
+#ifdef SYS_pidfd_open
+        result = (int)syscall(SYS_pidfd_open, child, 0);
+#else
+        result = -1;
+#endif
+        if (result < 0) {
+            while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {}
+            return ENOSYS;
+        }
+    }
+    if (pid) *pid = result;
+    return 0;
 }
 
 static int cortex_posix_spawn(pid_t *pid, const char *path,
@@ -1041,15 +1109,23 @@ static int cortex_posix_spawn(pid_t *pid, const char *path,
 
     const char *caller_path = path;
     char abs_buf[PATH_MAX];
-    path = absolutize_exec_path(path, abs_buf, sizeof(abs_buf));
+    char dir[PATH_MAX];
+    // The child looks for the program after the file actions, in the directory they changed to
+    path = path && path[0] != '\0' && path[0] != '/' && spawn_actions_dir(file_actions, dir, sizeof(dir))
+               ? absolutize_exec_path_in(dir, path, abs_buf, sizeof(abs_buf))
+               : absolutize_exec_path(path, abs_buf, sizeof(abs_buf));
 
     init_cortex_hook();
+    hl_ready_for_children();
+    char program_buf[PATH_MAX];
+    const char *program = program_of_proc_exe(path, program_buf, sizeof(program_buf));
+    if (program) path = caller_path = program;
     char wrapper_buf[64];
     const char *wrapper = privileged_wrapper(path, wrapper_buf, sizeof(wrapper_buf));
     if (wrapper) path = caller_path = wrapper;
 
     char buf[PATH_MAX];
-    const char *target = rewrite_path(path, buf, sizeof(buf));
+    const char *target = hl_to_exec(rewrite_path(path, buf, sizeof(buf)), buf);
 
     const char *f_base = (path != NULL) ? strrchr(path, '/') : NULL;
     f_base = (f_base != NULL) ? f_base + 1 : (path != NULL ? path : "");
@@ -1066,13 +1142,27 @@ static int cortex_posix_spawn(pid_t *pid, const char *path,
         strcmp(prog_name, "systemd-machine-id-setup") == 0 ||
         strcmp(prog_name, "systemd-tmpfiles") == 0 ||
         strcmp(prog_name, "start-stop-daemon") == 0) {
+        if ((is_ldconfig_name(f_base) || is_ldconfig_name(prog_name)) && ldconfig_wants_list(argv) && depth == 0) {
+            // Its output goes where the file actions say: a shell is started with them, whose exec
+            // of ldconfig prints the list
+            size_t argc = 0;
+            while (argv[argc]) argc++;
+            char **shell_argv = (char **)calloc(argc + 4, sizeof(char *));
+            if (!shell_argv) return ENOMEM;
+            shell_argv[0] = (char *)"sh";
+            shell_argv[1] = (char *)"-c";
+            shell_argv[2] = (char *)"exec /usr/sbin/ldconfig \"$@\"";
+            for (size_t i = 0; i < argc; i++) shell_argv[3 + i] = argv[i];
+            int ret = cortex_posix_spawn(pid, "/bin/sh", file_actions, attrp, shell_argv, envp, 1);
+            free(shell_argv);
+            return ret;
+        }
         pid_t child = fork();
         if (child == 0) {
             if (is_ldconfig_name(f_base) || is_ldconfig_name(prog_name)) ldconfig_mark_cache();
             _exit(0);
         } else if (child > 0) {
-            if (pid) *pid = child;
-            return 0;
+            return spawned_by_fork(pid, child);
         }
         return errno;
     }
@@ -1092,8 +1182,7 @@ static int cortex_posix_spawn(pid_t *pid, const char *path,
             if (child == 0) {
                 _exit(0);
             } else if (child > 0) {
-                if (pid) *pid = child;
-                return 0;
+                return spawned_by_fork(pid, child);
             }
             return errno;
         }
@@ -1103,8 +1192,7 @@ static int cortex_posix_spawn(pid_t *pid, const char *path,
         if (child == 0) {
             _exit(101);
         } else if (child > 0) {
-            if (pid) *pid = child;
-            return 0;
+            return spawned_by_fork(pid, child);
         }
         return errno;
     }
@@ -1214,8 +1302,7 @@ static int cortex_posix_spawn(pid_t *pid, const char *path,
             while (waitpid(child, &st, 0) < 0 && errno == EINTR) {}
             return child_err ? child_err : ENOEXEC;
         }
-        if (pid) *pid = child;
-        return 0;
+        return spawned_by_fork(pid, child);
     }
     free_modified_env(new_envp, orig_ep);
     return ret;
@@ -1271,10 +1358,34 @@ int posix_spawnp(pid_t *pid, const char *file,
     }
     int saved_errno = errno;
     struct cortex_spawnp_ctx ctx = {pid, file_actions, attrp, argv, envp, 0};
-    int found = cortex_search_path(file, path_of_env(envp), spawnp_try, &ctx);
+    char dir[PATH_MAX];
+    const char *child_dir = spawn_actions_dir(file_actions, dir, sizeof(dir)) ? dir : NULL;
+    int found = cortex_search_path(file, path_of_env(envp), child_dir, spawnp_try, &ctx);
     int ret = found ? ctx.ret : errno;
     errno = saved_errno;
     // Nothing found: ENOENT without starting a child that could only fail
+    return ret;
+}
+
+int pidfd_spawn(int *__restrict pidfd, const char *__restrict path,
+                const posix_spawn_file_actions_t *__restrict file_actions,
+                const posix_spawnattr_t *__restrict attrp,
+                char *const argv[], char *const envp[]) {
+    int outer = g_spawn_gives_pidfd;
+    g_spawn_gives_pidfd = 1;
+    int ret = posix_spawn(pidfd, path, file_actions, attrp, argv, envp);
+    g_spawn_gives_pidfd = outer;
+    return ret;
+}
+
+int pidfd_spawnp(int *__restrict pidfd, const char *__restrict file,
+                 const posix_spawn_file_actions_t *__restrict file_actions,
+                 const posix_spawnattr_t *__restrict attrp,
+                 char *const argv[], char *const envp[]) {
+    int outer = g_spawn_gives_pidfd;
+    g_spawn_gives_pidfd = 1;
+    int ret = posix_spawnp(pidfd, file, file_actions, attrp, argv, envp);
+    g_spawn_gives_pidfd = outer;
     return ret;
 }
 

@@ -4,6 +4,49 @@ What changed in each version of Cortex Terminal, newest first. The release workf
 of a GitHub release from the section of its version here. Older versions are described on the
 [GitHub releases](https://github.com/ssfuisu/cortex/releases) page.
 
+## 1.40.1 (2026-12-25)
+
+### Fixed
+
+- **Hard links share their contents** (#129). Android does not let an app make hard links, so Cortex makes a
+  copy. The copies showed one inode number and the right link count, but what was written to one name
+  did not appear under the other: after `ln h1 h2; echo more >> h1`, `h2` had the old contents. Now all
+  the names stand for one file from the first change on: its contents, size, mode, owner and times, and
+  its locks, shared mappings and watches. This holds when a name is removed, renamed or replaced, and in
+  32-bit programs. Two cases are left: a program that had one of the other names open before the first
+  change keeps reading what it opened, and a program without a C library sees the copy under each name.
+- **Programs that make their own system calls get the right user** (#126). A static program without a C library
+  was told the app's Android user (`11593`) where `id` says `1000`, and with `sudo` too. `getuid`,
+  `geteuid`, `getgid`, `getegid`, `getresuid`, `getresgid` and `getgroups` now answer as the C library's
+  functions do, `stat` shows the owners Cortex shows elsewhere, and `chown` and `setuid` follow the same
+  rules. This covers static C, C++ and Rust programs, static Go programs (Go 1.19 and newer), and
+  dynamic programs that make calls of their own, on 64-bit phones. A program that starts another one as a
+  different user from a `vfork()` child also keeps its own user now.
+- **A program can start itself again through `/proc/self/exe`** (#127). `execv("/proc/self/exe")` ran Cortex's own
+  starter, which ended with "cannot open target ELF". Chromium's headless shell starts its child
+  processes this way and crashed at once.
+- **Playwright's Firefox runs headless** (#128). Its child processes ended with a segmentation fault, because
+  Android does not let a program open a memory file again through `/proc/self/fd`. Cortex now gives the
+  program another descriptor of the same file. `ldconfig -p` lists the libraries, which Playwright asks
+  before it starts WebKit, and `LD_PRELOAD` may name a library with a path of Ubuntu's file system, such
+  as `/usr/lib/aarch64-linux-gnu/libjemalloc.so.2`.
+- **Neovim installs its Treesitter parsers and language servers** (#130). In the current Neovim releases,
+  starting any program in a directory failed with `ENOENT`, and AstroNvim's installations of parsers (`tree-sitter`)
+  and language servers (Mason) all do that. The C library changes the directory of a program it starts
+  with a system call of its own, which did not go through Cortex. The same is fixed for the files such a
+  program is started with, and for other programs that start theirs this way. The installations need tools
+  that a new Cortex does not have yet: `sudo apt install build-essential curl unzip git npm python3-venv`.
+
+### Added
+
+- **Shizuku and Shizuku+ list Cortex**, so you can give it access there. Thanks to @AlbatrozX (#121).
+
+### Changed
+
+- **Opening and closing files costs less.** Each `close()` went through a table of DNS connections that most
+  programs never have. The work Cortex adds to an `open()` and `close()` is more than 40% less. Looking at
+  a file (`stat`) costs up to 10% more, because of the hard links.
+
 ## 1.30.13 (2026-12-25)
 
 ### Fixed

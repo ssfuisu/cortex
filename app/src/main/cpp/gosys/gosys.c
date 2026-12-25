@@ -36,7 +36,7 @@ enum {
     NR_LINKAT = 37, NR_RENAMEAT = 38, NR_STATFS = 43, NR_TRUNCATE = 45, NR_FACCESSAT = 48,
     NR_CHDIR = 49, NR_CHROOT = 51, NR_FCHMODAT = 53, NR_FCHOWNAT = 54, NR_OPENAT = 56,
     NR_READLINKAT = 78, NR_NEWFSTATAT = 79, NR_UTIMENSAT = 88, NR_BIND = 200, NR_CONNECT = 203,
-    NR_EXECVE = 221, NR_NAME_TO_HANDLE_AT = 264, NR_RENAMEAT2 = 276, NR_STATX = 291,
+    NR_FCHOWN = 55, NR_FSTAT = 80, NR_EXECVE = 221, NR_NAME_TO_HANDLE_AT = 264, NR_RENAMEAT2 = 276, NR_STATX = 291,
     NR_OPENAT2 = 437, NR_FACCESSAT2 = 439, NR_FCHMODAT2 = 452,
 };
 
@@ -318,6 +318,136 @@ static i64 unmap_prefix(const struct gosys_hdr *h, char *buf, i64 n, int nul) {
     return n - (i64)rl;
 }
 
+// ---- Who the program is, and who owns the files -------------------------------------------
+
+// The length of the rootfs's path that the n bytes at p start with (either spelling), or 0
+static u64 root_prefix(const struct gosys_hdr *h, const char *p, u64 n) {
+    u64 rl = h->root_len;
+    const char *root = hstr(h, h->root_off);
+    if (rl == 0) return 0;
+    int same = n >= rl && (n == rl || p[rl] == '/');
+    for (u64 i = 0; same && i < rl; i++)
+        if (p[i] != root[i]) same = 0;
+    return same ? rl : alias_len(h, p, n);
+}
+
+#define SID_SC(nr, a, b, c, d, e, f) sc(nr, a, b, c, d, e, f)
+#define SID_ROOT(p, n) root_prefix(hdr(), p, n)
+#include "../static_ids.h"
+
+_Static_assert(GOSYS_STATE_IDS >= 64 + 8 * GOSYS_SLOTS && GOSYS_STATE_IDS + sizeof(struct sid_state) <= GOSYS_STATE_SIZE,
+               "the ids are in the state area, after the slots' owners");
+_Static_assert(SID_TMP <= SLOT_ENV - SLOT_ARGV, "a slot has room for what static_ids.h needs");
+
+#define NR_CLOSE 57
+#define NR_READ 63
+
+// The value of CORTEX_IDS in the environment the program started with, into out: 1 when it is there
+__attribute__((noinline))
+static int ids_in_environ(char *mem, char *out) {
+    static const char key[] = "CORTEX_IDS=";
+    static const char file[] = "/proc/self/environ";
+    i64 fd = sc(NR_OPENAT, AT_FDCWD, (i64)file, 02000000 /* O_CLOEXEC */, 0, 0, 0);
+    if (fd < 0) return 0;
+    u64 k = 0, n = 0; // of the entry: how much of the key was there, how much of the value
+    int found = 0;
+    for (;;) {
+        i64 r = sc(NR_READ, fd, (i64)mem, 8192, 0, 0, 0);
+        if (r <= 0) break;
+        for (i64 i = 0; i < r && !found; i++) {
+            if (mem[i] == '\0') {
+                found = k == sizeof(key) - 1;
+                k = 0;
+            } else if (k == sizeof(key) - 1) {
+                if (n < SID_ENV_MAX - 1) out[n++] = mem[i];
+            } else {
+                k = k < sizeof(key) - 1 && mem[i] == key[k] ? k + 1 : sizeof(key);
+            }
+        }
+        if (found) break;
+    }
+    sc(NR_CLOSE, fd, 0, 0, 0, 0, 0);
+    out[n] = '\0';
+    return found;
+}
+
+// What static_ids.h works with: the ids are read from the environment at the first question
+__attribute__((noinline))
+static struct sid ids_of(const struct gosys_hdr *h, char *slot) {
+    struct sid c = { (struct sid_state *)((char *)h + h->scratch_rel + GOSYS_STATE_IDS), hstr(h, h->root_off), h->root_len, slot + SLOT_ARGV };
+    if (!__atomic_load_n(&c.st->loaded, __ATOMIC_ACQUIRE)) {
+        char *value = slot + SLOT_ENV + 8192;
+        sid_load(c.st, ids_in_environ(slot + SLOT_ENV, value) ? value : 0);
+    }
+    return c;
+}
+
+__attribute__((noinline))
+static i64 with_ids(const struct gosys_hdr *h, u32 *held, i64 nr, i64 a0, i64 a1, i64 a2) {
+    struct sid_state *s = (struct sid_state *)((char *)h + h->scratch_rel + GOSYS_STATE_IDS);
+    if (!__atomic_load_n(&s->loaded, __ATOMIC_ACQUIRE)) ids_of(h, take_slot(h, held));
+    return sid_call(s, nr, a0, a1, a2);
+}
+
+// A call that has to do with the owners of files, its paths mapped: they are shown as the rootfs sees
+// them, chown() records one, a file made by a program that is not root's is its user's, and the record
+// of a file goes with the file (as cortex-exec.c cx_owned_call)
+__attribute__((used, noinline))
+static i64 owned_call(const struct gosys_hdr *h, char *slot, i64 nr, const i64 *a) {
+    const struct sid c = ids_of(h, slot);
+    const char *path = nr == NR_FSTAT || nr == NR_FCHOWN || nr == NR_SYMLINKAT ? 0 : (const char *)a[1];
+    u64 dev, ino;
+    int had = 0, makes = 0;
+    switch (nr) {
+    case NR_FCHOWNAT: return sid_chown(&c, a[0], path, (u32)a[2], (u32)a[3], a[4]);
+    case NR_FCHOWN: return sid_chown(&c, a[0], 0, (u32)a[1], (u32)a[2], 0);
+    case NR_UNLINKAT:
+        had = sid_recorded(&c, a[0], path, &dev, &ino);
+        break;
+    case NR_RENAMEAT: case NR_RENAMEAT2:
+        if (nr == NR_RENAMEAT || !(a[4] & 2 /* RENAME_EXCHANGE */)) had = sid_recorded(&c, a[2], (const char *)a[3], &dev, &ino);
+        break;
+    case NR_OPENAT:
+        makes = sid_records_new(c.st) && sid_is_new(&c, a[0], path);
+        break;
+    case NR_MKNODAT: case NR_MKDIRAT: case NR_SYMLINKAT:
+        makes = sid_records_new(c.st);
+        break;
+    default: break;
+    }
+    i64 r = sc(nr, a[0], a[1], a[2], a[3], a[4], a[5]);
+    if (r < 0) return r;
+    if (had) sid_record(&c, dev, ino, 0, 0, 0);
+    if (makes) {
+        if (nr == NR_OPENAT) sid_record_new(&c, r, 0);
+        else if (nr == NR_SYMLINKAT) sid_record_new(&c, a[1], (const char *)a[2]);
+        else sid_record_new(&c, a[0], path);
+    }
+    if (path && !path[0]) path = 0;
+    if (nr == NR_FSTAT) sid_present_stat(&c, (void *)a[1], a[0], 0);
+    else if (nr == NR_NEWFSTATAT) sid_present_stat(&c, (void *)a[2], a[0], path);
+    else if (nr == NR_STATX) sid_present_statx(&c, (void *)a[4], a[0], path);
+    return r;
+}
+
+// owned_call() on a stack in the slot: a goroutine's has a few hundred bytes left where Go makes its
+// system calls. (Go handles its signals on a stack of their own, and takes a thread that is in code it
+// does not know, as this one is, for one that cannot be stopped there.)
+_Static_assert(SLOT_ENV - SLOT_ARGV - SID_TMP >= 3072, "room for the stack below SLOT_ENV");
+static i64 with_owner(const struct gosys_hdr *h, char *slot, i64 nr, const i64 *a) {
+    register i64 x0 __asm__("x0") = (i64)h;
+    register i64 x1 __asm__("x1") = (i64)slot;
+    register i64 x2 __asm__("x2") = nr;
+    register i64 x3 __asm__("x3") = (i64)a;
+    register i64 x4 __asm__("x4") = (i64)(slot + SLOT_ENV);
+    __asm__ volatile("mov x19, sp\n\tmov sp, x4\n\tbl owned_call\n\tmov sp, x19"
+                     : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4)
+                     :
+                     : "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x30",
+                       "memory", "cc");
+    return x0;
+}
+
 // ---- Unix sockets ------------------------------------------------------------------------
 
 static void put_hex16(char *out, u64 v) {
@@ -414,6 +544,7 @@ static i64 exec_host(const struct gosys_hdr *h, char *slot, const char *p, i64 a
 // Cortex is started (Ubuntu's dynamic programs through ld.so, scripts through their interpreter,
 // static programs patched first), with the argv[0] the caller chose. Without bash it is env,
 // which cannot set argv[0]. The path is passed as the caller wrote it.
+__attribute__((noinline))
 static i64 with_execve(const struct gosys_hdr *h, u32 *held, i64 a0, i64 a1, i64 a2) {
     const char *path = (const char *)a0;
     char *const *argv = (char *const *)a1;
@@ -421,6 +552,7 @@ static i64 with_execve(const struct gosys_hdr *h, u32 *held, i64 a0, i64 a1, i64
     if (!path || path[0] == '\0') return sc(NR_EXECVE, a0, a1, a2, 0, 0, 0);
 
     char *slot = take_slot(h, held);
+    const struct sid ids = ids_of(h, slot);
     const char *p = path[0] == '/' ? rw_path(h, path, slot + SLOT_PATH_A, SLOT_PATH_CAP) : path;
     if (!p) return -36; // -ENAMETOOLONG
     int wrap = h->ldso_len != 0 && h->runner_len != 0 && (path[0] != '/' || in_root(h, p));
@@ -445,26 +577,31 @@ static i64 with_execve(const struct gosys_hdr *h, u32 *held, i64 a0, i64 a1, i64
     while (argv && argv[argc]) argc++;
     if (argc + 12 > ARGV_CAP) return sc(NR_EXECVE, (i64)p, a1, a2, 0, 0, 0);
 
-    // CORTEX_ROOT must reach env even when the caller built an environment of its own
+    // CORTEX_ROOT must reach env even when the caller built an environment of its own, and CORTEX_IDS
+    // is what this program's ids are now, whatever the caller left there
     char *const *env = envp;
     u32 envc = 0;
-    int has_root = 0;
+    int has_root = 0, has_ids = 0;
     while (envp && envp[envc]) {
-        const char *e = envp[envc];
-        if (e[0] == 'C' && e[1] == 'O' && e[2] == 'R' && e[3] == 'T' && e[4] == 'E' && e[5] == 'X' &&
-            e[6] == '_' && e[7] == 'R' && e[8] == 'O' && e[9] == 'O' && e[10] == 'T' && e[11] == '=')
-            has_root = 1;
+        if (starts_with(envp[envc], "CORTEX_ROOT=")) has_root = 1;
+        if (starts_with(envp[envc], "CORTEX_IDS=")) has_ids = 1;
         envc++;
     }
-    if (!has_root) {
-        if (envc + 2 > ENV_CAP) return sc(NR_EXECVE, (i64)p, a1, a2, 0, 0, 0);
+    char *kv = slot + SLOT_PATH_B, *ids_kv = kv + 2048;
+    int other_ids = sid_env(ids.st, ids_kv);
+    if (!has_root || has_ids || other_ids) {
+        if (envc + 3 > ENV_CAP) return sc(NR_EXECVE, (i64)p, a1, a2, 0, 0, 0);
         char **ne = (char **)(slot + SLOT_ENV);
-        char *kv = slot + SLOT_PATH_B;
-        mcopy(kv, "CORTEX_ROOT=", 12);
-        mcopy(kv + 12, hstr(h, h->root_off), (u64)h->root_len + 1);
-        for (u32 i = 0; i < envc; i++) ne[i] = envp[i];
-        ne[envc] = kv;
-        ne[envc + 1] = 0;
+        u32 k = 0;
+        for (u32 i = 0; i < envc; i++)
+            if (!starts_with(envp[i], "CORTEX_IDS=")) ne[k++] = envp[i];
+        if (!has_root) {
+            mcopy(kv, "CORTEX_ROOT=", 12);
+            mcopy(kv + 12, hstr(h, h->root_off), (u64)h->root_len + 1);
+            ne[k++] = kv;
+        }
+        if (other_ids) ne[k++] = ids_kv;
+        ne[k] = 0;
         env = ne;
     }
 
@@ -534,10 +671,6 @@ static int is_proc_version(const char *p) {
         if (p[i] != pv[i]) return 0;
     return 1;
 }
-
-#define NR_CLOSE 57
-#define NR_READ 63
-
 
 // Whether the n bytes at p name the runner: the one this code was given, or any file called
 // libcortex-exec.so (the app's library directory is another one after every update of the app, and
@@ -710,7 +843,23 @@ static i64 with_paths(const struct gosys_hdr *h, u32 *held, i64 nr, i64 *a, int 
         if (!mapped) return -36; // -ENAMETOOLONG
         a[i] = (i64)mapped;
     }
-    i64 r = sc(nr, a[0], a[1], a[2], a[3], a[4], a[5]);
+    i64 r;
+    switch (nr) {
+    case NR_FSTAT: case NR_FCHOWN: case NR_FCHOWNAT: case NR_NEWFSTATAT: case NR_STATX: case NR_MKNODAT:
+    case NR_MKDIRAT: case NR_SYMLINKAT: case NR_UNLINKAT: case NR_RENAMEAT: case NR_RENAMEAT2:
+        if (!slot) slot = take_slot(h, held);
+        r = with_owner(h, slot, nr, a);
+        break;
+    case NR_OPENAT:
+        if ((a[2] & 0100 /* O_CREAT */) && a[1]) {
+            if (!slot) slot = take_slot(h, held);
+            r = with_owner(h, slot, nr, a);
+            break;
+        }
+        // fall through
+    default:
+        r = sc(nr, a[0], a[1], a[2], a[3], a[4], a[5]);
+    }
     if (r < 0 && (r == -13 || r == -1 || r == -2) && is_proc_version(orig_p)) {
         // Android's SELinux blocks untrusted_app from proc_version: provide basic stat/access metadata.
         if (nr == NR_FACCESSAT || nr == NR_FACCESSAT2) {
@@ -772,13 +921,17 @@ static i64 handle(const struct gosys_hdr *h, u32 *held, i64 nr, i64 a0, i64 a1, 
     case NR_SETXATTR: case NR_LSETXATTR: case NR_GETXATTR: case NR_LGETXATTR: case NR_LISTXATTR:
     case NR_LLISTXATTR: case NR_REMOVEXATTR: case NR_LREMOVEXATTR: case NR_RENAMEAT: case NR_RENAMEAT2:
     case NR_LINKAT: case NR_SYMLINKAT: case NR_GETCWD: case NR_BIND: case NR_CONNECT: case NR_EXECVE:
+    case NR_FSTAT: case NR_FCHOWN:
         // The calls that carry paths: not mapped where the rootfs is not in its own place (above)
         if (!rewriting(h)) return sc(nr, a0, a1, a2, a3, a4, a5);
         break;
     default:
+        if (sid_is_id_call(nr) && rewriting(h)) return with_ids(h, held, nr, a0, a1, a2);
         return sc(nr, a0, a1, a2, a3, a4, a5);
     }
     switch (nr) {
+    case NR_FSTAT: case NR_FCHOWN:
+        return with_paths(h, held, nr, a, -1, -1);
     case NR_OPENAT: case NR_FACCESSAT: case NR_FACCESSAT2: case NR_FCHMODAT: case NR_FCHMODAT2:
     case NR_FCHOWNAT: case NR_NEWFSTATAT: case NR_STATX: case NR_READLINKAT: case NR_MKDIRAT:
     case NR_MKNODAT: case NR_UNLINKAT: case NR_UTIMENSAT: case NR_OPENAT2: case NR_NAME_TO_HANDLE_AT:
@@ -811,13 +964,38 @@ static i64 handle(const struct gosys_hdr *h, u32 *held, i64 nr, i64 a0, i64 a1, 
     }
 }
 
+// What a system call leaves in the registers that Go stores: x0, and x1, which the kernel does not touch
+// (Go takes it for the second result, and compares it between the threads that all make a call)
+struct cxgo_result { i64 r, x1; };
+
 __attribute__((section(".text.cxgo_entry"), used, noinline))
-i64 cxgo_entry(i64 a0, i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 unused, i64 nr) {
+struct cxgo_result cxgo_entry(i64 a0, i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 unused, i64 nr) {
     (void)unused;
     const struct gosys_hdr *h = hdr();
     u32 held = NO_SLOT;
     reclaim_left_slots(h);
     i64 r = handle(h, &held, nr, a0, a1, a2, a3, a4, a5);
     put_slot(h, held);
-    return r;
+    return (struct cxgo_result){ r, a1 };
 }
+
+// Where Go's calls without an error come (rawSyscallNoError, hook/go_programs.c): the arguments in x0 to
+// x2, the number in x8, the way back in x17
+__asm__(
+    ".section .text.cxgo_noerr,\"ax\"\n"
+    ".p2align 4\n"
+    ".globl cxgo_noerr\n"
+    ".hidden cxgo_noerr\n"
+    ".type cxgo_noerr, %function\n"
+    "cxgo_noerr:\n"
+    "    hint #38\n" // bti jc
+    "    mov x3, #0\n"
+    "    mov x4, #0\n"
+    "    mov x5, #0\n"
+    "    stp x30, x17, [sp, #-16]!\n"
+    "    mov x7, x8\n"
+    "    bl cxgo_entry\n"
+    "    ldp x30, x17, [sp], #16\n"
+    "    br x17\n"
+    ".size cxgo_noerr, .-cxgo_noerr\n"
+    ".text\n");

@@ -95,7 +95,7 @@ static int cortex_chmod(const char *pathname, mode_t mode) {
     if (!orig_chmod) orig_chmod = (int (*)(const char *, mode_t))dlsym(RTLD_NEXT, "chmod");
     if (!orig_chmod) return -1;
     char buf[PATH_MAX];
-    const char *target = rewrite_path(pathname, buf, sizeof(buf));
+    const char *target = hl_before_attr(AT_FDCWD, rewrite_path(pathname, buf, sizeof(buf)), 0, mode, NULL, 0, buf);
     int ret = orig_chmod(target, mode);
     if (ret != 0 && ((mode & 06000) != 0 || errno == EPERM || errno == EACCES || errno == ENOSYS)) {
         ret = orig_chmod(target, mode & 01777);
@@ -116,6 +116,8 @@ static int cortex_fchmod(int fd, mode_t mode) {
     static int (*orig_fchmod)(int, mode_t) = NULL;
     if (!orig_fchmod) orig_fchmod = (int (*)(int, mode_t))dlsym(RTLD_NEXT, "fchmod");
     if (!orig_fchmod) return -1;
+    char own[PATH_MAX];
+    if (hl_fd_before_attr(fd, mode, NULL, 0, own)) return chmod(own, mode);
     int ret = orig_fchmod(fd, mode);
     if (ret != 0 && ((mode & 06000) != 0 || errno == EPERM || errno == EACCES || errno == ENOSYS)) {
         ret = orig_fchmod(fd, mode & 01777);
@@ -138,6 +140,7 @@ static int cortex_fchmodat(int dirfd, const char *pathname, mode_t mode, int fla
     if (!orig_fchmodat) return -1;
     char buf[PATH_MAX];
     const char *target = rewrite_path_at(dirfd, pathname, buf, sizeof(buf));
+    target = hl_before_attr(dirfd, target, flags & AT_SYMLINK_NOFOLLOW, mode, NULL, 0, buf);
     int ret = orig_fchmodat(dirfd, target, mode, flags);
     if (ret != 0 && ((mode & 06000) != 0 || errno == EPERM || errno == EACCES || errno == ENOSYS)) {
         ret = orig_fchmodat(dirfd, target, mode & 01777, flags);
@@ -160,6 +163,9 @@ static int cortex_unlink(const char *pathname) {
     char buf[PATH_MAX];
     const char *target = rewrite_path(pathname, buf, sizeof(buf));
     int mapped_socket = unlink_mapped_unix_socket(target);
+    int shared_ret = 0;
+    if (hl_unlink(AT_FDCWD, target, &shared_ret) &&
+        (shared_ret == 0 || !refused_in_repaired_dir(AT_FDCWD, target) || hl_unlink(AT_FDCWD, target, &shared_ret))) return shared_ret;
     dev_t hl_dev = 0;
     ino_t hl_ino = 0;
     int hardlinked = lookup_emulated_hardlink_at(AT_FDCWD, target, &hl_dev, &hl_ino);
@@ -192,6 +198,9 @@ static int cortex_unlinkat(int dirfd, const char *pathname, int flags) {
     int hardlinked = 0, mapped_socket = 0;
     if (target) {
         mapped_socket = unlink_mapped_unix_socket(target);
+        int shared_ret = 0;
+        if (!(flags & AT_REMOVEDIR) && hl_unlink(dirfd, target, &shared_ret) &&
+            (shared_ret == 0 || !refused_in_repaired_dir(dirfd, target) || hl_unlink(dirfd, target, &shared_ret))) return shared_ret;
         hardlinked = lookup_emulated_hardlink_at(dirfd, target, &hl_dev, &hl_ino);
     }
     uint64_t ow_dev = 0, ow_ino = 0;
@@ -274,10 +283,27 @@ int inotify_add_watch(int fd, const char *pathname, uint32_t mask) {
     if (!orig_inotify_add_watch) orig_inotify_add_watch = (int (*)(int, const char *, uint32_t))dlsym(RTLD_NEXT, "inotify_add_watch");
     if (!pathname) return -1;
     char buf[PATH_MAX];
-    const char *target = rewrite_path(pathname, buf, sizeof(buf));
+    const char *target = hl_to_read(AT_FDCWD, rewrite_path(pathname, buf, sizeof(buf)), 0, buf);
     // A name that is not there is ENOENT, as the kernel says: a directory of that name was made
     // instead, and the program's own file of that name could then not be written (EISDIR)
     return orig_inotify_add_watch ? orig_inotify_add_watch(fd, target, mask) : -1;
+}
+
+// The rename of a name of a shared file, or of what may contain one (shared_links.c); 0 when it is another. owned
+// and the two after it: what is recorded as the owner of the file that is replaced.
+static int cortex_rename_shared(int olddirfd, const char *target_old, int newdirfd, const char *target_new, unsigned int flags,
+                                int owned, uint64_t ow_dev, uint64_t ow_ino, int *ret) {
+    int replaced = 0;
+    if (!hl_rename(olddirfd, target_old, newdirfd, target_new, flags, ret, &replaced)) return 0;
+    if (*ret != 0 && errno == EACCES) {
+        int fixed_old = refused_in_repaired_dir(olddirfd, target_old);
+        errno = EACCES;
+        int fixed_new = refused_in_repaired_dir(newdirfd, target_new);
+        errno = EACCES;
+        if ((fixed_old || fixed_new) && !hl_rename(olddirfd, target_old, newdirfd, target_new, flags, ret, &replaced)) return 0;
+    }
+    if (*ret == 0 && replaced && owned) ow_forget(ow_dev, ow_ino);
+    return 1;
 }
 
 // Hook rename
@@ -293,7 +319,9 @@ static int cortex_rename(const char *oldpath, const char *newpath) {
     int hardlinked = lookup_emulated_hardlink_at(AT_FDCWD, target_new, &hl_dev, &hl_ino);
     uint64_t ow_dev = 0, ow_ino = 0;
     int owned = ow_key_at(AT_FDCWD, target_new, &ow_dev, &ow_ino);
-    int ret = orig_rename(target_old, target_new);
+    int ret = 0;
+    if (cortex_rename_shared(AT_FDCWD, target_old, AT_FDCWD, target_new, 0, owned, ow_dev, ow_ino, &ret)) return ret;
+    ret = orig_rename(target_old, target_new);
     if (ret != 0 && errno == EACCES) {
         // Both directories: the old name is taken out of one, the new put in the other
         int refused = errno;
@@ -327,7 +355,9 @@ static int cortex_renameat(int olddirfd, const char *oldpath, int newdirfd, cons
     int hardlinked = lookup_emulated_hardlink_at(newdirfd, target_new, &hl_dev, &hl_ino);
     uint64_t ow_dev = 0, ow_ino = 0;
     int owned = ow_key_at(newdirfd, target_new, &ow_dev, &ow_ino);
-    int ret = orig_renameat(olddirfd, target_old, newdirfd, target_new);
+    int ret = 0;
+    if (cortex_rename_shared(olddirfd, target_old, newdirfd, target_new, 0, owned, ow_dev, ow_ino, &ret)) return ret;
+    ret = orig_renameat(olddirfd, target_old, newdirfd, target_new);
     if (ret != 0 && errno == EACCES) {
         int refused = errno;
         int fixed_old = refused_in_repaired_dir(olddirfd, target_old);
@@ -382,7 +412,9 @@ static int cortex_renameat2(int olddirfd, const char *oldpath, int newdirfd, con
     int hardlinked = !(flags & RENAME_EXCHANGE) && lookup_emulated_hardlink_at(newdirfd, target_new, &hl_dev, &hl_ino);
     uint64_t ow_dev = 0, ow_ino = 0;
     int owned = !(flags & RENAME_EXCHANGE) && ow_key_at(newdirfd, target_new, &ow_dev, &ow_ino);
-    int ret = orig_renameat2(olddirfd, target_old, newdirfd, target_new, flags);
+    int ret = 0;
+    if (cortex_rename_shared(olddirfd, target_old, newdirfd, target_new, flags, owned, ow_dev, ow_ino, &ret)) return ret;
+    ret = orig_renameat2(olddirfd, target_old, newdirfd, target_new, flags);
     if (ret != 0 && errno == EACCES) {
         int refused = errno;
         int fixed_old = refused_in_repaired_dir(olddirfd, target_old);
@@ -542,7 +574,7 @@ ssize_t getxattr(const char *path, const char *name, void *value, size_t size) {
         return -1;
     }
     char pbuf[PATH_MAX];
-    path = rewrite_path(path, pbuf, sizeof(pbuf));
+    path = hl_to_read(AT_FDCWD, rewrite_path(path, pbuf, sizeof(pbuf)), 0, pbuf);
     ssize_t ret = orig_getxattr ? orig_getxattr(path, name, value, size) : -1;
     if (ret < 0 && errno == ENODATA && is_caps_xattr(name)) ret = orig_getxattr(path, CORTEX_CAPS_XATTR, value, size);
     return ret;
@@ -556,7 +588,7 @@ ssize_t lgetxattr(const char *path, const char *name, void *value, size_t size) 
         return -1;
     }
     char pbuf[PATH_MAX];
-    path = rewrite_path(path, pbuf, sizeof(pbuf));
+    path = hl_to_read(AT_FDCWD, rewrite_path(path, pbuf, sizeof(pbuf)), 1, pbuf);
     ssize_t ret = orig_lgetxattr ? orig_lgetxattr(path, name, value, size) : -1;
     if (ret < 0 && errno == ENODATA && is_caps_xattr(name)) ret = orig_lgetxattr(path, CORTEX_CAPS_XATTR, value, size);
     return ret;
@@ -566,7 +598,7 @@ ssize_t listxattr(const char *path, char *list, size_t size) {
     static ssize_t (*orig_listxattr)(const char *, char *, size_t) = NULL;
     if (!orig_listxattr) orig_listxattr = (ssize_t (*)(const char *, char *, size_t))dlsym(RTLD_NEXT, "listxattr");
     char pbuf[PATH_MAX];
-    ssize_t ret = orig_listxattr ? orig_listxattr(rewrite_path(path, pbuf, sizeof(pbuf)), list, size) : -1;
+    ssize_t ret = orig_listxattr ? orig_listxattr(hl_to_read(AT_FDCWD, rewrite_path(path, pbuf, sizeof(pbuf)), 0, pbuf), list, size) : -1;
     return size > 0 ? drop_selinux_xattr(list, ret) : ret;
 }
 
@@ -574,7 +606,7 @@ ssize_t llistxattr(const char *path, char *list, size_t size) {
     static ssize_t (*orig_llistxattr)(const char *, char *, size_t) = NULL;
     if (!orig_llistxattr) orig_llistxattr = (ssize_t (*)(const char *, char *, size_t))dlsym(RTLD_NEXT, "llistxattr");
     char pbuf[PATH_MAX];
-    ssize_t ret = orig_llistxattr ? orig_llistxattr(rewrite_path(path, pbuf, sizeof(pbuf)), list, size) : -1;
+    ssize_t ret = orig_llistxattr ? orig_llistxattr(hl_to_read(AT_FDCWD, rewrite_path(path, pbuf, sizeof(pbuf)), 1, pbuf), list, size) : -1;
     return size > 0 ? drop_selinux_xattr(list, ret) : ret;
 }
 
@@ -601,7 +633,7 @@ int setxattr(const char *path, const char *name, const void *value, size_t size,
     static int (*orig_setxattr)(const char *, const char *, const void *, size_t, int) = NULL;
     if (!orig_setxattr) orig_setxattr = (int (*)(const char *, const char *, const void *, size_t, int))dlsym(RTLD_NEXT, "setxattr");
     char pbuf[PATH_MAX];
-    path = rewrite_path(path, pbuf, sizeof(pbuf));
+    path = hl_before_change(AT_FDCWD, rewrite_path(path, pbuf, sizeof(pbuf)), 0, pbuf);
     int saved_errno = errno;
     int ret = orig_setxattr ? orig_setxattr(path, name, value, size, flags) : -1;
     if (ret != 0 && caps_refused_root(name)) {
@@ -615,7 +647,7 @@ int lsetxattr(const char *path, const char *name, const void *value, size_t size
     static int (*orig_lsetxattr)(const char *, const char *, const void *, size_t, int) = NULL;
     if (!orig_lsetxattr) orig_lsetxattr = (int (*)(const char *, const char *, const void *, size_t, int))dlsym(RTLD_NEXT, "lsetxattr");
     char pbuf[PATH_MAX];
-    path = rewrite_path(path, pbuf, sizeof(pbuf));
+    path = hl_before_change(AT_FDCWD, rewrite_path(path, pbuf, sizeof(pbuf)), 1, pbuf);
     int saved_errno = errno;
     int ret = orig_lsetxattr ? orig_lsetxattr(path, name, value, size, flags) : -1;
     if (ret != 0 && caps_refused_root(name)) {
@@ -628,6 +660,8 @@ int lsetxattr(const char *path, const char *name, const void *value, size_t size
 int fsetxattr(int fd, const char *name, const void *value, size_t size, int flags) {
     static int (*orig_fsetxattr)(int, const char *, const void *, size_t, int) = NULL;
     if (!orig_fsetxattr) orig_fsetxattr = (int (*)(int, const char *, const void *, size_t, int))dlsym(RTLD_NEXT, "fsetxattr");
+    char own[PATH_MAX];
+    if (hl_fd_before_change(fd, own)) return setxattr(own, name, value, size, flags);
     int saved_errno = errno;
     int ret = orig_fsetxattr ? orig_fsetxattr(fd, name, value, size, flags) : -1;
     if (ret != 0 && caps_refused_root(name)) {
@@ -641,7 +675,7 @@ int removexattr(const char *path, const char *name) {
     static int (*orig_removexattr)(const char *, const char *) = NULL;
     if (!orig_removexattr) orig_removexattr = (int (*)(const char *, const char *))dlsym(RTLD_NEXT, "removexattr");
     char pbuf[PATH_MAX];
-    path = rewrite_path(path, pbuf, sizeof(pbuf));
+    path = hl_before_change(AT_FDCWD, rewrite_path(path, pbuf, sizeof(pbuf)), 0, pbuf);
     int saved_errno = errno;
     int ret = orig_removexattr ? orig_removexattr(path, name) : -1;
     if (ret != 0 && caps_refused_root(name)) {
@@ -655,7 +689,7 @@ int lremovexattr(const char *path, const char *name) {
     static int (*orig_lremovexattr)(const char *, const char *) = NULL;
     if (!orig_lremovexattr) orig_lremovexattr = (int (*)(const char *, const char *))dlsym(RTLD_NEXT, "lremovexattr");
     char pbuf[PATH_MAX];
-    path = rewrite_path(path, pbuf, sizeof(pbuf));
+    path = hl_before_change(AT_FDCWD, rewrite_path(path, pbuf, sizeof(pbuf)), 1, pbuf);
     int saved_errno = errno;
     int ret = orig_lremovexattr ? orig_lremovexattr(path, name) : -1;
     if (ret != 0 && caps_refused_root(name)) {
@@ -735,12 +769,40 @@ int link(const char *oldpath, const char *newpath) {
     return linkat(AT_FDCWD, oldpath, AT_FDCWD, newpath, 0);
 }
 
-// Hook utime / utimes / lutimes / futimesat / utimensat
+static const struct timespec *timeval_times(const struct timeval times[2], struct timespec out[2]) {
+    for (int i = 0; i < 2; i++) {
+        out[i].tv_sec = times ? times[i].tv_sec : 0;
+        out[i].tv_nsec = times ? times[i].tv_usec * 1000 : 0;
+    }
+    return out;
+}
+
+// Hook utime / utimes / lutimes / futimesat / utimensat, and futimens / futimes for a descriptor of one of
+// the names of a shared file (shared_links.c)
+int futimens(int fd, const struct timespec times[2]) {
+    static int (*orig_futimens)(int, const struct timespec[2]) = NULL;
+    if (!orig_futimens) orig_futimens = (int (*)(int, const struct timespec[2]))cortex_next((void *)futimens, "futimens");
+    static const struct timespec now[2];
+    char own[PATH_MAX];
+    if (hl_fd_before_attr(fd, 0, times ? times : now, !times, own)) return utimensat(AT_FDCWD, own, times, 0);
+    return orig_futimens ? orig_futimens(fd, times) : -1;
+}
+
+int futimes(int fd, const struct timeval times[2]) {
+    static int (*orig_futimes)(int, const struct timeval[2]) = NULL;
+    if (!orig_futimes) orig_futimes = (int (*)(int, const struct timeval[2]))cortex_next((void *)futimes, "futimes");
+    struct timespec ts[2];
+    char own[PATH_MAX];
+    if (hl_fd_before_attr(fd, 0, timeval_times(times, ts), !times, own)) return utimes(own, times);
+    return orig_futimes ? orig_futimes(fd, times) : -1;
+}
+
 int utime(const char *filename, const struct utimbuf *times) {
     static int (*orig_utime)(const char *, const struct utimbuf *) = NULL;
     if (!orig_utime) orig_utime = (int (*)(const char *, const struct utimbuf *))cortex_next((void *)utime, "utime");
     char buf[PATH_MAX];
-    const char *target = rewrite_path(filename, buf, sizeof(buf));
+    const struct timespec ts[2] = { { times ? times->actime : 0, 0 }, { times ? times->modtime : 0, 0 } };
+    const char *target = hl_before_attr(AT_FDCWD, rewrite_path(filename, buf, sizeof(buf)), 0, 0, ts, !times, buf);
     return orig_utime ? orig_utime(target, times) : -1;
 }
 
@@ -748,7 +810,8 @@ int utimes(const char *filename, const struct timeval times[2]) {
     static int (*orig_utimes)(const char *, const struct timeval[2]) = NULL;
     if (!orig_utimes) orig_utimes = (int (*)(const char *, const struct timeval[2]))cortex_next((void *)utimes, "utimes");
     char buf[PATH_MAX];
-    const char *target = rewrite_path(filename, buf, sizeof(buf));
+    struct timespec ts[2];
+    const char *target = hl_before_attr(AT_FDCWD, rewrite_path(filename, buf, sizeof(buf)), 0, 0, timeval_times(times, ts), !times, buf);
     return orig_utimes ? orig_utimes(target, times) : -1;
 }
 
@@ -756,7 +819,8 @@ int lutimes(const char *filename, const struct timeval times[2]) {
     static int (*orig_lutimes)(const char *, const struct timeval[2]) = NULL;
     if (!orig_lutimes) orig_lutimes = (int (*)(const char *, const struct timeval[2]))cortex_next((void *)lutimes, "lutimes");
     char buf[PATH_MAX];
-    const char *target = rewrite_path(filename, buf, sizeof(buf));
+    struct timespec ts[2];
+    const char *target = hl_before_attr(AT_FDCWD, rewrite_path(filename, buf, sizeof(buf)), 1, 0, timeval_times(times, ts), !times, buf);
     return orig_lutimes ? orig_lutimes(target, times) : -1;
 }
 
@@ -764,7 +828,8 @@ int futimesat(int dirfd, const char *pathname, const struct timeval times[2]) {
     static int (*orig_futimesat)(int, const char *, const struct timeval[2]) = NULL;
     if (!orig_futimesat) orig_futimesat = (int (*)(int, const char *, const struct timeval[2]))cortex_next((void *)futimesat, "futimesat");
     char buf[PATH_MAX];
-    const char *target = rewrite_path_at(dirfd, pathname, buf, sizeof(buf));
+    struct timespec ts[2];
+    const char *target = hl_before_attr(dirfd, rewrite_path_at(dirfd, pathname, buf, sizeof(buf)), 0, 0, timeval_times(times, ts), !times, buf);
     return orig_futimesat ? orig_futimesat(dirfd, target, times) : -1;
 }
 
@@ -772,7 +837,9 @@ int utimensat(int dirfd, const char *pathname, const struct timespec times[2], i
     static int (*orig_utimensat)(int, const char *, const struct timespec[2], int) = NULL;
     if (!orig_utimensat) orig_utimensat = (int (*)(int, const char *, const struct timespec[2], int))cortex_next((void *)utimensat, "utimensat");
     char buf[PATH_MAX];
+    static const struct timespec now[2];
     const char *target = rewrite_path_at(dirfd, pathname, buf, sizeof(buf));
+    if (target && target[0] != '\0') target = hl_before_attr(dirfd, target, flags & AT_SYMLINK_NOFOLLOW, 0, times ? times : now, !times, buf);
     return orig_utimensat ? orig_utimensat(dirfd, target, times, flags) : -1;
 }
 
@@ -781,7 +848,7 @@ int truncate(const char *path, off_t length) {
     static int (*orig_truncate)(const char *, off_t) = NULL;
     if (!orig_truncate) orig_truncate = (int (*)(const char *, off_t))cortex_next((void *)truncate, "truncate");
     char buf[PATH_MAX];
-    const char *target = rewrite_path(path, buf, sizeof(buf));
+    const char *target = hl_before_change(AT_FDCWD, rewrite_path(path, buf, sizeof(buf)), 0, buf);
     return orig_truncate(target, length);
 }
 

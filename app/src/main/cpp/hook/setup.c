@@ -25,8 +25,13 @@ static void cortex_tables_postfork(void) {
     pthread_mutex_unlock(&g_hardlinks_lock);
 }
 
+static void cortex_postfork_child(void) {
+    ids_after_fork();
+    cortex_tables_postfork();
+}
+
 static void cortex_register_atfork(void) {
-    pthread_atfork(cortex_tables_prefork, cortex_tables_postfork, cortex_tables_postfork);
+    pthread_atfork(cortex_tables_prefork, cortex_tables_postfork, cortex_postfork_child);
 }
 #endif
 
@@ -208,6 +213,8 @@ static int is_proc_self_exe(const char *path) {
 // ..." names it after the name; started as "ld.so PROGRAM ..." it is the first word), for the
 // programs that were not given it in CORTEX_REAL_EXE. Has to run before the command line is
 // presented as the program's own (cortex_present_cmdline).
+static int is_ldso_name(const char *path);
+static int ldso_program_index(char *const argv[], int *has_library_path);
 static void real_exe_from_cmdline(void) {
     if (g_real_exe[0] != '\0') return;
     int fd = open("/proc/self/cmdline", O_RDONLY);
@@ -220,17 +227,17 @@ static void real_exe_from_cmdline(void) {
             char *args[64] = {0};
             int ac = 0;
             char *p = cmdline;
-            while (p < cmdline + n && ac < 64) {
+            while (p < cmdline + n && ac < 63) {
                 args[ac++] = p;
                 p += strlen(p) + 1;
             }
-            for (int i = 0; i < ac; i++) {
-                if (strcmp(args[i], "--argv0") == 0 && i + 2 < ac) {
-                    strncpy(g_real_exe, args[i + 2], sizeof(g_real_exe) - 1);
-                    g_real_exe[sizeof(g_real_exe) - 1] = '\0';
-                    break;
-                }
-            }
+            // After the loader's options, whatever their order (the runner's name is there for the loader's)
+            const char *base = ac > 0 ? strrchr(args[0], '/') : NULL;
+            base = base ? base + 1 : (ac > 0 ? args[0] : "");
+            int at = is_ldso_name(args[0] ? args[0] : "") || strcmp(base, "libcortex-exec.so") == 0 ||
+                     (ac > 1 && (strcmp(args[1], "--argv0") == 0 || strcmp(args[1], "--preload") == 0 || strcmp(args[1], "--library-path") == 0))
+                         ? ldso_program_index(args, NULL) : -1;
+            if (at > 0) cortex_copy_cstr(g_real_exe, sizeof(g_real_exe), args[at]);
             if (g_real_exe[0] == '\0' && ac > 0 && args[0] && args[0][0] != '\0') {
                 strncpy(g_real_exe, args[0], sizeof(g_real_exe) - 1);
                 g_real_exe[sizeof(g_real_exe) - 1] = '\0';

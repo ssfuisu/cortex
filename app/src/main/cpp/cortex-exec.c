@@ -486,6 +486,13 @@ static const char *cx_map(const char *path, char *buf, uword cap) {
     return buf;
 }
 
+// Who the program is and who owns the files it looks at (static_ids.h)
+static uword cx_root_prefix(const char *p, uword n);
+#define SID_SC(nr, a, b, c, d, e, f) sc6(nr, a, b, c, d, e, f)
+#define SID_ROOT(p, n) cx_root_prefix(p, n)
+#include "static_ids.h"
+static struct sid_state g_cx_ids;
+
 static long cx_execve(const char *path, char *const argv[], char *const envp[]) {
     return sc6(SYS_execve, (long)path, (long)argv, (long)envp, 0, 0, 0);
 }
@@ -585,7 +592,8 @@ static long cx_exec(const char *path, char *const argv[], char *const envp[]) {
         is_bash = 0;
     }
 
-    // The environment: the caller's, CORTEX_EXEC_BIN left out (it names this program), and with
+    // The environment: the caller's, CORTEX_EXEC_BIN left out (it names this program), this program's
+    // ids in it (CORTEX_IDS: whatever the caller left there), and with
     // CORTEX_ROOT and CORTEX_EXEC_RUNNER, which a program that builds the environment of its commands
     // may have left out (Codex does): without the runner, the hook in bash started the program
     // directly, which Android refuses
@@ -608,10 +616,12 @@ static long cx_exec(const char *path, char *const argv[], char *const envp[]) {
     cx_cat(root_kv, "CORTEX_ROOT=", 12, g_cx_root);
     char runner_kv[has_runner || g_cx_self[0] != '/' ? 1 : 19 + c_strlen(g_cx_self) + 1];
     if (!has_runner && g_cx_self[0] == '/') cx_cat(runner_kv, "CORTEX_EXEC_RUNNER=", 19, g_cx_self);
-    char *env[envc + 3];
+    char ids_kv[SID_ENV_MAX];
+    char *env[envc + 4];
     uword en = 0;
     for (uword i = 0; i < envc; i++)
-        if (!cx_starts(envp[i], "CORTEX_EXEC_BIN=")) env[en++] = envp[i];
+        if (!cx_starts(envp[i], "CORTEX_EXEC_BIN=") && !cx_starts(envp[i], "CORTEX_IDS=")) env[en++] = envp[i];
+    if (sid_env(&g_cx_ids, ids_kv)) env[en++] = ids_kv;
     if (!has_root) env[en++] = root_kv;
     if (!has_runner && g_cx_self[0] == '/') env[en++] = runner_kv;
     env[en] = 0;
@@ -884,13 +894,11 @@ static unsigned cx_path_args(long nr) {
 }
 
 // Calls Android's seccomp filter does not let an app make (hook/static_programs.c): 1 answers 0 (the
-// IDs are the app's already, the list is not needed), 2 answers -ENOSYS (the C libraries then do
-// without, as on an older kernel)
+// list is not needed), 2 answers -ENOSYS (the C libraries then do without, as on an older kernel). The
+// calls that change the ids are among those it refuses too: sid_call() answers them.
 static int cx_blocked(long nr) {
     switch (nr) {
     case 99: case 100:                                      // set_robust_list get_robust_list
-    case 143: case 144: case 145: case 146: case 147: case 149: // setregid setgid setreuid setuid setresuid setresgid
-    case 151: case 152: case 159:                           // setfsuid setfsgid setgroups
         return 1;
     case 97: case 217: case 218: case 219:                  // unshare add_key request_key keyctl
     case 268: case 277: case 280: case 293:                 // setns seccomp bpf rseq
@@ -901,10 +909,12 @@ static int cx_blocked(long nr) {
 }
 
 // The calls cx_sys_handler takes: those with a path, the two that answer with one (getcwd,
-// readlinkat), the two that start programs, and the blocked ones
+// readlinkat), the two that start programs, the blocked ones, and those about the program's ids and
+// the owners of files (fchown, fstat)
 static int cx_handled(long nr) {
     return cx_path_args(nr) || nr == SYS_getcwd || nr == SYS_readlinkat || nr == SYS_execve ||
-           nr == SYS_execveat || cx_blocked(nr) || nr == 200 || nr == 203;
+           nr == SYS_execveat || cx_blocked(nr) || nr == 200 || nr == 203 || nr == 55 || nr == SYS_fstat ||
+           sid_is_id_call(nr);
 }
 
 static int cx_is_self_exe(const char *p) {
@@ -965,6 +975,46 @@ static long cx_sock_call(long nr, long fd, const unsigned char *addr, long len) 
     return sc6(nr, fd, (long)sa, (long)(2 + ml + 1), 0, 0, 0);
 }
 
+// The call itself (its paths are the kernel's), with what it has to do with the owners of files: they
+// are shown as the rootfs sees them, chown() records one, a file made by a program that is not root's is
+// its user's, and the record of a file goes with the file
+static __attribute__((noinline)) long cx_owned_call(long nr, const long *a) {
+    uint64_t tmp[SID_TMP / 8];
+    const struct sid c = { &g_cx_ids, g_cx_root, g_cx_root_len, (char *)tmp };
+    const char *path = (const char *)a[1];
+    uint64_t dev, ino;
+    long r;
+    switch (nr) {
+    case 54: return sid_chown(&c, a[0], path, (uint32_t)a[2], (uint32_t)a[3], a[4]); // fchownat
+    case 55: return sid_chown(&c, a[0], 0, (uint32_t)a[1], (uint32_t)a[2], 0);       // fchown
+    case 35: case 38: case 276: { // unlinkat renameat renameat2: the file whose name it was
+        int had = nr == 276 && (a[4] & 2 /* RENAME_EXCHANGE */) ? 0
+                                                                 : sid_recorded(&c, nr == 35 ? a[0] : a[2], (const char *)a[nr == 35 ? 1 : 3], &dev, &ino);
+        r = sc6(nr, a[0], a[1], a[2], a[3], a[4], a[5]);
+        if (had && r == 0) sid_record(&c, dev, ino, 0, 0, 0);
+        return r;
+    }
+    case 33: case 34: case 36: case 56: { // mknodat mkdirat symlinkat openat
+        int makes = (nr != 56 || (a[2] & 0100 /* O_CREAT */)) && sid_records_new(&g_cx_ids) &&
+                    (nr != 56 || sid_is_new(&c, a[0], path));
+        r = sc6(nr, a[0], a[1], a[2], a[3], a[4], a[5]);
+        if (makes && r >= 0) {
+            if (nr == 56) sid_record_new(&c, r, 0);
+            else if (nr == 36) sid_record_new(&c, a[1], (const char *)a[2]);
+            else sid_record_new(&c, a[0], path);
+        }
+        return r;
+    }
+    default: break;
+    }
+    r = sc6(nr, a[0], a[1], a[2], a[3], a[4], a[5]);
+    if (r != 0) return r;
+    if (nr == SYS_fstat) sid_present_stat(&c, (void *)a[1], a[0], 0);
+    else if (nr == SYS_newfstatat) sid_present_stat(&c, (void *)a[2], a[0], path && path[0] ? path : 0);
+    else if (nr == 291) sid_present_statx(&c, (void *)a[4], a[0], path && path[0] ? path : 0);
+    return r;
+}
+
 __attribute__((used, noinline))
 long cx_sys_handler(long a0, long a1, long a2, long a3, long a4, long a5, long nr) {
     int blocked = cx_blocked(nr);
@@ -981,9 +1031,11 @@ long cx_sys_handler(long a0, long a1, long a2, long a3, long a4, long a5, long n
         }
     }
     if (nr == SYS_execve || nr == SYS_execveat) return cx_exec_handler(a0, a1, a2, a3, a4, a5, nr);
+    if (sid_is_id_call(nr)) return sid_call(&g_cx_ids, nr, a0, a1, a2);
     long a[6] = { a0, a1, a2, a3, a4, a5 };
     if (!g_cx_paths || g_cx_root_len == 0) return sc6(nr, a0, a1, a2, a3, a4, a5);
     if (nr == 200 || nr == 203) return cx_sock_call(nr, a0, (const unsigned char *)a1, a2);
+    if (nr == SYS_fstat || nr == 55) return cx_owned_call(nr, a);
 
     if (nr == SYS_getcwd) {
         long r = sc6(nr, a0, a1, 0, 0, 0, 0);
@@ -1033,7 +1085,7 @@ long cx_sys_handler(long a0, long a1, long a2, long a3, long a4, long a5, long n
         memcpy(out, b2, n);
         return (long)n;
     }
-    return sc6(nr, a[0], a[1], a[2], a[3], a[4], a[5]);
+    return cx_owned_call(nr, a);
 }
 
 static uint32_t cx_b(uword from, uword to, uint32_t op) { // b / bl
@@ -1118,6 +1170,14 @@ static int cx_site_kind(uword a, uword start) {
         return CX_SITE_SKIP;
     }
     return CX_SITE_SKIP;
+}
+
+// The same for any instruction: a call that changes the ids was replaced in the program's file by an
+// instruction of its own, which answers 0 (hook/seccomp_patch.h CORTEX_ID_CALL_INSN)
+static int cx_kind_at(uword a, uword start) {
+    uint32_t w = cx_get32(a);
+    if (w == 0xd4000001u) return cx_site_kind(a, start);
+    return w == 0xd2c00000u && cx_site_kind(a, start) == CX_SITE_SLOW ? CX_SITE_SLOW : CX_SITE_SKIP;
 }
 
 // The code to look through: the executable sections, else the executable segments (pieces of an
@@ -1214,7 +1274,7 @@ static int cx_patch_svcs(const struct cx_ranges *r, uword base, uword end, uword
     uword nsites = 0;
     for (unsigned k = 0; k < r->n; k++)
         for (uword a = r->lo[k]; a + 4 <= r->hi[k]; a += 4)
-            if (cx_get32(a) == 0xd4000001u && cx_site_kind(a, r->lo[k]) != CX_SITE_SKIP) nsites++;
+            if (cx_kind_at(a, r->lo[k]) != CX_SITE_SKIP) nsites++;
     if (nsites == 0) return 1;
     if (nsites > 200000) return 0;
     uword lo = r->lo[0], hi = r->hi[r->n - 1];
@@ -1227,7 +1287,7 @@ static int cx_patch_svcs(const struct cx_ranges *r, uword base, uword end, uword
     int ok = area[0] || area[1];
     for (unsigned k = 0; k < r->n && ok; k++)
         for (uword a = r->lo[k]; a + 4 <= r->hi[k] && ok; a += 4) {
-            if (cx_get32(a) != 0xd4000001u || cx_site_kind(a, r->lo[k]) == CX_SITE_SKIP) continue;
+            if (cx_kind_at(a, r->lo[k]) == CX_SITE_SKIP) continue;
             if (!(area[0] && cx_near_b(a, area[0]) && cx_near_b(a, area[0] + size)) &&
                 !(area[1] && cx_near_b(a, area[1]) && cx_near_b(a, area[1] + size)))
                 ok = 0;
@@ -1249,8 +1309,7 @@ static int cx_patch_svcs(const struct cx_ranges *r, uword base, uword end, uword
     uword cur = 0;
     for (unsigned k = 0; k < r->n; k++) {
         for (uword a = r->lo[k]; a + 4 <= r->hi[k]; a += 4) {
-            if (cx_get32(a) != 0xd4000001u) continue;
-            int kind = cx_site_kind(a, r->lo[k]);
+            int kind = cx_kind_at(a, r->lo[k]);
             if (kind == CX_SITE_SKIP) continue;
             uword page = a & ~(pagesz - 1);
             if (page != cur) {
@@ -1469,6 +1528,7 @@ void cortex_exec_main(uword *orig_sp, uword traced) {
             g_cx_self_dev = *(uint64_t *)st;
             g_cx_self_ino = *(uint64_t *)(st + 8);
         }
+        const char *ids = NULL;
         for (size_t i = 0; i < envc; i++) {
             if (c_strncmp(envp[i], "CORTEX_ROOT=", 12) == 0 && envp[i][12] == '/') {
                 cx_copy(g_cx_root, sizeof(g_cx_root), envp[i] + 12);
@@ -1476,8 +1536,11 @@ void cortex_exec_main(uword *orig_sp, uword traced) {
                 while (g_cx_root_len > 1 && g_cx_root[g_cx_root_len - 1] == '/') g_cx_root[--g_cx_root_len] = '\0';
             } else if (c_strncmp(envp[i], "LD_LIBRARY_PATH=", 16) == 0 && envp[i][16] != '\0') {
                 g_cx_libs = envp[i] + 16;
+            } else if (c_strncmp(envp[i], "CORTEX_IDS=", 11) == 0) {
+                ids = envp[i] + 11;
             }
         }
+        sid_load(&g_cx_ids, ids);
         if (g_cx_root_len <= 1) g_cx_root_len = 0; // "/": nothing to map
         int paths = musl, off = 0;
         for (size_t i = 0; i < envc; i++)
@@ -1555,6 +1618,12 @@ void cortex_exec_main(uword *orig_sp, uword traced) {
         case AT_PHNUM:  entry.a_un.a_val = main_img.phnum; seen_phnum = 1; break;
         case AT_ENTRY:  entry.a_un.a_val = main_img.entry; seen_entry = 1; break;
         case AT_BASE:   entry.a_un.a_val = base_val; seen_base = 1; break;
+#if defined(__aarch64__)
+        // The ids the program will be told (AT_UID AT_EUID AT_GID AT_EGID)
+        case 11: case 12: case 13: case 14:
+            if (g_cx_paths && g_cx_root_len) entry.a_un.a_val = g_cx_ids.who[0].id[entry.a_type >= 13][(entry.a_type - 11) & 1];
+            break;
+#endif
         case AT_EXECFN:
             kernel_execfn = (char *)entry.a_un.a_val;
             entry.a_un.a_val = (uword)bin_path;

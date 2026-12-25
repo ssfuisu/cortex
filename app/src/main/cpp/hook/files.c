@@ -468,7 +468,8 @@ static const char *proc_at_path(int dirfd, const char *pathname, char *out, size
 // process ("123", "self"), or what is in a process's directory ("status", "task"...)
 static int proc_name_worth_resolving(const char *name) {
     if (!name) return 0;
-    if (name[0] == '/' || (name[0] >= '1' && name[0] <= '9')) return 1;
+    if (name[0] == '/') return name[1] == 'p' && name[2] == 'r'; // (/proc: every other path, at two letters)
+    if (name[0] >= '1' && name[0] <= '9') return 1;
     return strncmp(name, "self", 4) == 0 || strncmp(name, "thread-self", 11) == 0 || strncmp(name, "task", 4) == 0 ||
            strcmp(name, "status") == 0 || strcmp(name, "stat") == 0 || strcmp(name, "statm") == 0 ||
            strcmp(name, "cmdline") == 0 || strcmp(name, "environ") == 0 || strcmp(name, "comm") == 0;
@@ -824,6 +825,7 @@ void *dlopen(const char *filename, int flags) {
 
     char buf[PATH_MAX];
     const char *target = rewrite_path(filename, buf, sizeof(buf));
+    if (target && strchr(target, '/')) target = hl_to_exec(target, buf);
     flags = dlopen_flags_for_hook(flags);
     void *handle = orig_dlopen(target, flags);
     if (!handle && !(flags & RTLD_NOLOAD)) {
@@ -852,11 +854,63 @@ void *dlmopen(Lmid_t lmid, const char *filename, int flags) {
     return orig_dlmopen ? orig_dlmopen(lmid, target, dlopen_flags_for_hook(flags)) : NULL;
 }
 
+// A memfd of this process opened again by its name in /proc (/proc/self/fd/N, /dev/fd/N, /dev/stdin):
+// Android gives an app's memory files no "open" permission, so what always works on Linux is EACCES.
+// Firefox's main process then used other shared memory than its child processes expect, and every tab
+// crashed ("Shared memory PlatformHandle is not safe to map", #128). The descriptor is duplicated
+// instead. It starts at the beginning, as a new one does, though the two share their position from
+// then on. -1 (errno EACCES) for everything else.
+static int reopen_refused_memfd(const char *target, int flags) {
+    int fd = -1;
+    const char *num = NULL;
+    if (target && strncmp(target, "/proc/", 6) == 0) {
+        const char *p = target + 6;
+        if (strncmp(p, "self/fd/", 8) == 0) {
+            num = p + 8;
+        } else if (strncmp(p, "thread-self/fd/", 15) == 0) {
+            num = p + 15;
+        } else if (*p >= '1' && *p <= '9') {
+            char *end = NULL;
+            long pid = strtol(p, &end, 10);
+            if (pid == (long)getpid() && strncmp(end, "/fd/", 4) == 0) num = end + 4;
+        }
+    } else if (target && strncmp(target, "/dev/fd/", 8) == 0) {
+        num = target + 8;
+    } else if (target && strncmp(target, "/dev/std", 8) == 0) {
+        fd = strcmp(target + 8, "in") == 0 ? 0 : strcmp(target + 8, "out") == 0 ? 1 : strcmp(target + 8, "err") == 0 ? 2 : -1;
+    }
+    if (num && *num >= '0' && *num <= '9') {
+        char *end = NULL;
+        long n = strtol(num, &end, 10);
+        if (*end == '\0' && n <= INT_MAX) fd = (int)n;
+    }
+    char link[64], name[16];
+    snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+    if (fd < 0 || cortex_libc_syscall(SYS_readlinkat, AT_FDCWD, link, name, sizeof(name)) < 7 ||
+        memcmp(name, "/memfd:", 7) != 0) {
+        errno = EACCES;
+        return -1;
+    }
+    // What the descriptor cannot do, the new one cannot do either
+    int has = fcntl(fd, F_GETFL), want = flags & O_ACCMODE;
+    if (has < 0 || ((has & O_ACCMODE) != O_RDWR && (has & O_ACCMODE) != want)) {
+        errno = EACCES;
+        return -1;
+    }
+    int copy = fcntl(fd, (flags & O_CLOEXEC) ? F_DUPFD_CLOEXEC : F_DUPFD, 0);
+    if (copy < 0) return -1;
+    if (want != O_RDONLY && (flags & O_TRUNC)) (void)!ftruncate(copy, 0);
+    cortex_libc_syscall(SYS_lseek, copy, 0, SEEK_SET);
+    return copy;
+}
+
 // Root reads and writes a file whatever its mode; the app only one its mode lets it. A file of the
 // app that its mode closes to it (dpkg and cp keep 0444 and 0400 files as they are) is opened by
 // root's programs by opening its mode for the moment it takes, and putting it back: cp over
 // postgresql-common's 0444 apt configuration failed with "Permission denied".
 static int open_as_root_after_refusal(int dirfd, const char *target, int flags, mode_t mode, int has_mode) {
+    int memfd = reopen_refused_memfd(target, flags);
+    if (memfd >= 0) return memfd;
     if (!target || ids_now()->e != 0) {
         errno = EACCES;
         return -1;
@@ -910,21 +964,25 @@ static int cortex_open(const char *pathname, int flags, mode_t mode) {
     }
     char buf[PATH_MAX];
     const char *target = rewrite_path(pathname, buf, sizeof(buf));
+    const int is_home_name = path_is_home_at(AT_FDCWD, target);
+    if (flags & O_TRUNC) target = hl_before_change(AT_FDCWD, target, flags & O_NOFOLLOW, buf);
     if (open_needs_mode(flags)) {
-        int is_home = path_is_home_at(AT_FDCWD, target);
+        int is_home = is_home_name;
         int is_new = (flags & O_CREAT) && ids_records_new_files() && ow_name_is_new(AT_FDCWD, target);
         int fd = orig_open(target, flags, mode);
         if (fd < 0 && (flags & O_CREAT) && refused_in_repaired_dir(AT_FDCWD, target)) fd = orig_open(target, flags, mode);
         if (fd < 0 && errno == EACCES) fd = open_as_root_after_refusal(AT_FDCWD, target, flags, mode, 1);
+        if (!is_new) fd = hl_opened(fd, flags);
         if (fd >= 0) {
             home_fd_set(fd, is_home);
             if (is_new) ow_record_new_at(fd, NULL, 0);
         }
         return fd;
     }
-    int is_home = path_is_home_at(AT_FDCWD, target);
+    int is_home = is_home_name;
     int fd = orig_open(target, flags);
     if (fd < 0 && errno == EACCES) fd = open_as_root_after_refusal(AT_FDCWD, target, flags, 0, 0);
+    fd = hl_opened(fd, flags);
     if (fd < 0 && is_proc_version_fallback_err(errno) && is_proc_version_path(pathname)) {
         fd = open_synthetic_proc_version(pathname, flags);
         is_home = 0;
@@ -965,21 +1023,25 @@ static int cortex_openat(int dirfd, const char *pathname, int flags, mode_t mode
     }
     char buf[PATH_MAX];
     const char *target = rewrite_path_at(dirfd, pathname, buf, sizeof(buf));
+    const int is_home_name = path_is_home_at(dirfd, target);
+    if (flags & O_TRUNC) target = hl_before_change(dirfd, target, flags & O_NOFOLLOW, buf);
     if (open_needs_mode(flags)) {
-        int is_home = path_is_home_at(dirfd, target);
+        int is_home = is_home_name;
         int is_new = (flags & O_CREAT) && ids_records_new_files() && ow_name_is_new(dirfd, target);
         int fd = orig_openat(dirfd, target, flags, mode);
         if (fd < 0 && (flags & O_CREAT) && refused_in_repaired_dir(dirfd, target)) fd = orig_openat(dirfd, target, flags, mode);
         if (fd < 0 && errno == EACCES) fd = open_as_root_after_refusal(dirfd, target, flags, mode, 1);
+        if (!is_new) fd = hl_opened(fd, flags);
         if (fd >= 0) {
             home_fd_set(fd, is_home);
             if (is_new) ow_record_new_at(fd, NULL, 0);
         }
         return fd;
     }
-    int is_home = path_is_home_at(dirfd, target);
+    int is_home = is_home_name;
     int fd = orig_openat(dirfd, target, flags);
     if (fd < 0 && errno == EACCES) fd = open_as_root_after_refusal(dirfd, target, flags, 0, 0);
+    fd = hl_opened(fd, flags);
     if (fd < 0 && is_proc_version_fallback_err(errno) && is_proc_version_path(pathname)) {
         fd = open_synthetic_proc_version(pathname, flags);
         is_home = 0;
@@ -1118,8 +1180,20 @@ static int cortex_openat2(int dirfd, const char *pathname, cortex_open_how_arg_t
     return openat(dirfd, target, flags);
 }
 
+// The other names of a shared file (shared_links.c); one that is cut off is asked about before
+static int cortex_openat2_links(int dirfd, const char *pathname, cortex_open_how_arg_t how, size_t usize) {
+    const int flags = how && usize >= 24 ? (int)(how->flags & 0xffffffffu) : 0;
+    char buf[PATH_MAX];
+    if ((flags & O_TRUNC) && pathname && how->resolve == 0) {
+        const char *target = rewrite_path_at(dirfd, pathname, buf, sizeof(buf));
+        const char *own = hl_before_change(dirfd, target, flags & O_NOFOLLOW, buf);
+        if (own != target || own == buf) return cortex_openat2(dirfd, own, how, usize);
+    }
+    return hl_opened(cortex_openat2(dirfd, pathname, how, usize), flags);
+}
+
 int openat2(int dirfd, const char *pathname, cortex_open_how_arg_t how, size_t usize) {
-    return CORTEX_KEEP_ERRNO(cortex_openat2(dirfd, pathname, how, usize));
+    return CORTEX_KEEP_ERRNO(cortex_openat2_links(dirfd, pathname, how, usize));
 }
 
 // Hook fchmodat2 (used by GNU tar for lchmod-style symlink chmod).
@@ -1135,6 +1209,7 @@ static int cortex_fchmodat2(int dirfd, const char *pathname, mode_t mode, int fl
     }
     char buf[PATH_MAX];
     const char *target = rewrite_path_at(dirfd, pathname, buf, sizeof(buf));
+    target = hl_before_attr(dirfd, target, flags & AT_SYMLINK_NOFOLLOW, mode, NULL, 0, buf);
     if (orig_fchmodat2) {
         int ret = orig_fchmodat2(dirfd, target, mode, flags);
         if (ret == 0 || errno != ENOSYS) return ret;
@@ -1159,6 +1234,8 @@ static FILE *cortex_fopen(const char *pathname, const char *mode) {
     if (!orig_fopen) orig_fopen = (FILE *(*)(const char *, const char *))cortex_next((void *)fopen, "fopen");
     char buf[PATH_MAX];
     const char *target = rewrite_path(pathname, buf, sizeof(buf));
+    const int is_home = path_is_home_at(AT_FDCWD, target);
+    if (mode) target = mode[0] == 'r' && !strchr(mode, '+') ? hl_to_read(AT_FDCWD, target, 0, buf) : hl_before_change(AT_FDCWD, target, 0, buf);
     int is_new = mode && (mode[0] == 'w' || mode[0] == 'a') && ids_records_new_files() && ow_name_is_new(AT_FDCWD, target);
     if (mode && mode[0] == 'r' && !strchr(mode, '+') && (is_proc_status_path(pathname) || is_proc_auxv_path(pathname))) {
         // through open(), which gives the ids the process presents, and the program's own vector
@@ -1195,7 +1272,7 @@ static FILE *cortex_fopen(const char *pathname, const char *mode) {
         }
     }
     if (f) {
-        home_fd_set(fileno(f), path_is_home_at(AT_FDCWD, target));
+        home_fd_set(fileno(f), is_home);
         if (is_new) ow_record_new_at(fileno(f), NULL, 0);
     }
     return f;
@@ -1210,7 +1287,8 @@ FILE *freopen(const char *pathname, const char *mode, FILE *stream) {
     static FILE *(*orig_freopen)(const char *, const char *, FILE *) = NULL;
     if (!orig_freopen) orig_freopen = (FILE *(*)(const char *, const char *, FILE *))cortex_next((void *)freopen, "freopen");
     char buf[PATH_MAX];
-    const char *target = rewrite_path(pathname, buf, sizeof(buf));
+    const char *target = pathname ? rewrite_path(pathname, buf, sizeof(buf)) : NULL;
+    if (target && mode) target = mode[0] == 'r' && !strchr(mode, '+') ? hl_to_read(AT_FDCWD, target, 0, buf) : hl_before_change(AT_FDCWD, target, 0, buf);
     return orig_freopen(target, mode, stream);
 }
 
@@ -1417,7 +1495,7 @@ static int cortex_stat(const char *pathname, struct stat *statbuf) {
         return 0;
     }
     if (ret == 0 && proc_present_owner(pathname, 1, &statbuf->st_uid, &statbuf->st_gid)) return ret;
-    if (ret == 0) apply_stat_emulation_for(statbuf, path_is_home_at(AT_FDCWD, target));
+    if (ret == 0) apply_named_stat_emulation(statbuf, path_is_home_at(AT_FDCWD, target), 1);
     return ret;
 }
 
@@ -1552,7 +1630,7 @@ static int cortex_lstat(const char *pathname, struct stat *statbuf) {
         return 0;
     }
     if (ret == 0 && proc_present_owner(pathname, 0, &statbuf->st_uid, &statbuf->st_gid)) return ret;
-    if (ret == 0) apply_stat_emulation_for(statbuf, path_is_home_at(AT_FDCWD, target));
+    if (ret == 0) apply_named_stat_emulation(statbuf, path_is_home_at(AT_FDCWD, target), 1);
     return ret;
 }
 
@@ -1591,7 +1669,7 @@ static int cortex_fstatat(int dirfd, const char *pathname, struct stat *statbuf,
                              ? proc_at_path(dirfd, pathname, pbuf, sizeof(pbuf)) : NULL;
         if (pp && proc_present_owner(pp, !(flags & AT_SYMLINK_NOFOLLOW), &statbuf->st_uid, &statbuf->st_gid)) return ret;
     }
-    if (ret == 0) apply_stat_emulation_for(statbuf, path_is_home_at(dirfd, target));
+    if (ret == 0) apply_named_stat_emulation(statbuf, path_is_home_at(dirfd, target), target && target[0] != '\0');
     return ret;
 }
 
@@ -1689,6 +1767,17 @@ static int cortex_statx(int dirfd, const char *pathname, int flags, unsigned int
     char buf[PATH_MAX];
     const char *target = rewrite_path_at(dirfd, pathname, buf, sizeof(buf));
     int ret = orig_statx ? orig_statx(dirfd, target, flags, mask, statxbuf) : -1;
+    const int is_home = ret == 0 && path_is_home_at(dirfd, target);
+    if (ret == 0 && statxbuf && target && target[0] != '\0' && hl_shared_any() &&
+        (!(statxbuf->stx_mask & STATX_TYPE) || S_ISREG(statxbuf->stx_mode))) {
+        // A copy whose names have a file of their own (shared_links.c)
+        const char *own = hl_to_read(dirfd, target, flags & AT_SYMLINK_NOFOLLOW, buf);
+        struct statx sx;
+        if (own[0] == '/' && orig_statx(AT_FDCWD, own, flags, mask, &sx) == 0) {
+            *statxbuf = sx;
+            target = own;
+        }
+    }
     if (ret != 0 && is_proc_version_fallback_err(errno) && is_proc_version_path(pathname)) {
         fill_synthetic_proc_version_statx(pathname, statxbuf);
         errno = 0;
@@ -1712,7 +1801,7 @@ static int cortex_statx(int dirfd, const char *pathname, int flags, unsigned int
         }
     }
     if (ret == 0 && statxbuf && hardlinks_maybe_any()) {
-        const unsigned int needed = STATX_INO | STATX_NLINK | STATX_MTIME;
+        const unsigned int needed = STATX_TYPE | STATX_INO | STATX_NLINK | STATX_MTIME;
         struct statx full;
         const struct statx *sx = statxbuf;
         if ((statxbuf->stx_mask & needed) != needed) {
@@ -1727,6 +1816,7 @@ static int cortex_statx(int dirfd, const char *pathname, int flags, unsigned int
             memset(&st, 0, sizeof(st));
             st.st_dev = makedev(sx->stx_dev_major, sx->stx_dev_minor);
             st.st_ino = sx->stx_ino;
+            st.st_mode = sx->stx_mode;
             st.st_nlink = sx->stx_nlink;
             st.st_mtim.tv_sec = sx->stx_mtime.tv_sec;
             st.st_mtim.tv_nsec = sx->stx_mtime.tv_nsec;
@@ -1752,7 +1842,6 @@ static int cortex_statx(int dirfd, const char *pathname, int flags, unsigned int
         }
     }
     if (ret == 0 && statxbuf) {
-        int is_home = path_is_home_at(dirfd, target);
         uid_t uid = (uid_t)statxbuf->stx_uid;
         gid_t gid = (gid_t)statxbuf->stx_gid;
         present_owner_ex((statxbuf->stx_mask & STATX_UID) ? &uid : NULL,

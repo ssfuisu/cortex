@@ -9,13 +9,8 @@
 // binaries and handed to the kernel unchanged, which then resolved "#!/bin/bash" (or a glibc
 // PT_INTERP) literally and failed with "bad interpreter: No such file or directory".
 // getcwd() is not virtualised, so cwd + path is a real path that starts with CORTEX_ROOT.
-static const char *absolutize_exec_path(const char *path, char *buffer, size_t bufsize) {
-    if (!path || path[0] == '\0' || path[0] == '/') return path;
-    char cwd[PATH_MAX];
-    static char *(*real_getcwd)(char *, size_t) = NULL;
-    if (!real_getcwd) real_getcwd = (char *(*)(char *, size_t))dlsym(RTLD_NEXT, "getcwd");
-    if (!real_getcwd || !real_getcwd(cwd, sizeof(cwd))) return path;
-
+// cwd: the directory path is looked for in (its content is changed).
+static const char *absolutize_exec_path_in(char *cwd, const char *path, char *buffer, size_t bufsize) {
     while (path[0] == '.' && path[1] == '/') {
         path += 2;
         while (path[0] == '/') path++;
@@ -27,6 +22,15 @@ static const char *absolutize_exec_path(const char *path, char *buffer, size_t b
     int n = snprintf(buffer, bufsize, "%s%s%s", cwd, (cwd_len == 1 && cwd[0] == '/') ? "" : "/", path);
     if (n < 0 || (size_t)n >= bufsize) return path;
     return buffer;
+}
+
+static const char *absolutize_exec_path(const char *path, char *buffer, size_t bufsize) {
+    if (!path || path[0] == '\0' || path[0] == '/') return path;
+    char cwd[PATH_MAX];
+    static char *(*real_getcwd)(char *, size_t) = NULL;
+    if (!real_getcwd) real_getcwd = (char *(*)(char *, size_t))dlsym(RTLD_NEXT, "getcwd");
+    if (!real_getcwd || !real_getcwd(cwd, sizeof(cwd))) return path;
+    return absolutize_exec_path_in(cwd, path, buffer, bufsize);
 }
 
 static char s_cached_ld_so[PATH_MAX] = {0};
@@ -312,9 +316,16 @@ struct exec_probe {
 // not matter; a list longer than `out` keeps its first whole entries (ld.so still has the rest).
 static int elf_read_dynamic(int fd, const unsigned char *h, ssize_t n, char *out, size_t outsz,
                             char *needed, size_t needed_size, int *needed_count);
+static int elf_read_dynamic_string(int fd, const unsigned char *h, ssize_t n, int want_soname, char *out, size_t outsz,
+                                   char *needed, size_t needed_size, int *needed_count);
 
 static int elf_read_runpath(int fd, const unsigned char *h, ssize_t n, char *out, size_t outsz) {
     return elf_read_dynamic(fd, h, n, out, outsz, NULL, 0, NULL);
+}
+
+// The DT_SONAME of a library: 1 and `out`, or 0
+static int elf_read_soname(int fd, const unsigned char *h, ssize_t n, char *out, size_t outsz) {
+    return elf_read_dynamic_string(fd, h, n, 1, out, outsz, NULL, 0, NULL) == 1;
 }
 
 // elf_read_runpath(), and with `needed` the DT_NEEDED names too: one after the other, each ended by a
@@ -322,6 +333,11 @@ static int elf_read_runpath(int fd, const unsigned char *h, ssize_t n, char *out
 #define ELF_MAX_NEEDED 128
 static int elf_read_dynamic(int fd, const unsigned char *h, ssize_t n, char *out, size_t outsz,
                             char *needed, size_t needed_size, int *needed_count) {
+    return elf_read_dynamic_string(fd, h, n, 0, out, outsz, needed, needed_size, needed_count);
+}
+
+static int elf_read_dynamic_string(int fd, const unsigned char *h, ssize_t n, int want_soname, char *out, size_t outsz,
+                                   char *needed, size_t needed_size, int *needed_count) {
     if (needed_count) *needed_count = 0;
     if (!out || outsz < 2) return 0;
     out[0] = '\0';
@@ -410,7 +426,8 @@ static int elf_read_dynamic(int fd, const unsigned char *h, ssize_t n, char *out
             }
             if (tag == 0 /* DT_NULL */) { done = 1; break; }
             if (tag == 5 /* DT_STRTAB */) { strtab = val; has_strtab = 1; }
-            else if (tag == 29 /* DT_RUNPATH */) { runpath = val; has_runpath = 1; }
+            else if (tag == (want_soname ? 14 /* DT_SONAME */ : 29 /* DT_RUNPATH */)) { runpath = val; has_runpath = 1; }
+            else if (want_soname) continue;
             else if (tag == 15 /* DT_RPATH */) { rpath = val; has_rpath = 1; }
             else if (tag == 1 /* DT_NEEDED */ && needed && nneeded < ELF_MAX_NEEDED) needed_at[nneeded++] = val;
         }
@@ -1168,6 +1185,117 @@ static void runpath_conf_refresh(void) {
         }
     }
     munmap(scan, sizeof(*scan));
+}
+
+// "ldconfig -p" prints the libraries that ld.so finds by name. Programs ask it what is installed
+// (Playwright's check of the libraries its browsers need, Python's ctypes.util.find_library()), and it
+// printed nothing: ldconfig has no cache to read here (#128). The list is made from the directories
+// that ld.so searches, as the cache would be: a library under its soname, and a link named *.so.
+struct ldcache_entry {
+    char *name;
+    const char *dir; // inside Ubuntu
+    int order;       // the directory's place in the search
+};
+
+static int ldcache_entry_cmp(const void *a, const void *b) {
+    const struct ldcache_entry *x = (const struct ldcache_entry *)a, *y = (const struct ldcache_entry *)b;
+    int c = strverscmp(y->name, x->name); // the last name first, as ldconfig prints them
+    return c != 0 ? c : x->order - y->order;
+}
+
+static void ldcache_write(const char *text, size_t len) {
+    while (len > 0) {
+        ssize_t n = (ssize_t)cortex_libc_syscall(SYS_write, STDOUT_FILENO, text, len);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return;
+        text += n;
+        len -= (size_t)n;
+    }
+}
+
+#define LDCACHE_DIRS 64
+static void ldconfig_print_cache(void) {
+    if (g_cortex_root[0] == '\0') return;
+#if defined(__LP64__)
+    const unsigned char elf_class = 2;
+    const uint16_t machine = 183; // EM_AARCH64
+    static const char kind[] = "libc6,AArch64";
+#else
+    const unsigned char elf_class = 1;
+    const uint16_t machine = 40; // EM_ARM
+    static const char kind[] = "libc6,hard-float";
+#endif
+    char dirs[PATH_MAX * 2];
+    ldconf_parse(dirs, sizeof(dirs));
+    size_t used = strlen(dirs);
+    append_rootfs_lib_dirs_missing_from(dirs, sizeof(dirs), used, used > 0, dirs);
+    struct ldcache_entry *list = NULL;
+    size_t count = 0, cap = 0;
+    uint64_t seen[LDCACHE_DIRS][2];
+    int nseen = 0;
+    char *save = NULL;
+    for (char *dir = strtok_r(dirs, ":", &save); dir && nseen < LDCACHE_DIRS; dir = strtok_r(NULL, ":", &save)) {
+        int fd = (int)cortex_libc_syscall(SYS_openat, AT_FDCWD, dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (fd < 0) continue;
+        struct stat st;
+        int known = ow_real_fstat(fd, &st) != 0;
+        for (int i = 0; i < nseen && !known; i++) known = seen[i][0] == (uint64_t)st.st_dev && seen[i][1] == (uint64_t)st.st_ino;
+        DIR *d = known ? NULL : fdopendir(fd); // /lib is /usr/lib: each directory once
+        if (!d) {
+            cortex_libc_syscall(SYS_close, fd);
+            continue;
+        }
+        seen[nseen][0] = (uint64_t)st.st_dev;
+        seen[nseen][1] = (uint64_t)st.st_ino;
+        const int order = nseen++;
+        const char *logical = rootfs_prefix_len(dir) > 0 ? dir + rootfs_prefix_len(dir) : dir;
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL) {
+            const char *so = strstr(e->d_name, ".so");
+            if (!so || (so[3] != '\0' && so[3] != '.')) continue;
+            if (strncmp(e->d_name, "lib", 3) != 0 && strncmp(e->d_name, "ld-", 3) != 0) continue;
+            int lib = (int)cortex_libc_syscall(SYS_openat, fd, e->d_name, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+            if (lib < 0) continue;
+            unsigned char hdr[64];
+            char soname[256];
+            uint16_t em = 0;
+            ssize_t got = pread(lib, hdr, sizeof(hdr), 0);
+            if (got >= 20) memcpy(&em, hdr + 18, 2);
+            int is_lib = got >= 52 && memcmp(hdr, "\177ELF", 4) == 0 && hdr[4] == elf_class && em == machine;
+            int has_soname = is_lib && elf_read_soname(lib, hdr, got, soname, sizeof(soname));
+            cortex_libc_syscall(SYS_close, lib);
+            if (!is_lib) continue;
+            // The name of the file when it is what a program asks for: the soname, or what the
+            // compiler looks for (*.so). libz.so.1.3.1 itself is listed as libz.so.1, by its link.
+            if (has_soname && strcmp(soname, e->d_name) != 0 && so[3] != '\0') continue;
+            if (count == cap) {
+                size_t new_cap = cap ? cap * 2 : 512;
+                struct ldcache_entry *grown = (struct ldcache_entry *)realloc(list, new_cap * sizeof(*list));
+                if (!grown) break;
+                list = grown;
+                cap = new_cap;
+            }
+            list[count].name = strdup(e->d_name);
+            list[count].dir = logical;
+            list[count].order = order;
+            if (list[count].name) count++;
+        }
+        closedir(d);
+    }
+    if (count > 0) qsort(list, count, sizeof(*list), ldcache_entry_cmp);
+    char out[8192];
+    size_t len = (size_t)snprintf(out, sizeof(out), "%zu libs found in cache `/etc/ld.so.cache'\n", count);
+    for (size_t i = 0; i < count; i++) {
+        size_t need = strlen(list[i].name) * 2 + strlen(list[i].dir) + sizeof(kind) + 16;
+        if (need > sizeof(out)) continue;
+        if (len + need > sizeof(out)) {
+            ldcache_write(out, len);
+            len = 0;
+        }
+        len += (size_t)snprintf(out + len, sizeof(out) - len, "\t%s (%s) => %s/%s\n", list[i].name, kind, list[i].dir, list[i].name);
+    }
+    ldcache_write(out, len);
+    // The process ends next: what was allocated goes with it
 }
 
 // The ld.so.conf directories into out (':'-separated, "" when there are none). Uses the copy of an

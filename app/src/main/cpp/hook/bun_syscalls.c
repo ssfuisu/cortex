@@ -28,8 +28,22 @@
 // And BUN_OWNER_RESULT for those that answer with a file's owner, shown as the hook shows it: a
 // directory Bun made in /tmp and looked at again was root's, not the user's, and was refused (#109)
 #define BUN_OWNER_RESULT (1u << 9)
+// And BUN_ID_CALL for those that this library answers itself: who the program is (rustix asks the kernel
+// with calls of its own: it said the app's Android user, #126), and chown(), which records the owner
+#define BUN_ID_CALL (1u << 10)
 static unsigned bun_path_args(long nr) {
     switch (nr) {
+    case 148: // getresuid
+    case 150: // getresgid
+    case 158: // getgroups
+    case 174: // getuid
+    case 175: // geteuid
+    case 176: // getgid
+    case 177: // getegid
+    case 55:  // fchown
+        return BUN_ID_CALL;
+    case 54:  // fchownat
+        return (1u << 1) | BUN_ID_CALL;
     case 17:  // getcwd
         return BUN_PATH_RESULT;
     case 80:  // fstat
@@ -58,7 +72,6 @@ static unsigned bun_path_args(long nr) {
     case 35:  // unlinkat
     case 48:  // faccessat
     case 53:  // fchmodat
-    case 54:  // fchownat
     case 56:  // openat
     case 88:  // utimensat
     case 264: // name_to_handle_at
@@ -88,6 +101,31 @@ static long bun_map_path_arg(long arg, char *buf, size_t bufsz) {
     return (long)rewrite_path_in_root(p, buf, bufsz);
 }
 
+static long raw_id_call(long nr, long a0, long a1, long a2, long a3, long a4) {
+    long r;
+    switch (nr) {
+    case 174: return (long)getuid();
+    case 175: return (long)geteuid();
+    case 176: return (long)getgid();
+    case 177: return (long)getegid();
+    case 148:
+    case 150:
+        if (!a0 || !a1 || !a2) return -EFAULT;
+        return nr == 148 ? getresuid((uid_t *)a0, (uid_t *)a1, (uid_t *)a2) : getresgid((gid_t *)a0, (gid_t *)a1, (gid_t *)a2);
+    case 158: r = getgroups((int)a0, (gid_t *)a1); break;
+    case 55: r = fake_chown((int)a0, NULL, (uid_t)a1, (gid_t)a2, 0); break;
+    case 54: {
+        const char *path = (const char *)a1;
+        if (!path) return -EFAULT;
+        if (!path[0] && (a4 & AT_EMPTY_PATH)) path = NULL;
+        r = fake_chown((int)a0, path, (uid_t)a2, (gid_t)a3, (int)a4 & AT_SYMLINK_NOFOLLOW);
+        break;
+    }
+    default: return LONG_MIN;
+    }
+    return r < 0 ? -(long)errno : r;
+}
+
 // The call of a patched "svc #0" (from cortex_bun_slow, below), with its arguments and number as
 // they were in x0-x5 and x8. Returns what the kernel returned, -errno on failure, as "svc" does.
 __attribute__((visibility("hidden"), used)) long cortex_bun_raw_syscall(long a0, long a1, long a2, long a3, long a4,
@@ -103,8 +141,28 @@ __attribute__((visibility("hidden"), used)) long cortex_bun_raw_syscall(long a0,
         if (args & (1u << 2)) a2 = bun_map_path_arg(a2, buf, PATH_MAX);
         if (args & (1u << 3)) a3 = bun_map_path_arg(a3, b1, PATH_MAX);
     }
+    if (args & BUN_ID_CALL) {
+        long r = g_cortex_root_len > 0 ? raw_id_call(nr, a0, a1, a2, a3, a4) : LONG_MIN;
+        errno = saved_errno;
+        if (r != LONG_MIN) return r;
+    }
     // A file made by a user's process is that user's, as the hook's functions record it
     int creates = g_cortex_root_len > 0 && (nr == 34 || nr == 33 || nr == 36 || (nr == 56 && (a2 & O_CREAT)));
+    char links_buf[PATH_MAX];
+    int links_gone = 0;
+    dev_t links_dev = 0;
+    ino_t links_ino = 0;
+    if ((args & 3u) && g_cortex_root_len > 0 && hardlinks_maybe_any()) {
+        // The other names of a file (shared_links.c)
+        long a[6] = { a0, a1, a2, a3, a4, a5 }, done;
+        if (hl_raw_before(nr, a, links_buf, &done)) {
+            errno = saved_errno;
+            return done;
+        }
+        a0 = a[0];
+        a1 = a[1];
+        links_gone = hl_raw_gone(nr, a, &links_dev, &links_ino);
+    }
     int was_new = creates && (nr != 56 || ow_name_is_new((int)a0, (const char *)a1));
     register long x0 __asm__("x0") = a0;
     register long x1 __asm__("x1") = a1;
@@ -115,6 +173,8 @@ __attribute__((visibility("hidden"), used)) long cortex_bun_raw_syscall(long a0,
     register long x8 __asm__("x8") = nr;
     __asm__ volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5), "r"(x8) : "memory");
     long r = x0;
+    if (r == 0 && links_gone) unregister_emulated_hardlink(links_dev, links_ino);
+    if (!was_new && r >= 0 && (nr == 56 || nr == 437) && g_cortex_root_len > 0) r = hl_raw_after(nr, (long[]){ a0, a1, a2 }, r);
     if (was_new && r >= 0) {
         if (nr == 36) ow_record_new_at((int)a1, (const char *)a2, AT_SYMLINK_NOFOLLOW);
         else if (nr == 56) ow_record_new_at((int)r, NULL, 0);
@@ -247,9 +307,11 @@ extern char cortex_bun_slow[] __attribute__((visibility("hidden")));
 #define BUN_B_RANGE ((uintptr_t)128 << 20)
 
 // The number of the call a "svc #0" at `a` makes: the "mov w8/x8, #nr" before it, when the last
-// instruction before it with x8 for its first register is one (and is not far), else -1
+// instruction before it with x8 for its first register is one (and is not far: a compiler may put what
+// it can compute for the call in between), else -1. A wrong number does no harm: the code the call goes
+// through looks at x8 itself.
 static long bun_site_nr(uintptr_t a, uintptr_t start) {
-    for (int k = 1; k <= 8 && a - 4 * (uintptr_t)k >= start; k++) {
+    for (int k = 1; k <= 64 && a - 4 * (uintptr_t)k >= start; k++) {
         uint32_t w = *(const uint32_t *)(a - 4 * (uintptr_t)k);
         if ((w & 0x1fu) != 8) continue; // not to x8
         if ((w & 0x7fe0001fu) == 0x52800008u) return (long)((w >> 5) & 0xffffu); // movz w8/x8, #imm
@@ -374,7 +436,7 @@ static int bun_patch_page(uintptr_t page, size_t pagesz, const uintptr_t *sites,
 #define RAW_CACHE_MAX 640
 #define RAW_CACHE_SCAN 0xffffffffu // too many to keep: looked for at every start
 struct raw_cache {
-    char magic[4];     // "CRS2": the calls handled (bun_path_args) and how sites are found
+    char magic[4];     // "CRS3": the calls handled (bun_path_args) and how sites are found
     uint32_t count;    // the sites, or RAW_CACHE_SCAN
     int64_t size, mtime_sec, mtime_nsec;
     uint32_t off[RAW_CACHE_MAX]; // each one's address minus the start of the code
@@ -445,7 +507,7 @@ static int raw_patch_image(const struct bun_image *imp) {
     int cached = 0;
     if (have_st) {
         ssize_t n = fgetxattr(fd, RAW_XATTR, cache, sizeof(*cache));
-        cached = n >= (ssize_t)RAW_CACHE_HEAD && memcmp(cache->magic, "CRS2", 4) == 0 && cache->size == (int64_t)st.st_size &&
+        cached = n >= (ssize_t)RAW_CACHE_HEAD && memcmp(cache->magic, "CRS3", 4) == 0 && cache->size == (int64_t)st.st_size &&
                  cache->mtime_sec == (int64_t)st.st_mtim.tv_sec && cache->mtime_nsec == (int64_t)st.st_mtim.tv_nsec &&
                  (cache->count == RAW_CACHE_SCAN || (cache->count <= RAW_CACHE_MAX && n == (ssize_t)(RAW_CACHE_HEAD + cache->count * 4)));
     }
@@ -489,7 +551,7 @@ static int raw_patch_image(const struct bun_image *imp) {
         }
     }
     if (!cached && have_st) {
-        memcpy(cache->magic, "CRS2", 4);
+        memcpy(cache->magic, "CRS3", 4);
         cache->size = (int64_t)st.st_size;
         cache->mtime_sec = (int64_t)st.st_mtim.tv_sec;
         cache->mtime_nsec = (int64_t)st.st_mtim.tv_nsec;

@@ -229,6 +229,10 @@ static int dns_redirect_slot(int fd, int want_free) {
     return free_slot >= 0 ? free_slot : start; // all in use: the home slot is reused, as before
 }
 
+// Set by the first redirect: close() asks this first, and most programs never have one (it took the lock and went
+// through the whole table for every descriptor)
+static int g_dns_redirects_used = 0;
+
 static void record_dns_redirect(int fd, const struct sockaddr *orig, socklen_t orig_len,
                                 const struct sockaddr *target, socklen_t target_len) {
     if (fd < 0 || !orig) return;
@@ -245,11 +249,12 @@ static void record_dns_redirect(int fd, const struct sockaddr *orig, socklen_t o
     if (target_len) memcpy(&g_dns_redirects[idx].target, target, target_len);
     g_dns_redirects[idx].target_len = target_len;
     g_dns_redirects[idx].active = 1;
+    __atomic_store_n(&g_dns_redirects_used, 1, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&g_dns_redirect_mutex);
 }
 
 static void clear_dns_redirect(int fd) {
-    if (fd < 0) return;
+    if (fd < 0 || !__atomic_load_n(&g_dns_redirects_used, __ATOMIC_RELAXED)) return;
     pthread_mutex_lock(&g_dns_redirect_mutex);
     int idx = dns_redirect_slot(fd, 0);
     if (idx >= 0) {

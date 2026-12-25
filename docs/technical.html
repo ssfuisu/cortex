@@ -402,7 +402,7 @@ footer a:hover{color:var(--ink)}
           <tr><td>Paths</td><td><code>/</code> is the app's private directory, mapped in the libc calls</td><td><span class="pill emulated">Emulated</span></td></tr>
           <tr><td>Root and other users</td><td>Programs see root, and <code>su</code>, <code>runuser</code> and servers that drop privileges become that user. The kernel sees one user, the app's</td><td><span class="pill emulated">Emulated</span></td></tr>
           <tr><td>Forbidden calls</td><td><code>setuid</code> and the other calls Android's seccomp filter refuses are answered by a signal handler</td><td><span class="pill emulated">Emulated</span></td></tr>
-          <tr><td>Hard links, SysV shm</td><td>Copies with a real link count, shared memory in files of Cortex's own</td><td><span class="pill emulated">Emulated</span></td></tr>
+          <tr><td>Hard links, SysV shm</td><td>Copies with a real link count that share one file from the first change on, shared memory in files of Cortex's own</td><td><span class="pill emulated">Emulated</span></td></tr>
         </tbody>
       </table>
     </div>

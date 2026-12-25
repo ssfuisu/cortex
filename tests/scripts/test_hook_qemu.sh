@@ -2251,6 +2251,731 @@ kernel /usr/bin/auxv_view32
   [ "$out" = "$want" ] || echo "$out" | sed 's/^/        /'
 fi
 
+# A dynamic program that starts itself again through /proc/self/exe, as Chromium starts its network service
+# (a sandbox of its own children) and many launchers do: that link is the runner's file for the kernel, and
+# the runner was asked to run itself (#127). With the runner, as on a phone.
+echo "== a program that starts itself again"
+prog self_again <<'EOC'
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char **environ;
+static const char *const ways[] = {"execv", "thread-self", "syscall", "syscall-at", "execveat", "fexecve", "link", "spawn"};
+static void again(const char *how) {
+    fflush(stdout);
+    pid_t p = fork();
+    if (p == 0) {
+        char *a[] = {"other-name", (char *)how, NULL};
+        const char *exe = "/proc/self/exe";
+        if (!strcmp(how, "execv")) execv(exe, a);
+        if (!strcmp(how, "thread-self")) execv("/proc/thread-self/exe", a);
+        if (!strcmp(how, "syscall")) syscall(SYS_execve, exe, a, environ);
+        if (!strcmp(how, "syscall-at")) syscall(SYS_execveat, AT_FDCWD, exe, a, environ, 0);
+        if (!strcmp(how, "execveat")) execveat(AT_FDCWD, exe, a, environ, 0);
+        if (!strcmp(how, "fexecve")) fexecve(open(exe, O_RDONLY), a, environ);
+        if (!strcmp(how, "link")) { unlink("/tmp/self_link"); symlink(exe, "/tmp/self_link"); execv("/tmp/self_link", a); }
+        if (!strcmp(how, "spawn")) {
+            pid_t q;
+            int st = 0, e = posix_spawn(&q, exe, NULL, NULL, a, environ);
+            if (e) { printf("spawn: %s\n", strerror(e)); _exit(1); }
+            waitpid(q, &st, 0);
+            _exit(st ? 1 : 0);
+        }
+        perror(how);
+        _exit(9);
+    }
+    int st;
+    waitpid(p, &st, 0);
+    if (st) printf("%s: status %d\n", how, st);
+}
+int main(int argc, char **argv) {
+    if (argc > 1) {
+        char b[256];
+        ssize_t n = readlink("/proc/self/exe", b, sizeof(b) - 1);
+        b[n > 0 ? n : 0] = 0;
+        printf("%s %s %s\n", argv[1], argv[0], b);
+        return 0;
+    }
+    for (unsigned i = 0; i < sizeof(ways) / sizeof(ways[0]); i++) again(ways[i]);
+    return 0;
+}
+EOC
+if [ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then
+  mkdir -p "$work/root/usr/bin" "$work/root/usr/lib"
+  cp "$work/self_again" "$work/root/usr/bin/self_again"
+  cp "$work/hook.so" "$work/root/usr/lib/libcortex-hook.so"
+  [ -e "$work/root/lib/ld-linux-aarch64.so.1" ] || cp -L "$cross/ld-linux-aarch64.so.1" "$work/root/lib/"
+  want=$(for w in execv thread-self syscall syscall-at execveat fexecve link spawn; do echo "$w other-name /usr/bin/self_again"; done)
+  out=$(cd "$work" && env -i CORTEX_ROOT="$work/root" CORTEX_EXEC_RUNNER="$work/libcortex-exec.so" \
+    CORTEX_EXEC_BIN="$work/root/lib/ld-linux-aarch64.so.1" timeout 60 "$work/libcortex-exec.so" --preload "$work/root/usr/lib/libcortex-hook.so" \
+    --library-path "$work/root/lib/aarch64-linux-gnu" --argv0 self_again "$work/root/usr/bin/self_again" 2>&1 | grep -v "cannot be preloaded")
+  check "execve, execveat, fexecve, posix_spawn and syscall() of /proc/self/exe start the program again (#127)" test "$out" = "$want"
+  [ "$out" = "$want" ] || echo "$out" | sed 's/^/        /' | head -12
+else
+  echo "  skip  a program that starts itself again (qemu-aarch64 is not registered with binfmt_misc)"
+fi
+
+# The file actions of posix_spawn(): glibc's child changes its directory and opens files with system calls of
+# its own, so the hook maps the paths when they are added. libuv 1.53 starts every program with a working
+# directory so: all of Neovim's plugin and language server installations ended with ENOENT (#130).
+echo "== posix_spawn with a directory and files"
+prog spawn_dir <<'EOC'
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char **environ;
+#ifndef P_PIDFD
+#define P_PIDFD 3
+#endif
+static posix_spawn_file_actions_t fa;
+static char *args[] = {"child-name", "child", NULL};
+static void start(void) { posix_spawn_file_actions_init(&fa); }
+static void go(const char *what, const char *program, int search) {
+    printf("%s: ", what);
+    fflush(stdout);
+    pid_t pid = -1;
+    int st = 0;
+    int e = (search ? posix_spawnp : posix_spawn)(&pid, program, &fa, NULL, args, environ);
+    // qemu-user's vfork() is a fork(): the child's error does not reach glibc, which finds exit code 127
+    if (!e && waitpid(pid, &st, 0) == pid && st == 127 << 8) e = ENOENT;
+    if (e) printf("%s\n", strerror(e));
+    else if (st) printf("status %x\n", st);
+    posix_spawn_file_actions_destroy(&fa);
+}
+static void put(const char *path, const char *text, int mode) {
+    int fd = open(path, O_CREAT | O_TRUNC | O_WRONLY, 0644);
+    write(fd, text, strlen(text));
+    close(fd);
+    chmod(path, mode);
+}
+static void show(const char *path) {
+    char b[200] = "";
+    int fd = open(path, O_RDONLY);
+    int n = read(fd, b, sizeof(b) - 1);
+    close(fd);
+    printf("%s: %.*s", path, n < 0 ? 0 : n, b);
+}
+int main(int argc, char **argv) {
+    if (argc > 1) {
+        char d[4096] = "?", in[64] = "";
+        getcwd(d, sizeof(d));
+        const char *root = getenv("CORTEX_ROOT"); // getcwd() gives the kernel's path
+        const char *shown = root && !strncmp(d, root, strlen(root)) ? d + strlen(root) : d;
+        struct stat s0;
+        int n = fstat(0, &s0) == 0 && S_ISREG(s0.st_mode) ? read(0, in, sizeof(in) - 1) : 0;
+        printf("%s %s in %s [%.*s]\n", argv[0], argv[1], shown, n > 0 ? (int)strcspn(in, "\n") : 0, in);
+        return 0;
+    }
+    if (argc < 1) return 1;
+    mkdir("/tmp/sd", 0755);
+    mkdir("/tmp/sd/bin", 0755);
+    symlink("/usr/bin/spawn_dir", "/tmp/sd/bin/child");
+    put("/tmp/sd/run.sh", "#!/usr/bin/spawn_dir child\n", 0755);
+    put("/tmp/sd/in", "words\n", 0644);
+    chdir("/tmp");
+
+    start(); posix_spawn_file_actions_addchdir_np(&fa, "/tmp/sd"); go("chdir", "/usr/bin/spawn_dir", 0);
+    int (*add)(posix_spawn_file_actions_t *, const char *) = dlsym(RTLD_DEFAULT, "posix_spawn_file_actions_addchdir");
+    start(); if (add) add(&fa, "/tmp/sd"); go("chdir, by its POSIX name", "/usr/bin/spawn_dir", 0);
+    start(); posix_spawn_file_actions_addchdir_np(&fa, "sd"); go("relative chdir", "/usr/bin/spawn_dir", 0);
+    start(); posix_spawn_file_actions_addchdir_np(&fa, "/usr"); posix_spawn_file_actions_addchdir_np(&fa, "bin"); go("two", "./spawn_dir", 0);
+    start(); posix_spawn_file_actions_addchdir_np(&fa, "/tmp/sd"); go("relative program", "bin/child", 0);
+    start(); posix_spawn_file_actions_addchdir_np(&fa, "/tmp/sd"); go("script", "./run.sh", 0);
+    int d = open("/tmp/sd", O_RDONLY | O_DIRECTORY);
+    start(); posix_spawn_file_actions_addfchdir_np(&fa, d); go("fchdir", "bin/child", 0);
+    start(); posix_spawn_file_actions_adddup2(&fa, d, 20); posix_spawn_file_actions_addfchdir_np(&fa, 20); go("fchdir of a copy", "bin/child", 0);
+    close(d);
+    start(); posix_spawn_file_actions_addopen(&fa, 21, "/tmp/sd", O_RDONLY | O_DIRECTORY, 0); posix_spawn_file_actions_addfchdir_np(&fa, 21);
+    go("fchdir of an opened one", "bin/child", 0);
+    start(); posix_spawn_file_actions_addopen(&fa, 0, "/tmp/sd/in", O_RDONLY, 0); go("open", "/usr/bin/spawn_dir", 0);
+    start(); posix_spawn_file_actions_addchdir_np(&fa, "/tmp/sd"); posix_spawn_file_actions_addopen(&fa, 0, "in", O_RDONLY, 0);
+    go("relative open", "/usr/bin/spawn_dir", 0);
+    start(); posix_spawn_file_actions_addopen(&fa, 1, "/tmp/sd/out", O_WRONLY | O_CREAT | O_TRUNC, 0600); go("output", "/usr/bin/spawn_dir", 0);
+    printf("\n");
+    show("/tmp/sd/out");
+    setenv("PATH", "bin", 1);
+    start(); posix_spawn_file_actions_addchdir_np(&fa, "/tmp/sd"); go("search", "child", 1);
+    start(); posix_spawn_file_actions_addchdir_np(&fa, "/tmp/none"); go("no directory", "/usr/bin/spawn_dir", 0);
+    start(); posix_spawn_file_actions_addchdir_np(&fa, "/tmp/sd"); go("no program", "bin/none", 0);
+    start(); posix_spawn_file_actions_addopen(&fa, 0, "/tmp/sd/none", O_RDONLY, 0); go("no file", "/usr/bin/spawn_dir", 0);
+
+    // Written through one name of a hard link, read through the other (#129)
+    put("/tmp/sd/h1", "one\n", 0644);
+    link("/tmp/sd/h1", "/tmp/sd/h2");
+    start(); posix_spawn_file_actions_addopen(&fa, 1, "/tmp/sd/h1", O_WRONLY | O_APPEND, 0); go("append", "/usr/bin/spawn_dir", 0);
+    printf("\n");
+    show("/tmp/sd/h2");
+
+    // pidfd_spawn() and pidfd_spawnp(): the same with a descriptor of the process
+    for (int search = 0; search < 2; search++) {
+        int fd = -1;
+        siginfo_t si = {0};
+        start();
+        posix_spawn_file_actions_addchdir_np(&fa, "/tmp/sd");
+        printf("pidfd: ");
+        fflush(stdout);
+        int e = search ? pidfd_spawnp(&fd, "child", &fa, NULL, args, environ) : pidfd_spawn(&fd, "bin/child", &fa, NULL, args, environ);
+        if (e) printf("%s\n", e == ENOSYS || e == EINVAL ? "not here" : strerror(e));
+        else if (waitid(P_PIDFD, fd, &si, WEXITED) || si.si_status || si.si_code != CLD_EXITED) printf("status %d %s\n", si.si_status, strerror(errno));
+        posix_spawn_file_actions_destroy(&fa);
+    }
+    return 0;
+}
+EOC
+if [ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then
+  cp "$work/spawn_dir" "$work/root/usr/bin/spawn_dir"
+  want="chdir: child-name child in /tmp/sd []
+chdir, by its POSIX name: child-name child in /tmp/sd []
+relative chdir: child-name child in /tmp/sd []
+two: child-name child in /usr/bin []
+relative program: child-name child in /tmp/sd []
+script: /usr/bin/spawn_dir child in /tmp/sd []
+fchdir: child-name child in /tmp/sd []
+fchdir of a copy: child-name child in /tmp/sd []
+fchdir of an opened one: child-name child in /tmp/sd []
+open: child-name child in /tmp [words]
+relative open: child-name child in /tmp/sd [words]
+output: 
+/tmp/sd/out: child-name child in /tmp []
+search: child-name child in /tmp/sd []
+no directory: No such file or directory
+no program: No such file or directory
+no file: No such file or directory
+append: 
+/tmp/sd/h2: one
+child-name child in /tmp []"
+  out=$(cd "$work" && env -i CORTEX_ROOT="$work/root" CORTEX_EXEC_RUNNER="$work/libcortex-exec.so" \
+    CORTEX_EXEC_BIN="$work/root/lib/ld-linux-aarch64.so.1" timeout 60 "$work/libcortex-exec.so" --preload "$work/root/usr/lib/libcortex-hook.so" \
+    --library-path "$work/root/lib/aarch64-linux-gnu" --argv0 spawn_dir "$work/root/usr/bin/spawn_dir" 2>&1 < /dev/null | grep -v "cannot be preloaded")
+  got=$(echo "$out" | grep -v "^pidfd")
+  check "posix_spawn's directory, files and relative program are looked for in the rootfs (#130)" test "$got" = "$want"
+  [ "$got" = "$want" ] || diff <(echo "$want") <(echo "$got") | sed 's/^/        /' | head -20
+  # qemu-user has no CLONE_PIDFD
+  got=$(echo "$out" | grep "^pidfd" | sort -u)
+  check "pidfd_spawn and pidfd_spawnp do the same, or say that the kernel cannot" \
+    test "$got" = "pidfd: child-name child in /tmp/sd []" -o "$got" = "pidfd: not here"
+else
+  echo "  skip  posix_spawn with a directory and files (qemu-aarch64 is not registered with binfmt_misc)"
+fi
+
+# Android 15's SELinux does not let an app open a memfd of its own again through /proc/self/fd: Firefox's
+# parent process found that out and used files instead, its children did not look, and crashed on them
+# (#128). A library that refuses it the same way stands for SELinux, between the hook and the C library.
+echo "== a memfd that may not be opened again"
+aarch64-linux-gnu-gcc -shared -fPIC -O2 -w -o "$work/refuse_memfd.so" -x c - <<'EOC' || bad "refuse_memfd did not build"
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <string.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+static int refused(const char *p) {
+    char b[16];
+    return p && (!strncmp(p, "/proc/", 6) || !strncmp(p, "/dev/fd/", 8)) && syscall(SYS_readlinkat, AT_FDCWD, p, b, sizeof(b)) >= 7 && !memcmp(b, "/memfd:", 7);
+}
+#define OPEN(name, params, dir) int name params { \
+    int m = 0; \
+    if (f & (O_CREAT | O_TMPFILE)) { va_list a; va_start(a, f); m = va_arg(a, int); va_end(a); } \
+    if (refused(p)) { errno = EACCES; return -1; } \
+    return syscall(SYS_openat, dir, p, f, m); }
+OPEN(open, (const char *p, int f, ...), AT_FDCWD)
+OPEN(open64, (const char *p, int f, ...), AT_FDCWD)
+OPEN(openat, (int d, const char *p, int f, ...), d)
+OPEN(openat64, (int d, const char *p, int f, ...), d)
+EOC
+prog memfd_again <<'EOC'
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+static void try(const char *what, int r) {
+    char b[8] = {0};
+    int e = errno;
+    ssize_t n = r < 0 ? -1 : read(r, b, 7);
+    printf("%s %s %zd %s cloexec=%d\n", what, r < 0 ? strerror(e) : "ok", n, b, r < 0 ? -1 : fcntl(r, F_GETFD));
+    if (r >= 0) close(r);
+}
+int main(void) {
+    int f = memfd_create("t", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    char p[64];
+    write(f, "hello", 5);
+    snprintf(p, sizeof(p), "/proc/self/fd/%d", f); try("self", open(p, O_RDONLY | O_CLOEXEC));
+    snprintf(p, sizeof(p), "/proc/%d/fd/%d", getpid(), f); try("pid", openat(AT_FDCWD, p, O_RDWR));
+    snprintf(p, sizeof(p), "/dev/fd/%d", f); try("dev", open(p, O_RDONLY));
+    snprintf(p, sizeof(p), "/proc/self/fd/%d", f);
+    FILE *s = fopen(p, "r");
+    char b[8] = "-";
+    if (s) { fgets(b, sizeof(b), s); fclose(s); }
+    printf("fopen %s\n", b);
+    try("closed", open("/proc/self/fd/77", O_RDONLY));
+    close(open(p, O_RDWR | O_TRUNC));
+    struct stat st;
+    fstat(f, &st);
+    printf("truncated %d\n", (int)st.st_size);
+    return 0;
+}
+EOC
+want="self ok 5 hello cloexec=1
+pid ok 5 hello cloexec=0
+dev ok 5 hello cloexec=0
+fopen hello
+closed No such file or directory -1  cloexec=-1
+truncated 0"
+memfd_out() { # the libraries to preload
+  (cd "$work" && env -i CORTEX_ROOT="$work/root" timeout 60 qemu-aarch64 "$cross/ld-linux-aarch64.so.1" --preload "$1" --library-path "$cross" \
+    "$work/memfd_again" 2>&1 | grep -v "cannot be preloaded")
+}
+out=$(memfd_out "$work/refuse_memfd.so")
+check "without the hook the memfd cannot be opened again (the control)" test "$(echo "$out" | head -1)" = "self Permission denied -1  cloexec=-1"
+out=$(memfd_out "$work/hook.so:$work/refuse_memfd.so")
+check "a program opens its memfd again through /proc/self/fd where Android refuses it (#128)" test "$out" = "$want"
+[ "$out" = "$want" ] || echo "$out" | sed 's/^/        /'
+
+# "ldconfig -p" names the libraries of the rootfs: Playwright and Python's ctypes.util.find_library() look
+# there for what a program needs (#128). The rootfs's own ldconfig is a script that does nothing.
+echo "== ldconfig -p, and LD_PRELOAD with a path of the rootfs"
+prog ldc <<'EOC'
+#include <stdio.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+static void show(const char *how, int fd) {
+    FILE *f = fdopen(fd, "r");
+    char line[512];
+    int n = 0;
+    while (fgets(line, sizeof(line), f)) {
+        if (n++ == 0 && strstr(line, "libs found in cache")) printf("%s: a list\n", how);
+        if (strstr(line, "libldctest.so.7")) printf("%s", line);
+    }
+    fclose(f);
+}
+int main(void) {
+    char *a[] = {"ldconfig", "-p", NULL};
+    int p[2], st;
+    pipe(p);
+    pid_t c = fork();
+    if (c == 0) { dup2(p[1], 1); close(p[0]); close(p[1]); execv("/sbin/ldconfig", a); _exit(127); }
+    close(p[1]);
+    show("execv", p[0]);
+    waitpid(c, &st, 0);
+    printf("status %d\n", st);
+    return 0;
+}
+EOC
+mkdir -p "$work/root/usr/lib/aarch64-linux-gnu" "$work/root/usr/sbin" "$work/root/sbin"
+aarch64-linux-gnu-gcc -shared -fPIC -Wl,-soname,libldctest.so.7 -o "$work/root/usr/lib/aarch64-linux-gnu/libldctest.so.7.1" -x c - <<<'int ldctest(void) { return 7; }'
+ln -sf libldctest.so.7.1 "$work/root/usr/lib/aarch64-linux-gnu/libldctest.so.7"
+printf '#!/bin/sh\nexit 0\n' | tee "$work/root/usr/sbin/ldconfig" > "$work/root/sbin/ldconfig"
+chmod 755 "$work/root/usr/sbin/ldconfig" "$work/root/sbin/ldconfig"
+line="	libldctest.so.7 (libc6,AArch64) => /usr/lib/aarch64-linux-gnu/libldctest.so.7"
+want="execv: a list
+$line
+status 0"
+out=$(run "$work/ldc")
+check "ldconfig -p lists the libraries of the rootfs (#128)" test "$out" = "$want"
+[ "$out" = "$want" ] || echo "$out" | sed 's/^/        /'
+prog preload_view <<'EOC'
+#include <dlfcn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+extern char **environ;
+int main(int argc, char **argv) {
+    if (argc == 1) {
+        char *a[] = {"preload_view", "child", NULL};
+        execv("/usr/bin/preload_view", a);
+        perror("execv");
+        return 1;
+    }
+    int (*f)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "ldctest");
+    printf("preloaded %d\n", f ? f() : 0);
+    return 0;
+}
+EOC
+if [ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then
+  cp "$work/preload_view" "$work/root/usr/bin/preload_view"
+  cat > "$work/preload_start.c" <<'EOC'
+#include <stdlib.h>
+#include <unistd.h>
+int main(void) {
+    char *a[] = {"preload_view", "child", NULL};
+    setenv("LD_PRELOAD", "/usr/lib/aarch64-linux-gnu/libldctest.so.7", 1);
+    execv("/usr/bin/preload_view", a);
+    return 1;
+}
+EOC
+  aarch64-linux-gnu-gcc -O2 -w -o "$work/preload_start" "$work/preload_start.c"
+  out=$(run "$work/preload_start")
+  check "a library in LD_PRELOAD by its path in the rootfs is loaded" test "$out" = "preloaded 7"
+  [ "$out" = "preloaded 7" ] || echo "$out" | sed 's/^/        /'
+fi
+
+# Hard links share their contents (#129): link() makes a copy where Android refuses it, and the first change of one
+# of the names makes it the file of all of them. A library that refuses link() stands for Android, between
+# the hook and the C library. (Everything a program can do to one of the names, seen through the others.)
+echo "== hard links"
+cat > "$work/refuse_link.c" <<'EOC'
+#include <errno.h>
+int linkat(int a, const char *b, int c, const char *d, int e) { errno = EACCES; return -1; }
+int link(const char *a, const char *b) { errno = EACCES; return -1; }
+EOC
+aarch64-linux-gnu-gcc -shared -fPIC -O2 -w -o "$work/refuse_link.so" "$work/refuse_link.c" || bad "refuse_link did not build"
+cat > "$work/hard_links.c" <<'EOC'
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/file.h>
+#include <sys/inotify.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/time.h>
+#include <sys/wait.h>
+#include <sys/xattr.h>
+#include <unistd.h>
+#include <utime.h>
+static int bad, all;
+static void is(int ok, const char *what) { all++; if (!ok) { bad++; printf("wrong: %s (%s)\n", what, strerror(errno)); } }
+static char *text(const char *p) { // of a file, by a new open
+    static char b[4][256];
+    static int k;
+    char *o = b[k = (k + 1) % 4];
+    int fd = open(p, O_RDONLY);
+    ssize_t n = fd < 0 ? -1 : read(fd, o, 255);
+    if (fd >= 0) close(fd);
+    if (n < 0) return "(none)";
+    o[n] = 0;
+    return o;
+}
+static int has(const char *p, const char *t) { return strcmp(text(p), t) == 0; }
+static void put(const char *p, const char *t) { int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644); write(fd, t, strlen(t)); close(fd); }
+static void add(const char *p, const char *t) { int fd = open(p, O_WRONLY | O_APPEND); write(fd, t, strlen(t)); close(fd); }
+static struct stat at(const char *p) { struct stat st; memset(&st, 0, sizeof(st)); lstat(p, &st); return st; }
+static int links(const char *p) { return (int)at(p).st_nlink; }
+static int same(const char *a, const char *b) { struct stat x = at(a), y = at(b); return x.st_ino == y.st_ino && x.st_dev == y.st_dev && x.st_size == y.st_size && x.st_mode == y.st_mode && x.st_mtim.tv_sec == y.st_mtim.tv_sec && x.st_uid == y.st_uid; }
+static void *writer(void *name) { for (int i = 0; i < 40; i++) add(name, "0123456789"); return 0; }
+int main(void) {
+    mkdir("/tmp/hl", 0755); chdir("/tmp/hl");
+    // the report: append to one, read the other; both ways, and in place of the contents
+    put("a", "one\n"); is(link("a", "b") == 0, "link");
+    is(same("a", "b") && links("a") == 2, "two names of one file");
+    add("a", "two\n"); is(has("b", "one\ntwo\n") && same("a", "b") && links("b") == 2, "what is written to the first name is under the second");
+    add("b", "three\n"); is(has("a", "one\ntwo\nthree\n"), "and the other way");
+    put("b", "new\n"); is(has("a", "new\n") && same("a", "b"), "and after O_TRUNC");
+    is(link("b", "c") == 0 && has("c", "new\n") && links("a") == 3, "a third name, of the second");
+    add("c", "c\n"); is(has("a", "new\nc\n") && has("b", "new\nc\n"), "written to the third");
+    // other ways to write
+    FILE *f = fopen("b", "a"); fputs("f\n", f); fclose(f); is(has("a", "new\nc\nf\n"), "fopen a");
+    f = fopen("c", "r+"); fputs("N", f); fclose(f); is(has("a", "New\nc\nf\n"), "fopen r+");
+    f = fopen("a", "r"); f = freopen("b", "w", f); fputs("w", f); fclose(f); is(has("c", "w"), "freopen w");
+    f = fopen("c", "r"); char l[8] = {0}; fgets(l, 8, f); fclose(f); is(l[0] == 'w', "fopen r");
+    is(truncate("b", 0) == 0 && at("a").st_size == 0 && at("c").st_size == 0, "truncate");
+    int fd = syscall(SYS_openat, AT_FDCWD, "c", O_WRONLY, 0); write(fd, "raw", 3); close(fd); is(has("a", "raw"), "syscall(SYS_openat)");
+    fd = open("b", O_RDWR); char *m = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0); int fd2 = open("a", O_RDWR);
+    char *m2 = mmap(0, 4096, PROT_READ, MAP_SHARED, fd2, 0); m[0] = 'M'; is(m2[0] == 'M', "a shared mapping");
+    munmap(m, 4096); munmap(m2, 4096);
+    is(flock(fd, LOCK_EX) == 0 && flock(fd2, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK, "flock holds under the other name"); close(fd); close(fd2);
+    // what stat() says
+    is(chmod("b", 0600) == 0 && (at("a").st_mode & 0777) == 0600 && same("a", "c"), "chmod");
+    fd = open("c", O_RDONLY); fchmod(fd, 0640); is((at("a").st_mode & 0777) == 0640, "fchmod");
+    struct timespec ts[2] = {{1000, 0}, {2000, 0}}; futimens(fd, ts); close(fd); is(at("a").st_mtim.tv_sec == 2000 && at("b").st_mtim.tv_sec == 2000, "futimens");
+    struct utimbuf ub = {5, 6}; utime("b", &ub); is(at("a").st_mtim.tv_sec == 6, "utime");
+    ts[1].tv_sec = 7; utimensat(AT_FDCWD, "c", ts, 0); is(at("b").st_mtim.tv_sec == 7, "utimensat");
+    is(chown("b", 12, 34) == 0 && at("a").st_uid == 12 && at("c").st_gid == 34, "chown");
+    struct statx x; statx(AT_FDCWD, "c", 0, STATX_BASIC_STATS, &x); struct stat s = at("a");
+    is(x.stx_ino == s.st_ino && x.stx_nlink == 3 && x.stx_size == s.st_size && x.stx_uid == 12 && x.stx_mtime.tv_sec == 7, "statx");
+    statx(AT_FDCWD, "b", 0, STATX_NLINK, &x); is(x.stx_nlink == 3, "statx for the links only");
+    fd = open("b", O_RDONLY); fstat(fd, &s); close(fd); is(s.st_ino == at("a").st_ino && s.st_nlink == 3, "fstat");
+    if (setxattr("b", "user.t", "v", 1, 0) == 0) { char v[4] = {0}; is(getxattr("a", "user.t", v, 4) == 1 && v[0] == 'v' && getxattr("c", "user.t", v, 4) == 1, "extended attributes"); }
+    int in = inotify_init1(IN_NONBLOCK); inotify_add_watch(in, "c", IN_MODIFY); add("a", "!"); char ev[256]; is(read(in, ev, 256) > 0, "a watch of one name sees a change of another"); close(in);
+    // names that go
+    is(unlink("a") == 0 && access("a", F_OK) != 0 && has("b", "Maw!") && has("c", "Maw!") && links("b") == 2 && at("b").st_uid == 12, "unlink of a name");
+    add("c", "?"); is(has("b", "Maw!?"), "and the others go on");
+    put("n", "n"); is(rename("n", "b") == 0 && has("b", "n") && links("b") == 1 && has("c", "Maw!?") && links("c") == 1, "rename over a name");
+    is(unlink("c") == 0 && unlink("b") == 0, "unlink of the last names");
+    // the file's name goes while it is open; what is written later is under the others
+    put("a", "1"); link("a", "b"); link("a", "c"); fd = open("a", O_WRONLY | O_APPEND); write(fd, "2", 1); unlink("a"); write(fd, "3", 1);
+    is(at("b").st_size == 3 && links("b") == 2 && has("c", "123") && has("b", "123") && same("b", "c"), "a descriptor outlives its name"); write(fd, "4", 1); close(fd); is(has("b", "1234"), "and is still the file");
+    unlink("b"); is(links("c") == 1 && has("c", "1234"), "one name left"); add("c", "5"); is(has("c", "12345"), "a file like any other"); unlink("c");
+    // renames of names and of directories
+    mkdir("d", 0755); put("d/a", "1"); link("d/a", "b"); add("d/a", "2"); is(rename("d", "e") == 0 && has("b", "12"), "the directory of the file is renamed");
+    add("b", "3"); is(has("e/a", "123"), "and it is the same file"); is(rename("e/a", "a") == 0 && has("b", "123"), "the file is renamed"); add("b", "4"); is(has("a", "1234"), "and is found");
+    is(rename("a", "b") == 0 && access("a", F_OK) == 0 && links("b") == 2, "rename of a name to another name of the file does nothing");
+    put("x", "x"); is(renameat2(AT_FDCWD, "a", AT_FDCWD, "x", RENAME_EXCHANGE) == 0 && has("a", "x") && has("x", "1234") && has("b", "1234") && same("x", "b"), "RENAME_EXCHANGE");
+    add("b", "5"); is(has("x", "12345") && has("a", "x"), "and after it");
+    put("y", "y"); is(syscall(SYS_renameat2, AT_FDCWD, "y", AT_FDCWD, "x", 0) == 0 && has("x", "y") && has("b", "12345") && links("b") == 1, "syscall(SYS_renameat2) over the file");
+    unlink("a"); unlink("b"); unlink("x"); rmdir("e");
+    // a file that is written to while it is linked, and one that is linked by its descriptor
+    fd = open("a", O_CREAT | O_WRONLY, 0644); write(fd, "1", 1); link("a", "b"); write(fd, "2", 1); is(has("b", "12"), "linked while it is written"); unlink("a"); write(fd, "3", 1); close(fd); is(has("b", "123") && links("b") == 1, "and its first name removed"); unlink("b");
+    fd = open(".", O_TMPFILE | O_RDWR, 0644); if (fd >= 0) { write(fd, "t", 1); char p[64]; snprintf(p, 64, "/proc/self/fd/%d", fd); is(linkat(AT_FDCWD, p, AT_FDCWD, "a", AT_SYMLINK_FOLLOW) == 0 && has("a", "t") && links("a") == 1, "O_TMPFILE"); close(fd); unlink("a"); }
+    // what changes nothing leaves the copies as they are
+    put("a", "1"); chown("a", 5, 6); link("a", "b"); s = at("a"); is(at("b").st_uid == 5, "the owner goes with a link"); chmod("b", s.st_mode & 0777); ts[1] = s.st_mtim; utimensat(AT_FDCWD, "b", ts, 0); is(same("a", "b") && links("a") == 2, "the same mode and times");
+    unlink("a"); is(links("b") == 1 && has("b", "1"), "a copy without the first"); unlink("b");
+    // other processes, and threads
+    put("a", ""); link("a", "b"); pid_t p[4]; for (int i = 0; i < 4; i++) if ((p[i] = fork()) == 0) { writer(i & 1 ? "a" : "b"); _exit(0); } for (int i = 0; i < 4; i++) waitpid(p[i], 0, 0);
+    is(at("a").st_size == 1600 && at("b").st_size == 1600, "four processes append to two names"); unlink("a"); unlink("b");
+    put("a", ""); link("a", "b"); pthread_t t[4]; for (int i = 0; i < 4; i++) pthread_create(t + i, 0, writer, i & 1 ? "a" : "b"); for (int i = 0; i < 4; i++) pthread_join(t[i], 0);
+    is(at("a").st_size == 1600 && at("b").st_size == 1600, "four threads append to two names"); unlink("a"); unlink("b");
+    // a program that is linked and built again in place: what is started is the new one
+    put("s1", "#!/bin/ls_old\n"); chmod("s1", 0755); link("s1", "s2"); put("s1", "#!/bin/hl_echo\n"); if ((p[0] = fork()) == 0) { char *av[] = {"s2", 0}; execv("./s2", av); _exit(9); } int st; waitpid(p[0], &st, 0); is(WIFEXITED(st) && WEXITSTATUS(st) == 42, "a program under its other name"); unlink("s1"); unlink("s2");
+    chdir("/"); is(rmdir("/tmp/hl") == 0, "nothing is left"); is(rmdir("/var/lib/cortex/links") == 0 || errno == ENOENT, "in the store either");
+    printf("%d of %d\n", all - bad, all);
+    return 0;
+}
+EOC
+echo 'int main(void) { return 42; }' > "$work/hl_echo.c"
+prog hard_links < "$work/hard_links.c"
+aarch64-linux-gnu-gcc -static -O2 -o "$work/hl_echo" "$work/hl_echo.c"
+mkdir -p "$work/root/bin" "$work/root/var/lib/cortex"
+cp "$work/hl_echo" "$work/root/bin/hl_echo"
+links_out() { # emulator, loader, hook, libraries, library that refuses link(), program
+  (cd "$work" && env -i CORTEX_ROOT="$work/root" HOME="$work" timeout 60 "$1" "$2" --preload "$3:$5" --library-path "$4" "$6" 2>&1 | grep -v "cannot be preloaded")
+}
+out=$(links_out qemu-aarch64 "$cross/ld-linux-aarch64.so.1" "$work/hook.so" "$cross" "$work/refuse_link.so" "$work/hard_links")
+check "names of one file share their contents, their mode, owner and times, and their locks (#129)" test "$out" = "53 of 53"
+[ "$out" = "53 of 53" ] || echo "$out" | sed 's/^/        /'
+if [ -e "$work/hook-arm.so" ]; then
+  arm-linux-gnueabihf-gcc -shared -fPIC -O2 -w -o "$work/refuse_link32.so" "$work/refuse_link.c"
+  arm-linux-gnueabihf-gcc -static -std=gnu11 -O2 -w -o "$work/root/bin/hl_echo" "$work/hl_echo.c"
+  if arm-linux-gnueabihf-gcc -std=gnu11 -O2 -w -o "$work/hard_links32" "$work/hard_links.c" -lpthread; then
+    out=$(links_out qemu-arm "$armcross/ld-linux-armhf.so.3" "$work/hook-arm.so" "$armcross" "$work/refuse_link32.so" "$work/hard_links32")
+    check "and in 32-bit programs" test "$out" = "53 of 53"
+    [ "$out" = "53 of 53" ] || echo "$out" | sed 's/^/        /'
+  else
+    bad "hard_links did not build for 32-bit ARM"
+  fi
+fi
+
+# Who a static program is, and who owns the files it looks at: it asks the kernel, which said the app's
+# Android user (10234), where every other program is root of the rootfs (#126). The answers, and what the
+# calls that change them do, are the same for a static program (the runner makes them), a dynamic one (the
+# hook), and one that makes the calls itself with the C library loaded (rustix). As on a phone, the
+# kernel knows the program under an id of its own: that of a root file system made for it.
+echo "== ids and owners"
+cat > "$work/ids_prog.c" <<'EOC'
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <grp.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#ifdef RAW // the calls themselves in the program, as rustix makes them in Rust programs
+#define SVC(n, a, b, c, d, e) ({ register long x8 __asm__("x8") = n, x0 __asm__("x0") = (long)(a), x1 __asm__("x1") = (long)(b), \
+    x2 __asm__("x2") = (long)(c), x3 __asm__("x3") = (long)(d), x4 __asm__("x4") = (long)(e); \
+    __asm__ volatile("svc 0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4) : "memory", "cc"); \
+    x0 < 0 ? (errno = (int)-x0, -1L) : x0; })
+#define getuid() SVC(SYS_getuid, 0, 0, 0, 0, 0)
+#define geteuid() SVC(SYS_geteuid, 0, 0, 0, 0, 0)
+#define getgid() SVC(SYS_getgid, 0, 0, 0, 0, 0)
+#define getegid() SVC(SYS_getegid, 0, 0, 0, 0, 0)
+#define getresuid(a, b, c) SVC(SYS_getresuid, a, b, c, 0, 0)
+#define getresgid(a, b, c) SVC(SYS_getresgid, a, b, c, 0, 0)
+#define getgroups(n, l) SVC(SYS_getgroups, n, l, 0, 0, 0)
+#define chown(p, u, g) SVC(SYS_fchownat, AT_FDCWD, p, u, g, 0)
+#define fchown(f, u, g) SVC(SYS_fchown, f, u, g, 0, 0)
+#define lstat(p, st) SVC(SYS_newfstatat, AT_FDCWD, p, st, AT_SYMLINK_NOFOLLOW, 0)
+#define fstat(f, st) SVC(SYS_fstat, f, st, 0, 0, 0)
+#define statx(d, p, f, m, x) SVC(SYS_statx, d, p, f, m, x)
+#endif
+static void ids(const char *who) {
+    unsigned u[3] = {9, 9, 9}, g[3] = {9, 9, 9};
+    gid_t l[40];
+    getresuid(u, u + 1, u + 2);
+    getresgid(g, g + 1, g + 2);
+    int n = getgroups(40, l);
+    printf("%s %d,%d %d,%d %u,%u,%u:%u,%u,%u", who, (int)getuid(), (int)geteuid(), (int)getgid(), (int)getegid(), u[0], u[1], u[2], g[0], g[1], g[2]);
+    for (int i = 0; i < n; i++) printf(" %d", (int)l[i]);
+    printf("\n");
+    fflush(stdout);
+}
+static void own(const char *p) {
+    struct stat a = {0}, b = {0};
+    struct statx x = {0};
+    if (lstat(p, &a) != 0) { printf("%s: %s\n", p, strerror(errno)); return; }
+    int fd = open(p, O_RDONLY);
+    if (fd >= 0) { fstat(fd, &b); close(fd); }
+    statx(AT_FDCWD, p, AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS, &x);
+    printf("%s %d:%d %d:%d %d:%d\n", p, a.st_uid, a.st_gid, b.st_uid, b.st_gid, x.stx_uid, x.stx_gid);
+}
+static void make(const char *p) { int fd = open(p, O_CREAT | O_RDWR, 0644); if (fd >= 0) close(fd); }
+int main(void) {
+    ids("start");
+    mkdir("/tmp/idt", 0755); mkdir("/home/idt", 0755);
+    make("/tmp/idt/a"); make("/home/idt/a");
+    own("/etc/idfile"); own("/tmp/idt/a"); own("/home/idt/a");
+    chdir("/home/idt"); own("a"); own("."); chdir("/tmp/idt"); own("a");
+    printf("chown %ld\n", (long)chown("a", 33, 34)); own("/tmp/idt/a");
+    printf("rename %d\n", rename("a", "b")); own("b"); make("a"); own("a");
+    int fd = open("b", O_RDONLY);
+    printf("fchown %ld\n", (long)fchown(fd, 0, 7)); close(fd); own("b");
+    unlink("b"); make("b"); own("b");
+    long r = chown("nope", 1, 1); printf("missing %ld %s\n", r, strerror(errno));
+    int st = 0;
+    pid_t p = vfork();
+    if (p == 0) { setgid(1000); setuid(1000); _exit(getuid() == 1000 ? 0 : 1); }
+    waitpid(p, &st, 0);
+    printf("vfork %d\n", st); ids("parent");
+    p = fork();
+    if (p == 0) {
+        gid_t g[3] = {1000, 27, 5};
+        printf("setgroups %d setgid %d setuid %d\n", setgroups(3, g), setgid(1000), setuid(1000)); ids("user");
+        r = setuid(0); printf("back %ld %s\n", r, strerror(errno));
+        make("/tmp/idt/u"); own("/tmp/idt/u"); mkdir("/tmp/idt/ud", 0755); own("/tmp/idt/ud"); symlink("x", "/tmp/idt/ul");
+        struct stat l; lstat("/tmp/idt/ul", &l); printf("link %d:%d\n", l.st_uid, l.st_gid);
+        make("/home/idt/u"); own("/home/idt/u");
+        r = chown("/etc/idfile", 1, 1); printf("others %ld %s\n", r, strerror(errno));
+        printf("chgrp %ld\n", (long)chown("/tmp/idt/u", -1, 27)); own("/tmp/idt/u");
+        fflush(stdout);
+        p = fork();
+        if (p == 0) { ids("grandchild"); _exit(0); }
+        waitpid(p, &st, 0);
+        unlink("/tmp/idt/u"); rmdir("/tmp/idt/ud"); unlink("/tmp/idt/ul"); unlink("/home/idt/u");
+        fflush(stdout);
+        _exit(0);
+    }
+    waitpid(p, &st, 0);
+    ids("parent");
+    unlink("a"); unlink("b"); unlink("/home/idt/a"); rmdir("/tmp/idt"); rmdir("/home/idt");
+    return 0;
+}
+EOC
+cat > "$work/uid.S" <<'EOC'
+.global _start
+.section .text
+_start:
+    mov x8, #174
+    svc #0
+    mov x1, x0
+    mov x2, #10
+    mov x3, #0
+    sub sp, sp, #32
+convert:
+    udiv x4, x1, x2
+    msub x5, x4, x2, x1
+    add x5, x5, #'0'
+    strb w5, [sp, x3]
+    mov x1, x4
+    add x3, x3, #1
+    cbnz x1, convert
+    mov x4, #0
+    sub x5, x3, #1
+reverse:
+    cmp x4, x5
+    b.ge print
+    ldrb w6, [sp, x4]
+    ldrb w7, [sp, x5]
+    strb w7, [sp, x4]
+    strb w6, [sp, x5]
+    add x4, x4, #1
+    sub x5, x5, #1
+    b reverse
+print:
+    mov x0, #1
+    mov x1, sp
+    mov x2, x3
+    mov x8, #64
+    svc #0
+    mov x0, #1
+    adr x1, newline
+    mov x2, #1
+    mov x8, #64
+    svc #0
+    mov x0, #0
+    mov x8, #93
+    svc #0
+.section .rodata
+newline:
+    .ascii "\n"
+EOC
+idroot=$work/idroot
+mkdir -p "$idroot/tmp" "$idroot/etc" "$idroot/home" "$idroot/usr/bin" "$idroot/lib/aarch64-linux-gnu"
+cp "$work/root/lib/aarch64-linux-gnu/"* "$idroot/lib/aarch64-linux-gnu/"
+echo x > "$idroot/etc/idfile"
+as_app=()
+if [ "$(id -u)" = 0 ] && command -v setpriv >/dev/null 2>&1; then
+  as_app=(setpriv --reuid 10234 --regid 10234 --clear-groups)
+  chmod 755 "$work"
+fi
+want="start 0,0 0,0 0,0,0:0,0,0 0
+/etc/idfile 0:0 0:0 0:0
+/tmp/idt/a 0:0 0:0 0:0
+/home/idt/a 1000:1000 1000:1000 1000:1000
+a 1000:1000 1000:1000 1000:1000
+. 1000:1000 1000:1000 1000:1000
+a 0:0 0:0 0:0
+chown 0
+/tmp/idt/a 33:34 33:34 33:34
+rename 0
+b 33:34 33:34 33:34
+a 0:0 0:0 0:0
+fchown 0
+b 0:7 0:7 0:7
+b 0:0 0:0 0:0
+missing -1 No such file or directory
+vfork 0
+parent 0,0 0,0 0,0,0:0,0,0 0
+setgroups 0 setgid 0 setuid 0
+user 1000,1000 1000,1000 1000,1000,1000:1000,1000,1000 1000 27 5
+back -1 Operation not permitted
+/tmp/idt/u 1000:1000 1000:1000 1000:1000
+/tmp/idt/ud 1000:1000 1000:1000 1000:1000
+link 1000:1000
+/home/idt/u 1000:1000 1000:1000 1000:1000
+others -1 Operation not permitted
+chgrp 0
+/tmp/idt/u 1000:27 1000:27 1000:27
+grandchild 1000,1000 1000,1000 1000,1000,1000:1000,1000,1000 1000 27 5
+parent 0,0 0,0 0,0,0:0,0,0 0"
+ids_static() { # program, CORTEX_IDS=... or nothing
+  local p=$1
+  shift
+  (cd "$work" && "${as_app[@]}" env -i CORTEX_ROOT="$idroot" CORTEX_EXEC_BIN="$idroot/usr/bin/$p" "$@" timeout 60 qemu-aarch64 "$work/libcortex-exec.so" "$p" 2>&1)
+}
+ids_dynamic() {
+  (cd "$work" && "${as_app[@]}" env -i CORTEX_ROOT="$idroot" timeout 60 qemu-aarch64 "$cross/ld-linux-aarch64.so.1" \
+    --preload "$work/hook.so" --library-path "$cross" "$idroot/usr/bin/$1" 2>&1 | grep -v "cannot be preloaded")
+}
+aarch64-linux-gnu-gcc -O2 -w -static -o "$idroot/usr/bin/ids_static" "$work/ids_prog.c" &&
+  aarch64-linux-gnu-gcc -O2 -w -o "$idroot/usr/bin/ids_dynamic" "$work/ids_prog.c" &&
+  aarch64-linux-gnu-gcc -O2 -w -DRAW -o "$idroot/usr/bin/ids_raw" "$work/ids_prog.c" &&
+  aarch64-linux-gnu-gcc -nostdlib -static -o "$idroot/usr/bin/uid" "$work/uid.S" || bad "the id programs did not build"
+[ "$(id -u)" = 0 ] && chown -R 10234:10234 "$idroot"
+for kind in static dynamic raw; do
+  if [ "$kind" = static ]; then out=$(ids_static ids_static); else out=$(ids_dynamic "ids_$kind"); fi
+  check "a program ($kind) is root of the rootfs, may become another user, and sees and sets owners (#126)" test "$out" = "$want"
+  [ "$out" = "$want" ] || diff <(echo "$want") <(echo "$out") | sed 's/^/        /' | head -20
+done
+check "a program without a C library is told that it is root (#126)" test "$(ids_static uid)" = 0
+check "or the user it was started as" test "$(ids_static uid CORTEX_IDS=1000,1000,1000:1000,1000,1000:1000,27)" = 1000
+check "or the app's own, in a shell without the fake root" test "$(ids_static uid CORTEX_IDS=10234,10234,10234:10234,10234,10234)" = 10234
+
 echo
 echo "$passed passed, $failed failed"
 [ "$failed" = 0 ]
