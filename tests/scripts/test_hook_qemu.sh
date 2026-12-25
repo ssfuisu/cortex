@@ -362,6 +362,70 @@ EOC
   [ "$out" = "$expected" ] || echo "        got: $out"
   modes=$(for d in d1 d2 d3 d4 d5 d6; do stat -c %a "$nb/$d"; done | tr '\n' ' ')
   check "and it keeps no other change than the owner's rights (modes: $modes)" test "$modes" = "700 700 700 700 700 700 "
+  # setcap (snapd's installation, and others'): the kernel gives an app no capabilities, so root of
+  # Cortex has them recorded. Here too the kernel has to refuse them: as nobody
+  prog caps <<'EOC'
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/xattr.h>
+#include <unistd.h>
+#define CAPS "security.capability"
+static const char one[20] = "\1\0\0\2one", two[20] = "\1\0\0\2two";
+static const char *e(long r) { return r >= 0 ? "ok" : errno == EPERM ? "EPERM" : errno == ENODATA ? "ENODATA" : errno == EEXIST ? "EEXIST" : "other"; }
+int main(int argc, char **argv) {
+    const char *f = argv[1];
+    char v[64] = "";
+    if (setxattr(f, "user.probe", "x", 1, 0)) { puts("no user attributes"); return 0; }
+    int fd = open(f, O_RDWR);
+    printf("get %s\n", e(getxattr(f, CAPS, v, sizeof(v))));
+    errno = 0;
+    int r = setxattr(f, CAPS, one, sizeof(one), 0);
+    printf("set %s errno %d\n", e(r), r ? 0 : errno);
+    if (r) return 0;
+    printf("get %ld %s\n", (long)getxattr(f, CAPS, v, sizeof(v)), v + 4);
+    printf("size %ld\n", (long)lgetxattr(f, CAPS, NULL, 0));
+    printf("create %s\n", e(lsetxattr(f, CAPS, two, sizeof(two), XATTR_CREATE)));
+    errno = 0;
+    r = fsetxattr(fd, CAPS, two, sizeof(two), 0);
+    printf("fset %s errno %d\n", e(r), errno);
+    printf("fget %ld %s\n", (long)fgetxattr(fd, CAPS, v, sizeof(v)), v + 4);
+    printf("other name %s\n", e(setxattr(f, "security.other", "x", 1, 0)));
+    printf("remove %s\n", e(removexattr(f, CAPS)));
+    printf("get %s\n", e(getxattr(f, CAPS, v, sizeof(v))));
+    printf("remove again %s\n", e(lremovexattr(f, CAPS)));
+    printf("fremove %s\n", e(fremovexattr(fd, CAPS)));
+    return 0;
+}
+EOC
+  as_nobody touch "$nb/tool"
+  caps_() { (cd "$nb" && as_nobody env -i CORTEX_ROOT="$work/root" HOME=/tmp CORTEX_IDS="$1" timeout 60 qemu-aarch64 "$cross/ld-linux-aarch64.so.1" \
+    --preload "$work/hook.so" --library-path "$cross" "$work/caps" "$nb/tool" 2>&1 | grep -v "cannot be preloaded"); }
+  out=$(caps_ "0,0,0:0,0,0:0")
+  want="get ENODATA
+set ok errno 0
+get 20 one
+size 20
+create EEXIST
+fset ok errno 0
+fget 20 two
+other name EPERM
+remove ok
+get ENODATA
+remove again ENODATA
+fremove ENODATA"
+  if [ "$out" = "no user attributes" ]; then
+    echo "  skip  recorded file capabilities ($nb is on a file system without user attributes)"
+  else
+    check "root of Cortex sets, reads and removes file capabilities, which are recorded (setcap)" test "$out" = "$want"
+    [ "$out" = "$want" ] || echo "$out" | sed 's/^/        /'
+    out=$(caps_ "1000,1000,1000:1000,1000,1000:1000,27")
+    check "a user of Cortex who is not root gets the kernel's refusal" test "$out" = "get ENODATA
+set EPERM errno 0"
+    [ "$out" = "get ENODATA
+set EPERM errno 0" ] || echo "$out" | sed 's/^/        /'
+  fi
   $priv rm -rf "$nb" # owned by nobody: the cleanup at the end could not remove it
 elif [ "${CORTEX_REQUIRE_QEMU_TESTS:-0}" = 1 ]; then
   bad "the repair of directories needs root or passwordless sudo, setpriv and the user nobody (required by CORTEX_REQUIRE_QEMU_TESTS=1)"

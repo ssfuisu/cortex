@@ -196,7 +196,7 @@ Most command-line software does. Every night a job installs a set of common pack
 No. Containers need Linux namespaces, mounts and cgroups, which Android never gives to an ordinary app.
 
 **Is there a GUI?**
-Yes, as an add-on: *Desktop* in the menu installs XFCE and Firefox and shows it inside the app. It's drawn by the CPU, no GPU, so it suits editors and browsing more than games.
+Yes, as an add-on: *Desktop* in the menu installs XFCE and Firefox (GNOME Web on 32-bit phones, for which there is no Firefox) and shows it inside the app. It's drawn by the CPU, no GPU, so it suits editors and browsing more than games.
 
 **Does it work on 32-bit phones?**
 Yes, `Cortex-armeabi-v7a-signed.apk` is Ubuntu's armhf. Every change builds it and installs and sets it up on an emulator, but the emulator can't run 32-bit Ubuntu programs, so the in-terminal tests only run for 64-bit. Reports from 32-bit phones help.
@@ -206,6 +206,12 @@ Go programs don't use the C library, they make their system calls themselves, so
 
 **How do `sudo`, `su`, and `tsu` work?**
 Sessions start as normal user `cortex@localhost` with passwordless `sudo`. `sudo` and `su` stay strictly inside Ubuntu; `tsu` (or `su --android`) invokes real Android phone root on rooted devices without colliding with Ubuntu commands.
+
+**What is root's password?**
+There is none, as on every Ubuntu: root's account is locked and nobody can sign in to it with a password. `sudo -i`, `su -` or `login root` opens a root shell without asking for one. If you want a password for your own user, set it with `sudo passwd cortex`.
+
+**Can I turn off swap, or put a swap file on the SD card?**
+Not from an app. The swap you see (`/dev/block/zram0`) is memory that Android compresses and manages itself, and the kernel takes changes to it only from the phone's real root. On a rooted phone, run Android's own commands in `tsu`.
 
 **Can I name my sessions?**
 Long press a tab (or a session in the drawer) and give it a name. It stays after Android ends the app.

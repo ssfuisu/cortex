@@ -2799,6 +2799,15 @@ static void test_sigsys_arm32_legacy(void) {
     ASSERT_EQ(sigsys_arm32_legacy(40, (long)f, 0, 0, 0), -ENOTDIR, "rmdir of a file: the kernel's errno");
     ASSERT_EQ(sigsys_arm32_legacy(15, (long)"/nonexistent/x", 0600, 0, 0), -ENOENT, "chmod of a missing file");
     ASSERT_EQ(sigsys_arm32_legacy(65, 0, 0, 0, 0), (long)getpgrp(), "getpgrp as getpgid(0)");
+    /* the desktop's picture loader sizes its shared memory with it: ENOSYS left the desktop black */
+    fd = open(f, O_RDWR);
+    ASSERT_EQ(sigsys_arm32_legacy(93, fd, 4096, 0, 0), 0, "ftruncate, longer");
+    ASSERT_EQ(fstat(fd, &st) == 0 ? (long)st.st_size : -1L, 4096, "the new size");
+    ASSERT_EQ(sigsys_arm32_legacy(93, fd, 7, 0, 0), 0, "ftruncate, shorter");
+    ASSERT_EQ(fstat(fd, &st) == 0 ? (long)st.st_size : -1L, 7, "the new size again");
+    ASSERT_EQ(sigsys_arm32_legacy(93, fd, -1, 0, 0), -EINVAL, "ftruncate to a negative length");
+    close(fd);
+    ASSERT_EQ(sigsys_arm32_legacy(93, -1, 7, 0, 0), -EBADF, "ftruncate of no file");
     int sv[2];
     ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0, "socket pair");
     ASSERT_EQ(sigsys_arm32_legacy(289, sv[0], (long)"hi", 2, 0), 2, "send as sendto");

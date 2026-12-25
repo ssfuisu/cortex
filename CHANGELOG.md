@@ -4,6 +4,42 @@ What changed in each version of Cortex Terminal, newest first. The release workf
 of a GitHub release from the section of its version here. Older versions are described on the
 [GitHub releases](https://github.com/ssfuisu/cortex/releases) page.
 
+## 1.30.13 (2026-12-25)
+
+### Fixed
+
+- **The desktop is no longer black on 32-bit phones** (armeabi-v7a). Ubuntu's picture loader (glycin) sets
+  the size of its shared memory with `ftruncate()`. Android does not let 32-bit apps make that system
+  call in its older form, and Cortex answered that it does not exist. The loader died at the first
+  icon, and the window manager, the panel and the desktop waited for it for ever. Cortex now makes the
+  newer form of the call, as Android's own programs do. This helps every other 32-bit program that uses
+  `ftruncate()` as well.
+- **`setcap` works, so snapd and other packages finish installing.** Android gives an app no file
+  capabilities, so a package that sets them stopped with "Failed to set capabilities on file: Operation
+  not permitted" and stayed half installed, and every later `apt` command reported the error again. For
+  root in Cortex they are now recorded, as `chown` records owners: `setcap`, `getcap` and `setcap -r`
+  answer as on Ubuntu. A program does not get the capabilities themselves. If snapd is stuck,
+  `sudo apt install -f` or `sudo dpkg --configure -a` finishes it. Snaps themselves cannot run on Android.
+- **The desktop on 32-bit phones has a browser that works.** There is no Firefox for 32-bit ARM, and
+  Ubuntu's `firefox` package only points to a snap. `cortex-desktop install` now installs GNOME Web
+  (Epiphany) there. Run it again on a desktop that is already installed: it adds GNOME Web and takes
+  away the `firefox` package and snapd if Cortex had brought them.
+- **GNOME Web and other WebKit programs start on the desktop**, on 64-bit phones too. They ended at once,
+  because their sandbox needs namespaces that Android does not give to apps. The desktop now starts them
+  without it, and GTK 4 programs draw directly with the CPU, which is faster without a GPU.
+- **A broken package no longer stops the installation of the desktop.** When `apt` reported an error for a
+  package that has nothing to do with the desktop, `cortex-desktop install` gave up although everything
+  was installed. It now goes on, and it names the packages when some are really missing.
+- **`login root` opens a root shell.** It ended without a word or asked for a password that does not
+  exist. `login USER` is now the same as `su - USER`. Without a name or with options it is Ubuntu's
+  `login`, with its password check.
+- **`swapon` and `swapoff` say why they cannot work**: the kernel takes changes to the swap space only from
+  the phone's real root, not from an app.
+- **Sending and receiving data is faster on 32-bit phones.** Each `send()` and `recv()` cost a signal,
+  about five times the time of the call in our test.
+- `firefox` and `chromium` open the link in Android's browser when Ubuntu's packages of these names, which
+  only ask for a snap, are installed.
+
 ## 1.30.12 (2026-12-23)
 
 ### Added
@@ -19,7 +55,7 @@ of a GitHub release from the section of its version here. Older versions are des
   root file system that belongs to your app, configured with options:
   `libcortex-run.so --rootfs DIR --user 1000:1000 --cwd /src -- make`. It works with `ProcessBuilder` or
   with the PTY functions. Tested with Ubuntu 24.04 and 26.04 and Debian 12.
-  [docs/embedding.md](docs/embedding.md) describes it.
+  [docs/embedding.md](https://github.com/ssfuisu/cortex/blob/main/docs/embedding.md) describes it.
 
 ### Fixed
 

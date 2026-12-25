@@ -1,0 +1,1 @@
+Fixed: the desktop is no longer black on 32-bit phones, and it has a browser that works there (GNOME Web). setcap works, so snapd and other packages finish installing. A broken package no longer stops the installation of the desktop. login root opens a root shell. swapon and swapoff say why Android refuses them. Sending and receiving data is faster on 32-bit phones.

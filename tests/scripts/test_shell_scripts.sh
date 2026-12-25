@@ -454,6 +454,42 @@ OUT="$("$TSU_DIR/sudo" apt update 2>&1)"
 OUT2="$("$TSU_DIR/tsu" id 2>&1)"
 [ "$OUT" = "as=sudo apt update" ] && [ "$OUT2" = "as=tsu id" ] && pass "tsu.sh forwards invoked binary name to su" || fail "tsu.sh name: '$OUT' / '$OUT2'"
 
+# login USER is su - USER; without a name or with options it is Ubuntu's login, which checks passwords
+LOGIN_DIR="$TEST_TMP/login-dir"
+mkdir -p "$LOGIN_DIR/bin" "$LOGIN_DIR/sbin"
+printf '#!%s\necho "su $*"\n' "$BASH_EXEC" > "$LOGIN_DIR/bin/su"
+printf '#!%s\necho "ubuntu login $*"\n' "$BASH_EXEC" > "$LOGIN_DIR/bin/real-login"
+chmod +x "$LOGIN_DIR/bin/su" "$LOGIN_DIR/bin/real-login"
+login_tty() { PATH="$LOGIN_DIR/bin:$PATH" CORTEX_REAL_LOGIN="$LOGIN_DIR/bin/real-login" script -qec "$BASH_EXEC $ASSETS_SCRIPTS/login.sh $*" /dev/null </dev/null 2>&1 | tr -d '\r'; }
+if command -v script >/dev/null 2>&1; then
+    OUT="$(login_tty root)|$(login_tty)|$(login_tty -f root)|$(login_tty -p -h host root)|$(login_tty nobody-by-this-name)"
+    [ "$OUT" = "su - root|ubuntu login |ubuntu login -f root|ubuntu login -p -h host root|login: there is no user named nobody-by-this-name" ] &&
+        pass "login USER opens a shell of that user, every other form is Ubuntu's login" || fail "login: '$OUT'"
+fi
+OUT="$(PATH="$LOGIN_DIR/bin:$PATH" CORTEX_REAL_LOGIN="$LOGIN_DIR/bin/real-login" bash "$ASSETS_SCRIPTS/login.sh" root </dev/null 2>&1)"
+[ "$OUT" = "ubuntu login root" ] && pass "login without a terminal is left to Ubuntu's login" || fail "login without a terminal: '$OUT'"
+
+# swapon and swapoff: Ubuntu's own output and status, and why the kernel refuses an app
+cp "$ASSETS_SCRIPTS/swap.sh" "$LOGIN_DIR/bin/swapoff"
+cp "$ASSETS_SCRIPTS/swap.sh" "$LOGIN_DIR/bin/swapon"
+printf '#!%s\necho "swapoff: Not superuser." >&2\nexit 1\n' "$BASH_EXEC" > "$LOGIN_DIR/sbin/swapoff"
+printf '#!%s\n[ $# = 0 ] && { echo "NAME TYPE"; exit 0; }\necho "swapon: cannot open $1: No such file or directory" >&2\nexit 255\n' "$BASH_EXEC" > "$LOGIN_DIR/sbin/swapon"
+chmod +x "$LOGIN_DIR"/bin/swap* "$LOGIN_DIR"/sbin/swap*
+OUT="$(CORTEX_REAL_SBIN="$LOGIN_DIR/sbin" "$LOGIN_DIR/bin/swapoff" /dev/block/zram0 2>&1)"
+RC=$?
+printf '#!%s\necho "swapoff: $1: swapoff failed: Function not implemented" >&2\nexit 4\n' "$BASH_EXEC" > "$LOGIN_DIR/sbin/swapoff"
+OUT4="$(CORTEX_REAL_SBIN="$LOGIN_DIR/sbin" "$LOGIN_DIR/bin/swapoff" /dev/block/zram0 2>&1)"
+RC4=$?
+OUT2="$(CORTEX_REAL_SBIN="$LOGIN_DIR/sbin" "$LOGIN_DIR/bin/swapon" 2>/dev/null)"
+OUT3="$(CORTEX_REAL_SBIN="$LOGIN_DIR/sbin" "$LOGIN_DIR/bin/swapon" /none 2>&1)"
+RC3=$?
+if [ "$RC" = 1 ] && [[ "$OUT" == "swapoff: Not superuser."*"lets no app change the swap space"*tsu ]] && [ "$OUT2" = "NAME TYPE" ] \
+    && [ "$RC4" = 4 ] && [[ "$OUT4" == *"not implemented"*"lets no app change the swap space"* ]] && [ "$RC3" = 255 ] && [ "$OUT3" = "swapon: cannot open /none: No such file or directory" ]; then
+    pass "swapoff says why Android refuses it, swapon's own output and status stay"
+else
+    fail "swapon/swapoff: $RC '$OUT' / '$OUT2' / $RC3 '$OUT3'"
+fi
+
 echo "=== 3a. Kotlin comments hold no comment opener ==="
 # Kotlin comments nest: a "/*" inside one (a path such as ~/dir/* in a comment) opens a second comment
 # that nothing closes, and the file does not compile ("Unclosed comment"; it broke the build twice)
@@ -1278,6 +1314,80 @@ if [[ "$REMOVE_CALL" == *" xfce4 "* ]] && [[ "$REMOVE_CALL" != *" 7zip"* ]] && [
     pass "cortex-desktop remove leaves what the user had or installed afterwards"
 else
     fail "cortex-desktop remove: $REMOVE_CALL"
+fi
+
+# 6f. An apt-get that reports an error because of another package (snapd left half configured) does
+# not leave the desktop out when everything it needs is there; one that did not install it does
+BR="$TEST_TMP/broken_root"
+BBIN="$TEST_TMP/broken_bin"
+mkdir -p "$BR/etc/cortex" "$BBIN"
+cp "$IBIN/dpkg-query" "$IBIN/id" "$IBIN/Xvnc" "$BBIN/"
+cat > "$BBIN/apt-get" <<'EOS'
+#!/bin/bash
+echo "apt-get $*" >> "$CORTEX_DESKTOP_ROOT/apt-calls"
+[ "$1" = update ] && exit 0
+if [ "$1" = install ] && [ -z "${APT_INSTALLS_NOTHING:-}" ]; then
+    shift
+    for a in "$@"; do case "$a" in -*) ;; *) echo "$a" >> "$CORTEX_DESKTOP_ROOT/installed" ;; esac; done
+fi
+echo "dpkg: error processing package snapd (--configure):" >&2
+exit 100
+EOS
+cat > "$BBIN/dpkg" <<'EOS'
+#!/bin/bash
+[ "$1" = --print-architecture ] && echo "${TEST_ARCH:-arm64}"
+EOS
+chmod +x "$BBIN"/*
+broken_() { CORTEX_DESKTOP_ROOT="$BR" HOME="$TEST_TMP/desktop_home" PATH="$BBIN:$PATH" bash "$DESKTOP_SH" install "$@" 2>&1; }
+: > "$BR/installed"
+OUT="$(APT_INSTALLS_NOTHING=1 broken_ --no-firefox)"
+RC=$?
+if [ "$RC" != 0 ] && [[ "$OUT" == *"these packages could not be installed (see above): tigervnc-standalone-server"* ]] \
+    && ! grep -q '^DESKTOP=xfce' "$BR/etc/cortex/desktop.conf" 2>/dev/null; then
+    pass "cortex-desktop install names the packages that are missing and stops"
+else
+    fail "cortex-desktop install without its packages: rc $RC, $OUT"
+fi
+OUT="$(broken_ --no-firefox)"
+RC=$?
+if [ "$RC" = 0 ] && [[ "$OUT" == *"everything the desktop needs is installed: going on"* ]] \
+    && grep -q '^DESKTOP=xfce' "$BR/etc/cortex/desktop.conf" && [[ "$OUT" != *"these apps could not be installed"* ]]; then
+    pass "cortex-desktop install goes on when only another package is broken"
+else
+    fail "cortex-desktop install with another package broken: rc $RC, $OUT"
+fi
+
+# 6f. 32-bit ARM has no Firefox: GNOME Web is installed, and the snap pointer an earlier version put
+# there goes (only that one, and only if Cortex installed it)
+FBR="$TEST_TMP/armhf_root"
+FBIN="$TEST_TMP/armhf_bin"
+mkdir -p "$FBR/etc/cortex" "$FBIN"
+cp "$BBIN/dpkg" "$IBIN/apt-get" "$IBIN/id" "$IBIN/Xvnc" "$FBIN/"
+cat > "$FBIN/dpkg-query" <<'EOS'
+#!/bin/bash
+pkg="${!#}"
+grep -qx "$pkg" "$CORTEX_DESKTOP_ROOT/installed" || exit 1
+case "$*" in *Version*) echo "1:1snap1-0ubuntu7" ;; *) echo "install ok installed" ;; esac
+EOS
+printf '#!/bin/bash\n[ "$*" = "showauto snapd" ] && echo snapd\n' > "$FBIN/apt-mark"
+chmod +x "$FBIN"/*
+armhf_() { CORTEX_DESKTOP_ROOT="$FBR" HOME="$TEST_TMP/desktop_home" TEST_ARCH=armhf PATH="$FBIN:$PATH" bash "$DESKTOP_SH" install --minimal 2>&1; }
+echo firefox > "$FBR/installed"
+OUT="$(armhf_)"
+if [[ "$OUT" == *"no Firefox for 32-bit ARM"* ]] && grep -q 'apt-get install .* epiphany-browser' "$FBR/apt-calls" \
+    && grep -qx epiphany-browser "$FBR/etc/cortex/desktop.packages" && ! grep -q 'mozilla\|remove' "$FBR/apt-calls" \
+    && [[ "$OUT" != *mozilla* ]]; then
+    pass "cortex-desktop install on 32-bit ARM: GNOME Web, nothing from Mozilla, the user's own package stays"
+else
+    fail "cortex-desktop install on 32-bit ARM: $OUT / $(cat "$FBR/apt-calls")"
+fi
+echo firefox >> "$FBR/etc/cortex/desktop.packages"
+OUT="$(armhf_)"
+if grep -q 'apt-get remove -y --no-install-recommends firefox snapd$' "$FBR/apt-calls" && ! grep -qx firefox "$FBR/etc/cortex/desktop.packages" \
+    && grep -qx epiphany-browser "$FBR/etc/cortex/desktop.packages"; then
+    pass "cortex-desktop install on 32-bit ARM takes away the snap pointer Cortex had installed"
+else
+    fail "the firefox pointer on 32-bit ARM: $OUT / $(cat "$FBR/apt-calls")"
 fi
 
 echo "=== 6f. Testing cortex-session-bus.sh (one D-Bus session bus and keyring for all terminals, #97) ==="

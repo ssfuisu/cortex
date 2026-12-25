@@ -3,6 +3,7 @@
 #
 #   cortex-desktop install [--minimal|--full] [--no-firefox]
 #                                             installs the XFCE desktop, its everyday apps and Firefox
+#                                             (GNOME Web on 32-bit ARM, which has no Firefox)
 #   cortex-desktop start [--size WxH]         starts it (the app opens its screen)
 #   cortex-desktop stop | restart | status
 #   cortex-desktop remove                     removes what install added
@@ -45,7 +46,7 @@ die() {
 }
 
 usage() {
-    sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 conf_value() {
@@ -152,6 +153,33 @@ pkg_installed() {
     dpkg-query -W -f='${Status}\n' "$1" 2>/dev/null | grep -q '^install ok installed'
 }
 
+# Runs apt-get install for the packages named
+apt_install() {
+    as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@"
+}
+
+# The packages of those named that are not installed
+not_installed() {
+    local p
+    for p in "$@"; do pkg_installed "$p" || printf ' %s' "$p"; done
+}
+
+# Whether the firefox package installed is Ubuntu's (1:1snap1-...), which has no program in it
+firefox_is_pointer() {
+    dpkg-query -W -f='${Version}\n' firefox 2>/dev/null | grep -q snap
+}
+
+# The browser of the desktop. Mozilla builds Firefox for 64-bit ARM and PCs only, and Ubuntu's
+# firefox package has no program in it: it is a pointer to the snap, and snaps cannot run on Android
+# (it brought snapd, udev and systemd to 32-bit phones and no browser). There it is GNOME Web
+# (Epiphany), which has WebKit, the engine of Safari.
+browser_package() {
+    case "$(dpkg --print-architecture 2>/dev/null)" in
+        armhf|armel) echo epiphany-browser ;;
+        *) echo firefox ;;
+    esac
+}
+
 # Lists in desktop.packages those of the packages named that are installed now and were not before
 # ($missing_before: one per line). Only what install really added is taken away by remove: a package
 # that failed to install was listed too, and if the user installed it later, remove took it.
@@ -179,13 +207,15 @@ cmd_install() {
             *) die "unknown option: $arg" ;;
         esac
     done
-    local packages="$XFCE_PACKAGES" app_packages=""
+    local packages="$XFCE_PACKAGES" app_packages="" browser browser_name="Firefox" missing
+    browser="$(browser_package)"
+    [ "$browser" = epiphany-browser ] && browser_name="GNOME Web"
     [ "$apps" = 1 ] && app_packages="$XFCE_APPS"
     # What was there before stays when the desktop is removed: only the packages installed here are listed
     as_root mkdir -p "$(dirname "$CONF")"
     local p
     missing_before=""
-    for p in $packages $app_packages firefox; do
+    for p in $packages $app_packages $browser; do
         pkg_installed "$p" || missing_before="$missing_before$p"$'\n'
     done
     # The links Cortex made to its Android opener step aside for the real ones (update-alternatives)
@@ -194,14 +224,19 @@ cmd_install() {
     done
     local what="the XFCE desktop"
     [ "$apps" = 1 ] && what="$what, its everyday apps" || what="$what (minimal)"
-    [ "$firefox" = 1 ] && what="$what and Firefox"
+    [ "$firefox" = 1 ] && what="$what and $browser_name"
     echo "Installing $what. This downloads packages from Ubuntu's archive."
     as_root apt-get update || die "apt-get update failed"
     # shellcheck disable=SC2086
-    if ! as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $packages; then
+    if ! apt_install $packages; then
         # shellcheck disable=SC2086
         record_installed $packages
-        die "the packages could not be installed"
+        # apt-get also fails when a package that has nothing to do with the desktop is broken (one that
+        # an earlier installation left half configured): that is no reason to leave the desktop out
+        # shellcheck disable=SC2086
+        missing="$(not_installed $packages)"
+        [ -z "$missing" ] || die "these packages could not be installed (see above):$missing"
+        echo "cortex-desktop: apt-get reported an error (see above), but everything the desktop needs is installed: going on." >&2
     fi
     # shellcheck disable=SC2086
     record_installed $packages
@@ -210,12 +245,11 @@ cmd_install() {
     # one by one, and the ones left out are named.
     if [ -n "$app_packages" ]; then
         # shellcheck disable=SC2086
-        if ! as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $app_packages; then
+        if ! apt_install $app_packages; then
             local failed=""
             for p in $app_packages; do
                 pkg_installed "$p" && continue
-                as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 ||
-                    failed="$failed $p"
+                apt_install "$p" >/dev/null 2>&1 || pkg_installed "$p" || failed="$failed $p"
             done
             [ -n "$failed" ] && echo "cortex-desktop: these apps could not be installed:$failed" >&2
         fi
@@ -223,12 +257,34 @@ cmd_install() {
         record_installed $app_packages
     fi
     if [ "$firefox" = 1 ]; then
-        install_firefox || echo "cortex-desktop: Firefox was not installed (see above)." >&2
-        record_installed firefox
+        if [ "$browser" = firefox ]; then
+            install_firefox || echo "cortex-desktop: Firefox was not installed (see above)." >&2
+        else
+            install_other_browser "$browser" || echo "cortex-desktop: $browser_name was not installed (see above)." >&2
+        fi
+        record_installed "$browser"
     fi
     refresh_databases
     set_conf DESKTOP "$kind"
     echo "The desktop is installed. Open it from the app's menu (Desktop), or run: cortex-desktop start"
+}
+
+# 32-bit ARM: see browser_package. Cortex installed Ubuntu's firefox there before 1.30.13: once there
+# is a browser that works, that pointer goes, and snapd with it if apt only brought it for the pointer.
+# (What else came along, such as ssh, stays: it may be in use by now. "apt autoremove" takes it away.)
+install_other_browser() {
+    local gone="firefox"
+    echo "Installing GNOME Web (Epiphany): there is no Firefox for 32-bit ARM."
+    apt_install "$1" || pkg_installed "$1" || return 1
+    if grep -qx firefox "$R/etc/cortex/desktop.packages" 2>/dev/null && firefox_is_pointer; then
+        echo "Removing Ubuntu's firefox package, which only points to a snap (snaps do not run on Android)."
+        [ "$(apt-mark showauto snapd 2>/dev/null)" = snapd ] && gone="$gone snapd"
+        # shellcheck disable=SC2086
+        if as_root env DEBIAN_FRONTEND=noninteractive apt-get remove -y --no-install-recommends $gone; then
+            as_root sed -i '/^firefox$/d' "$R/etc/cortex/desktop.packages"
+        fi
+    fi
+    return 0
 }
 
 # Ubuntu's firefox package is only a pointer to the snap, which needs snapd: Mozilla's own apt
@@ -276,7 +332,7 @@ install_firefox() {
         restore_mozilla_apt
         return 1
     fi
-    if ! { as_root apt-get update && as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends firefox; }; then
+    if ! { as_root apt-get update && { apt_install firefox || { pkg_installed firefox && ! firefox_is_pointer; }; }; }; then
         restore_mozilla_apt
         return 1
     fi
@@ -587,6 +643,11 @@ start_session() {
         # NO_AT_BRIDGE: there is no accessibility bus here, and every GTK program waited for it and
         # wrote a warning
         export DISPLAY=":$display" XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=XFCE XDG_RUNTIME_DIR="$STATE/runtime" NO_AT_BRIDGE=1
+        # WebKit's programs (GNOME Web...) ended at once: their sandbox needs namespaces, which Android
+        # gives no app. And GTK 4 and WebKit drew through OpenGL, which without a GPU is the CPU's work
+        # done the long way: they draw with it directly.
+        export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS="${WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS:-1}" \
+            WEBKIT_DISABLE_COMPOSITING_MODE="${WEBKIT_DISABLE_COMPOSITING_MODE:-1}" GSK_RENDERER="${GSK_RENDERER:-cairo}"
         [ -n "$pulse" ] && export PULSE_SERVER="$pulse"
         # shellcheck disable=SC2046
         exec setsid dbus-launch --exit-with-session $(session_command)
