@@ -33,7 +33,8 @@ of a GitHub release from the section of its version here. Older versions are des
   starting any program in a directory failed with `ENOENT`, and AstroNvim's installations of parsers (`tree-sitter`)
   and language servers (Mason) all do that. The C library changes the directory of a program it starts
   with a system call of its own, which did not go through Cortex. The same is fixed for the files such a
-  program is started with, and for other programs that start theirs this way.
+  program is started with, and for other programs that start theirs this way. The installations need tools
+  that a new Cortex does not have yet: `sudo apt install build-essential curl unzip git npm python3-venv`.
 
 ### Added
 
@@ -42,7 +43,8 @@ of a GitHub release from the section of its version here. Older versions are des
 ### Changed
 
 - **Opening and closing files costs less.** Each `close()` went through a table of DNS connections that most
-  programs never have. The work Cortex adds to an `open()` and `close()` is about 45% less.
+  programs never have. The work Cortex adds to an `open()` and `close()` is more than 40% less. Looking at
+  a file (`stat`) costs up to 10% more, because of the hard links.
 
 ## 1.30.13 (2026-12-25)
 
