@@ -504,6 +504,19 @@ int accept(int sockfd, struct sockaddr *addr, socklen_t *addrlen) {
     return orig_accept4(sockfd, addr, addrlen, 0);
 }
 
+#if defined(__arm__)
+// 32-bit ARM's own calls for these are not on Android's list either. The SIGSYS handler makes them
+// again (sigsys_arm32_legacy), but a signal for each piece of data a program sends or receives is
+// slow: here they are the calls bionic makes from the start.
+ssize_t recv(int sockfd, void *buf, size_t len, int flags) {
+    return recvfrom(sockfd, buf, len, flags, NULL, NULL);
+}
+
+ssize_t send(int sockfd, const void *buf, size_t len, int flags) {
+    return sendto(sockfd, buf, len, flags, NULL, 0);
+}
+#endif
+
 #ifndef AF_NETLINK
 #define AF_NETLINK 16
 #endif

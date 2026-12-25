@@ -509,6 +509,31 @@ int is_selinux_enabled(void) { return 0; }
 // Android lacks (/etc/os-release) and showed Android's own label for the ones it has
 // (/etc/passwd). Ubuntu does not use SELinux, so its label is hidden altogether: `ls -l` looks as
 // on Ubuntu and cp/tar/rsync do not try to copy Android's labels.
+//
+// File capabilities (security.capability, what setcap writes) are the kernel's to give, and Android's
+// refuses an app. Root of Cortex has them recorded in an attribute of the app's own instead, as
+// chown() records owners: a package whose installation sets one ended with "Failed to set
+// capabilities on file: Operation not permitted" and stayed half installed (snapd). A program with
+// capabilities recorded gets none of them, but setcap, getcap and `setcap -r` answer as on Ubuntu.
+static const char k_caps_xattr[] = "security.capability";
+#define CORTEX_CAPS_XATTR "user.cortex.caps"
+
+static int is_caps_xattr(const char *name) {
+    return name != NULL && strcmp(name, k_caps_xattr) == 0;
+}
+
+// Whether a call of root's on name just failed because the kernel gives an app no capabilities
+static int caps_refused_root(const char *name) {
+    return is_caps_xattr(name) && (errno == EPERM || errno == EACCES) && ids_now()->e == 0;
+}
+
+// The answer to setting them, given the one to recording them: done, except that the kernel's own
+// answers to XATTR_CREATE and XATTR_REPLACE are kept. (No record on a file system without such
+// attributes, or for a file its owner may not write: done all the same, as chown() is.)
+static int caps_recorded(int ret) {
+    return ret != 0 && errno != EEXIST && errno != ENODATA ? 0 : ret;
+}
+
 ssize_t getxattr(const char *path, const char *name, void *value, size_t size) {
     static ssize_t (*orig_getxattr)(const char *, const char *, void *, size_t) = NULL;
     if (!orig_getxattr) orig_getxattr = (ssize_t (*)(const char *, const char *, void *, size_t))dlsym(RTLD_NEXT, "getxattr");
@@ -517,7 +542,10 @@ ssize_t getxattr(const char *path, const char *name, void *value, size_t size) {
         return -1;
     }
     char pbuf[PATH_MAX];
-    return orig_getxattr ? orig_getxattr(rewrite_path(path, pbuf, sizeof(pbuf)), name, value, size) : -1;
+    path = rewrite_path(path, pbuf, sizeof(pbuf));
+    ssize_t ret = orig_getxattr ? orig_getxattr(path, name, value, size) : -1;
+    if (ret < 0 && errno == ENODATA && is_caps_xattr(name)) ret = orig_getxattr(path, CORTEX_CAPS_XATTR, value, size);
+    return ret;
 }
 
 ssize_t lgetxattr(const char *path, const char *name, void *value, size_t size) {
@@ -528,7 +556,10 @@ ssize_t lgetxattr(const char *path, const char *name, void *value, size_t size) 
         return -1;
     }
     char pbuf[PATH_MAX];
-    return orig_lgetxattr ? orig_lgetxattr(rewrite_path(path, pbuf, sizeof(pbuf)), name, value, size) : -1;
+    path = rewrite_path(path, pbuf, sizeof(pbuf));
+    ssize_t ret = orig_lgetxattr ? orig_lgetxattr(path, name, value, size) : -1;
+    if (ret < 0 && errno == ENODATA && is_caps_xattr(name)) ret = orig_lgetxattr(path, CORTEX_CAPS_XATTR, value, size);
+    return ret;
 }
 
 ssize_t listxattr(const char *path, char *list, size_t size) {
@@ -554,7 +585,9 @@ ssize_t fgetxattr(int fd, const char *name, void *value, size_t size) {
         errno = ENODATA;
         return -1;
     }
-    return orig_fgetxattr ? orig_fgetxattr(fd, name, value, size) : -1;
+    ssize_t ret = orig_fgetxattr ? orig_fgetxattr(fd, name, value, size) : -1;
+    if (ret < 0 && errno == ENODATA && is_caps_xattr(name)) ret = orig_fgetxattr(fd, CORTEX_CAPS_XATTR, value, size);
+    return ret;
 }
 
 ssize_t flistxattr(int fd, char *list, size_t size) {
@@ -568,28 +601,80 @@ int setxattr(const char *path, const char *name, const void *value, size_t size,
     static int (*orig_setxattr)(const char *, const char *, const void *, size_t, int) = NULL;
     if (!orig_setxattr) orig_setxattr = (int (*)(const char *, const char *, const void *, size_t, int))dlsym(RTLD_NEXT, "setxattr");
     char pbuf[PATH_MAX];
-    return orig_setxattr ? orig_setxattr(rewrite_path(path, pbuf, sizeof(pbuf)), name, value, size, flags) : -1;
+    path = rewrite_path(path, pbuf, sizeof(pbuf));
+    int saved_errno = errno;
+    int ret = orig_setxattr ? orig_setxattr(path, name, value, size, flags) : -1;
+    if (ret != 0 && caps_refused_root(name)) {
+        ret = caps_recorded(orig_setxattr(path, CORTEX_CAPS_XATTR, value, size, flags));
+        if (ret == 0) errno = saved_errno;
+    }
+    return ret;
 }
 
 int lsetxattr(const char *path, const char *name, const void *value, size_t size, int flags) {
     static int (*orig_lsetxattr)(const char *, const char *, const void *, size_t, int) = NULL;
     if (!orig_lsetxattr) orig_lsetxattr = (int (*)(const char *, const char *, const void *, size_t, int))dlsym(RTLD_NEXT, "lsetxattr");
     char pbuf[PATH_MAX];
-    return orig_lsetxattr ? orig_lsetxattr(rewrite_path(path, pbuf, sizeof(pbuf)), name, value, size, flags) : -1;
+    path = rewrite_path(path, pbuf, sizeof(pbuf));
+    int saved_errno = errno;
+    int ret = orig_lsetxattr ? orig_lsetxattr(path, name, value, size, flags) : -1;
+    if (ret != 0 && caps_refused_root(name)) {
+        ret = caps_recorded(orig_lsetxattr(path, CORTEX_CAPS_XATTR, value, size, flags));
+        if (ret == 0) errno = saved_errno;
+    }
+    return ret;
+}
+
+int fsetxattr(int fd, const char *name, const void *value, size_t size, int flags) {
+    static int (*orig_fsetxattr)(int, const char *, const void *, size_t, int) = NULL;
+    if (!orig_fsetxattr) orig_fsetxattr = (int (*)(int, const char *, const void *, size_t, int))dlsym(RTLD_NEXT, "fsetxattr");
+    int saved_errno = errno;
+    int ret = orig_fsetxattr ? orig_fsetxattr(fd, name, value, size, flags) : -1;
+    if (ret != 0 && caps_refused_root(name)) {
+        ret = caps_recorded(orig_fsetxattr(fd, CORTEX_CAPS_XATTR, value, size, flags));
+        if (ret == 0) errno = saved_errno;
+    }
+    return ret;
 }
 
 int removexattr(const char *path, const char *name) {
     static int (*orig_removexattr)(const char *, const char *) = NULL;
     if (!orig_removexattr) orig_removexattr = (int (*)(const char *, const char *))dlsym(RTLD_NEXT, "removexattr");
     char pbuf[PATH_MAX];
-    return orig_removexattr ? orig_removexattr(rewrite_path(path, pbuf, sizeof(pbuf)), name) : -1;
+    path = rewrite_path(path, pbuf, sizeof(pbuf));
+    int saved_errno = errno;
+    int ret = orig_removexattr ? orig_removexattr(path, name) : -1;
+    if (ret != 0 && caps_refused_root(name)) {
+        ret = orig_removexattr(path, CORTEX_CAPS_XATTR);
+        if (ret == 0) errno = saved_errno;
+    }
+    return ret;
 }
 
 int lremovexattr(const char *path, const char *name) {
     static int (*orig_lremovexattr)(const char *, const char *) = NULL;
     if (!orig_lremovexattr) orig_lremovexattr = (int (*)(const char *, const char *))dlsym(RTLD_NEXT, "lremovexattr");
     char pbuf[PATH_MAX];
-    return orig_lremovexattr ? orig_lremovexattr(rewrite_path(path, pbuf, sizeof(pbuf)), name) : -1;
+    path = rewrite_path(path, pbuf, sizeof(pbuf));
+    int saved_errno = errno;
+    int ret = orig_lremovexattr ? orig_lremovexattr(path, name) : -1;
+    if (ret != 0 && caps_refused_root(name)) {
+        ret = orig_lremovexattr(path, CORTEX_CAPS_XATTR);
+        if (ret == 0) errno = saved_errno;
+    }
+    return ret;
+}
+
+int fremovexattr(int fd, const char *name) {
+    static int (*orig_fremovexattr)(int, const char *) = NULL;
+    if (!orig_fremovexattr) orig_fremovexattr = (int (*)(int, const char *))dlsym(RTLD_NEXT, "fremovexattr");
+    int saved_errno = errno;
+    int ret = orig_fremovexattr ? orig_fremovexattr(fd, name) : -1;
+    if (ret != 0 && caps_refused_root(name)) {
+        ret = orig_fremovexattr(fd, CORTEX_CAPS_XATTR);
+        if (ret == 0) errno = saved_errno;
+    }
+    return ret;
 }
 
 // Hook symlink

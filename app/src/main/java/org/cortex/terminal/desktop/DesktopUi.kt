@@ -21,6 +21,10 @@ object DesktopUi {
     const val INSTALL_DOWNLOAD_BYTES = 390_000_000L
     const val INSTALL_DISK_BYTES = 1_500_000_000L
 
+    /** The browser cortex-desktop installs: there is no Firefox for a 32-bit ARM system. */
+    internal fun browserName(is64Bit: Boolean = android.os.Process.is64Bit()): String =
+        if (is64Bit) "Firefox" else "GNOME Web"
+
     /** Asks whether to download the desktop (with about how much it takes), then installs it. */
     fun startInstall(activity: Activity, onStarted: () -> Unit) {
         AlertDialog.Builder(activity)
@@ -29,7 +33,8 @@ object DesktopUi {
                 activity.getString(
                     R.string.desktop_install_message,
                     Formatter.formatShortFileSize(activity, INSTALL_DOWNLOAD_BYTES),
-                    Formatter.formatShortFileSize(activity, INSTALL_DISK_BYTES)
+                    Formatter.formatShortFileSize(activity, INSTALL_DISK_BYTES),
+                    browserName()
                 )
             )
             .setPositiveButton(R.string.desktop_install_button) { _, _ ->

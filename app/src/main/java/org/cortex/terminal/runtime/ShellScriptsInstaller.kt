@@ -202,7 +202,8 @@ object ShellScriptsInstaller {
             // Opens links and files in Android apps through cortex-api; prints the link when that is
             // not possible (Cortex in the background, or no app for it). On the desktop (DISPLAY set) a
             // program of Ubuntu's own by the same name comes first: Firefox or Chromium installed there,
-            // xdg-utils' xdg-open, which then opens links in them.
+            // xdg-utils' xdg-open, which then opens links in them. Not Ubuntu's firefox and
+            // chromium-browser packages: scripts that only ask for a snap, which Android cannot run.
             val simpleXdgOpenScript = "#!/bin/sh\n" +
                 "name=\"\${0##*/}\"\n" +
                 "if [ -n \"\${DISPLAY:-}\" ]; then\n" +
@@ -210,7 +211,7 @@ object ShellScriptsInstaller {
                 "        real=\"\$(readlink -f \"\$dir/\$name\" 2>/dev/null)\"\n" +
                 "        case \"\$real\" in\n" +
                 "            \"\"|/usr/local/bin/*) ;;\n" +
-                "            *) if [ -x \"\$real\" ] && ! head -c 256 \"\$real\" | grep -q /usr/local/bin/xdg-open; then\n" +
+                "            *) if [ -x \"\$real\" ] && ! head -c 256 \"\$real\" | grep -q -e /usr/local/bin/xdg-open -e /snap/bin/; then\n" +
                 "                   exec \"\$real\" \"\$@\"\n" +
                 "               fi ;;\n" +
                 "        esac\n" +
@@ -396,6 +397,20 @@ object ShellScriptsInstaller {
                     if (wrapper.exists()) {
                         try { wrapper.delete() } catch (_: Exception) {}
                     }
+                }
+            }
+
+            // "login USER" as "su - USER", and swapon and swapoff that say why an app cannot use them
+            for ((name, asset, real) in listOf(
+                Triple("login", "login.sh", "/usr/bin/login"),
+                Triple("swapon", "swap.sh", "/usr/sbin/swapon"),
+                Triple("swapoff", "swap.sh", "/usr/sbin/swapoff")
+            )) {
+                try {
+                    val fallback = "#!/bin/sh\nexec $real \"\$@\"\n"
+                    FileInstaller.install(File(localBin, name), loadAssetScript(context, asset, fallback), 493)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Skipping $name install: ${e.message}")
                 }
             }
 

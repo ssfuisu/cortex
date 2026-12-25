@@ -115,8 +115,10 @@ static int is_sigsys_synthetic_success_syscall(int sys_nr) {
 // makes their newer forms instead (Android's list is the calls bionic makes, plus a few). The SIGSYS
 // handler answered them with ENOSYS: on an armeabi-v7a phone chmod(), rmdir(), link(), symlink(),
 // chown() and lchown() failed ("chmod 0700 of directory /var/lib/apt/lists/partial failed ... (38:
-// Function not implemented)" from apt), and so did send(), recv() and getpgrp(). Each is made again
-// as the call bionic makes for it, with the same arguments. The numbers are ARM EABI's (nr), the call
+// Function not implemented)" from apt), and so did send(), recv(), getpgrp() and ftruncate(): the
+// desktop's picture loader (glycin) gives a shared memory file its size with it and died, and every
+// program that waited for its first icon waited for ever (a black desktop). Each is made again as the
+// call bionic makes for it, with the same arguments. The numbers are ARM EABI's (nr), the call
 // made is the one of the library's own architecture, so the mapping is tested on any. LONG_MIN for a
 // call that is not one of them; else what the call answered, a negative errno for a failure.
 __attribute__((unused)) static long sigsys_arm32_legacy(int nr, long a0, long a1, long a2, long a3) {
@@ -137,6 +139,13 @@ __attribute__((unused)) static long sigsys_arm32_legacy(int nr, long a0, long a1
         a1 = (a1 & 0xffff) == 0xffff ? -1L : (a1 & 0xffff);
         a2 = (a2 & 0xffff) == 0xffff ? -1L : (a2 & 0xffff);
         r = cortex_libc_syscall(SYS_fchownat, AT_FDCWD, a0, a1, a2, nr == 16 ? AT_SYMLINK_NOFOLLOW : 0);
+        break;
+    case 93: // ftruncate(fd, length): bionic makes ftruncate64, whose length is a pair of registers
+#if defined(SYS_ftruncate64) && defined(__arm__)
+        r = cortex_libc_syscall(SYS_ftruncate64, a0, 0, a1, a1 < 0 ? -1L : 0L);
+#else
+        r = cortex_libc_syscall(SYS_ftruncate, a0, a1);
+#endif
         break;
     case 198: // lchown32(path, uid, gid)
     case 212: // chown32(path, uid, gid)

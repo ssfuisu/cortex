@@ -1609,7 +1609,10 @@ object BootstrapManager {
                 "export PATH\n" +
                 "# The desktop (cortex-desktop): programs started from the terminal open on it while it runs\n" +
                 "if [ -z \"\${DISPLAY:-}\" ] && [ -S /tmp/.cortex-desktop/vnc.sock ] && [ -r /tmp/.cortex-desktop/display ]; then\n" +
-                "    export DISPLAY=\":\$(cat /tmp/.cortex-desktop/display)\"\n" +
+                "    export DISPLAY=\":\$(cat /tmp/.cortex-desktop/display)\" NO_AT_BRIDGE=1\n" +
+                "    # as cortex-desktop sets them: no namespaces for WebKit's sandbox, no GPU\n" +
+                "    export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=\"\${WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS:-1}\"\n" +
+                "    export WEBKIT_DISABLE_COMPOSITING_MODE=\"\${WEBKIT_DISABLE_COMPOSITING_MODE:-1}\" GSK_RENDERER=\"\${GSK_RENDERER:-cairo}\"\n" +
                 "fi\n" +
                 "if [ -z \"\${PULSE_SERVER:-}\" ]; then\n" +
                 "    if [ ! -S /tmp/.cortex-desktop/pulse.sock ] && command -v pulseaudio >/dev/null 2>&1 && [ -x /usr/local/bin/cortex-audio ]; then\n" +

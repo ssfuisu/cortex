@@ -91,6 +91,9 @@ class ShellScriptsInstallerTest {
         assertTrue(sudoFile.readText().contains("exec /usr/local/bin/su \"\$@\""))
         assertTrue("root wrapper must be installed when su exists", rootCmdFile.exists())
         assertTrue(rootCmdFile.readText().contains("exec /usr/local/bin/su \"\$@\""))
+        assertTrue(File(localBin, "login").readText().contains("/usr/bin/login"))
+        assertTrue(File(localBin, "swapon").readText().contains("/usr/sbin/swapon"))
+        assertTrue(File(localBin, "swapoff").readText().contains("/usr/sbin/swapoff"))
     }
 
     @Test
