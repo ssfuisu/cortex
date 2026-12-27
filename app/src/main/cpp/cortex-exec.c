@@ -473,16 +473,21 @@ static const char *cx_map(const char *path, char *buf, uword cap) {
     if (cx_in_root(path)) return path;
     uword al = path[1] == 'd' ? cx_alias_len(path) : 0;
     const char *rest = path;
+    uword tmp = 0;
     if (al) {
         rest = path + al;
+    } else if (cx_starts(path, "/dev/shm") && (path[8] == '/' || path[8] == '\0')) {
+        rest = path + 4; // the rootfs's /tmp/shm, as for every other program: Android has no /dev/shm
+        tmp = 4;
     } else if (path[1] != '\0' && cx_is_host_path(path)) {
         return path;
     }
     if (path[1] == '\0') rest = "";
     uword n = c_strlen(rest);
-    if (rl + n + 1 > cap) return 0;
+    if (rl + tmp + n + 1 > cap) return 0;
     memcpy(buf, g_cx_root, rl);
-    memcpy(buf + rl, rest, n + 1);
+    memcpy(buf + rl, "/tmp", tmp);
+    memcpy(buf + rl + tmp, rest, n + 1);
     return buf;
 }
 
@@ -549,7 +554,7 @@ static long cx_exec(const char *path, char *const argv[], char *const envp[]) {
 
     uword plen = c_strlen(path);
     if (plen >= 4096) return -CX_ENAMETOOLONG;
-    char mapped_buf[g_cx_root_len + plen + 2];
+    char mapped_buf[g_cx_root_len + plen + 6]; // "/dev/shm/x" is "/tmp/shm/x" in it
     const char *p = path;
     if (path[0] == '/') {
         p = cx_map(path, mapped_buf, sizeof(mapped_buf));
@@ -877,6 +882,8 @@ static void cx_patch_exec_sites(const char *path, uword bias, uword pagesz, uwor
 #define CX_ENAMETOOLONG_ERR 36
 #define CX_ENOSYS 38
 
+#include "refused_calls.h"
+
 static int g_cx_paths; // the program's calls were patched: its paths are translated
 static char g_cx_exe[4096]; // the program's file with links followed, as /proc/self/exe names it
 
@@ -909,12 +916,12 @@ static int cx_blocked(long nr) {
 }
 
 // The calls cx_sys_handler takes: those with a path, the two that answer with one (getcwd,
-// readlinkat), the two that start programs, the blocked ones, and those about the program's ids and
-// the owners of files (fchown, fstat)
+// readlinkat), the two that start programs, the blocked and refused ones, accept, and those about the
+// program's ids and the owners of files (fchown, fstat)
 static int cx_handled(long nr) {
     return cx_path_args(nr) || nr == SYS_getcwd || nr == SYS_readlinkat || nr == SYS_execve ||
-           nr == SYS_execveat || cx_blocked(nr) || nr == 200 || nr == 203 || nr == 55 || nr == SYS_fstat ||
-           sid_is_id_call(nr);
+           nr == SYS_execveat || cx_blocked(nr) || android_refused_call(nr) || nr == CORTEX_NR_ACCEPT ||
+           nr == 200 || nr == 203 || nr == 55 || nr == SYS_fstat || sid_is_id_call(nr);
 }
 
 static int cx_is_self_exe(const char *p) {
@@ -1034,6 +1041,9 @@ long cx_sys_handler(long a0, long a1, long a2, long a3, long a4, long a5, long n
     if (sid_is_id_call(nr)) return sid_call(&g_cx_ids, nr, a0, a1, a2);
     long a[6] = { a0, a1, a2, a3, a4, a5 };
     if (!g_cx_paths || g_cx_root_len == 0) return sc6(nr, a0, a1, a2, a3, a4, a5);
+    long refused = android_refused_call(nr);
+    if (refused) return sc6(CORTEX_NR_PRCTL, CORTEX_PR_GET_SECCOMP, 0, 0, 0, 0, 0) == 0 ? sc6(nr, a0, a1, a2, a3, a4, a5) : refused;
+    if (nr == CORTEX_NR_ACCEPT) return sc6(CORTEX_NR_ACCEPT4, a0, a1, a2, 0, 0, 0);
     if (nr == 200 || nr == 203) return cx_sock_call(nr, a0, (const unsigned char *)a1, a2);
     if (nr == SYS_fstat || nr == 55) return cx_owned_call(nr, a);
 

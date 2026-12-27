@@ -215,6 +215,23 @@ static const char *rewrite_path_in_root(const char *path, char *buffer, size_t b
     return rewrite_path_in_root_checked(path, buffer, bufsize);
 }
 
+// The rootfs's /dev/shm (/tmp/shm), made at a process's first use of it when it is not there: "rm -rf
+// /tmp/*" takes it away, and a program that finds none stops (Chromium, "Creating shared memory in
+// /dev/shm/... failed"). dir is a path in it, or itself.
+static void dev_shm_make(const char *dir) {
+    static int looked = 0;
+    if (__atomic_exchange_n(&looked, 1, __ATOMIC_RELAXED)) return;
+    size_t n = g_cortex_root_len + 8;
+    char shm[PATH_MAX];
+    if (g_cortex_root_len == 0 || n >= sizeof(shm)) return;
+    memcpy(shm, dir, n);
+    shm[n] = '\0';
+    int saved_errno = errno;
+    if (cortex_libc_syscall(SYS_mkdirat, AT_FDCWD, shm, 01777) == 0)
+        cortex_libc_syscall(SYS_fchmodat, AT_FDCWD, shm, 01777, 0);
+    errno = saved_errno;
+}
+
 static const char *rewrite_path_in_root_checked(const char *path, char *buffer, size_t bufsize) {
 
     // Strip multiple redundant leading slashes: //foo -> /foo
@@ -258,6 +275,7 @@ static const char *rewrite_path_in_root_checked(const char *path, char *buffer, 
         if (g_cortex_root_len + 8 + strlen(path + 8) >= bufsize) return cortex_too_long_path();
         size_t n = cortex_append(buffer, bufsize, 0, g_cortex_root, g_cortex_root_len);
         n = cortex_append(buffer, bufsize, n, "/tmp/shm", 8);
+        dev_shm_make(buffer);
         cortex_append(buffer, bufsize, n, path + 8, strlen(path + 8));
         return buffer;
     }

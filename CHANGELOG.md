@@ -4,6 +4,33 @@ What changed in each version of Cortex Terminal, newest first. The release workf
 of a GitHub release from the section of its version here. Older versions are described on the
 [GitHub releases](https://github.com/ssfuisu/cortex/releases) page.
 
+## 1.40.2 (2026-12-27)
+
+### Fixed
+
+- **`cortex-backup` installs the packages again** (#131). As your own user, `cortex-backup restore` and
+  `cortex-backup packages` put the files back and then stopped with "requested operation requires
+  superuser privilege". They now run `apt` with `sudo`. A backup can also be written into a folder that is
+  part of it, such as `cortex-backup -o ~/backup.tar.gz`, and a file that a program changes during the
+  backup no longer stops it.
+- **TypeScript 7 runs** (#132). Its compiler, a Go program, asks for `fanotify` when it starts, and Android ends
+  a program that makes that system call (`SIGSYS: bad system call`). Go programs and static C, C++
+  and Rust programs on 64-bit phones now get an error for the calls that Android refuses, as other programs
+  already did, and go on without them. `accept()` is made as `accept4()`, the only one of the two that
+  Android allows.
+- **Chromium's headless shell runs again on phones** (#134), with Playwright too. Chromium 161 opens its
+  shared memory a second time, read-only. Since 1.40.1 Cortex gave it a descriptor that can also write
+  where Android refuses this, and Chromium stopped with `SIGTRAP`. It is told of the refusal now and
+  uses a file in `/dev/shm`. If `/dev/shm` is missing, because `/tmp` was emptied, it is made again
+  when a program first uses it. Static programs find `/dev/shm` as well.
+
+### Added
+
+- **`cortex-backup create --include PATH`** (#133) saves other paths with your home directory, for example
+  `cortex-backup create --include /usr/local --include /opt`. `restore` lists them before it asks and puts
+  them back with their owners. Without the option a backup holds what it did before. The help and the end
+  of each backup now say that other paths are not saved.
+
 ## 1.40.1 (2026-12-25)
 
 ### Fixed

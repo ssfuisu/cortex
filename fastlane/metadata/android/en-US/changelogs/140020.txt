@@ -1,0 +1,2 @@
+Fixed: cortex-backup installs the packages of a backup again. TypeScript 7 and other Go programs that ask for a system call Android refuses no longer stop. Chromium's headless shell runs again on phones, also with Playwright.
+New: cortex-backup create --include PATH saves other folders too, such as /usr/local and /opt.

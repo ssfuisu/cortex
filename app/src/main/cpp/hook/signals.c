@@ -32,6 +32,17 @@ static void cortex_sigsys_handler(int sig, siginfo_t *info, void *ctx) {
     int sys_nr = info->si_syscall;
     long ret_val = is_sigsys_synthetic_success_syscall(sys_nr) ? 0 : -ENOSYS;
     int emulated = 0;
+#if defined(__aarch64__)
+    // accept() of a program that makes the call itself (accept() here is accept4() already): Android
+    // only knows accept4()
+    if (sys_nr == 202) {
+        int saved_errno = errno;
+        long r = cortex_libc_syscall(SYS_accept4, uctx->uc_mcontext.regs[0], uctx->uc_mcontext.regs[1], uctx->uc_mcontext.regs[2], 0);
+        ret_val = r < 0 ? -(long)errno : r;
+        errno = saved_errno;
+        emulated = 1;
+    }
+#endif
 #if defined(__arm__)
     // The older calls of 32-bit ARM that Android refuses an app, made again as bionic makes them
     {

@@ -794,13 +794,25 @@ cat > "$BK_BIN/dpkg" <<'EOS'
 EOS
 cat > "$BK_BIN/apt-get" <<'EOS'
 #!/bin/bash
+[ "$(id -u)" = 0 ] || { echo "dpkg: error: requested operation requires superuser privilege" >&2; exit 100; }
 echo "apt-get $*" >> "$BK_APT_LOG"
 # A package that is gone from the archive makes an install of several fail
 [ "$1" = install ] && for a in "$@"; do [ "$a" = brokenpkg ] && exit 100; done
 exit 0
 EOS
+# As in Cortex: your own user (1000), and sudo, which runs a command as root. dpkg wants to be root (#131)
+cat > "$BK_BIN/id" <<'EOS'
+#!/bin/bash
+[ "$1" = -u ] && { echo "${BK_UID:-1000}"; exit 0; }
+exec /usr/bin/id "$@"
+EOS
+cat > "$BK_BIN/sudo" <<'EOS'
+#!/bin/bash
+echo "sudo $1" >> "$BK_SUDO_LOG"
+BK_UID=0 exec "$@"
+EOS
 chmod +x "$BK_BIN"/*
-export BK_APT_LOG
+export BK_APT_LOG BK_SUDO_LOG="$TEST_TMP/bk_sudo.log"
 mkdir -p "$BK_ROOT/etc/apt/sources.list.d" "$BK_ROOT/etc/apt/keyrings"
 echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" > "$BK_ROOT/etc/apt/sources.list.d/nodesource.list"
 echo "key" > "$BK_ROOT/etc/apt/keyrings/nodesource.gpg"
@@ -813,12 +825,18 @@ else
     fail "cortex-backup.sh failed bash -n syntax check"
 fi
 
-CORTEX_BACKUP_DIR="$BK_OUT" backup create >/dev/null 2>&1
+BK_CREATE_OUT="$(CORTEX_BACKUP_DIR="$BK_OUT" backup create 2>&1)"
 BK_FILE="$(ls "$BK_OUT"/cortex-backup-*.tar.gz 2>/dev/null | head -n 1)"
 if [ -n "$BK_FILE" ] && tar -tzf "$BK_FILE" | grep -q '^home/proj/a.txt$' && tar -tzf "$BK_FILE" | grep -q '^root/r.txt$'; then
     pass "cortex-backup creates an archive with home/ and root/"
 else
     fail "cortex-backup did not create the expected archive"
+fi
+if grep -q "Saved: /home /root. Other paths are not saved (such as /usr/local, /opt and /etc); add them with --include PATH" <<< "$BK_CREATE_OUT" &&
+   backup help | grep -q "Other paths are NOT saved" && ! tar -tzf "$BK_FILE" | grep -v -e '^home/' -e '^root/' | grep -q .; then
+    pass "cortex-backup saves nothing else, and says so after the backup and in its help (#133)"
+else
+    fail "cortex-backup did not say what it saved: $BK_CREATE_OUT"
 fi
 if [ -n "$BK_FILE" ] && ! tar -tzf "$BK_FILE" | grep -q -e '\.cache' -e 'storage'; then
     pass "cortex-backup leaves caches and the storage link out"
@@ -856,6 +874,18 @@ if [ "$(cat "$BK_APT_LOG")" = "$BK_EXPECTED" ] && echo "$BK_RESTORE_OUT" | grep 
     pass "restore installs the missing packages, one by one when one is gone, and says which failed"
 else
     fail "restore installed: $(cat "$BK_APT_LOG" | tr '\n' ';') output: $BK_RESTORE_OUT"
+fi
+if [ "$(grep -c 'sudo apt-get' "$BK_SUDO_LOG")" = 5 ] && ! grep -q "requires superuser" <<< "$BK_RESTORE_OUT"; then
+    pass "restore installs the packages with sudo as your own user (#131)"
+else
+    fail "restore ran apt without sudo: $(tr '\n' ';' < "$BK_SUDO_LOG") output: $BK_RESTORE_OUT"
+fi
+: > "$BK_SUDO_LOG"
+: > "$BK_APT_LOG"
+if BK_UID=0 backup packages --yes >/dev/null 2>&1; [ ! -s "$BK_SUDO_LOG" ] && grep -q "apt-get install -y nodejs" "$BK_APT_LOG"; then
+    pass "and as root without it"
+else
+    fail "cortex-backup packages as root: sudo: $(cat "$BK_SUDO_LOG") apt: $(cat "$BK_APT_LOG")"
 fi
 if [ -f "$BK_ROOT/etc/apt/sources.list.d/nodesource.list" ] && [ -f "$BK_ROOT/etc/apt/keyrings/nodesource.gpg" ] &&
    [ "$(cat "$BK_ROOT/etc/apt/sources.list.d/ubuntu.sources")" = "Types: deb # changed" ]; then
@@ -898,6 +928,76 @@ if ! CORTEX_ROOT="$BK_ROOT" bash "$BACKUP_SH" restore "$TEST_TMP/foreign.tar.gz"
     pass "cortex-backup restore refuses foreign and path-traversal archives"
 else
     fail "cortex-backup restore accepted an unsafe archive"
+fi
+
+# --include PATH (#133)
+mkdir -p "$BK_ROOT/usr/local/go/bin" "$BK_ROOT/opt/my app" "$BK_ROOT/opt/Müzik [x]" "$BK_ROOT/etc/nginx" "$BK_ROOT/usr/bin" "$BK_ROOT/var/lib/dpkg"
+echo go > "$BK_ROOT/usr/local/go/bin/go"
+chmod 750 "$BK_ROOT/usr/local/go/bin/go"
+ln -s go/bin/go "$BK_ROOT/usr/local/link"
+echo app > "$BK_ROOT/opt/my app/run"
+echo ses > "$BK_ROOT/opt/Müzik [x]/ses"
+echo mine > "$BK_ROOT/etc/nginx/nginx.conf"
+echo other > "$BK_ROOT/etc/other.conf"
+BK_INC="$BK_ROOT/opt/inc.tar.gz" # in a folder that is saved
+if BK_CREATE_OUT="$(backup create -o "$BK_INC" --include /usr/local/ --include=/opt --include "/opt/my app" --include /etc/apt/../nginx/nginx.conf --include "$BK_ROOT/opt" 2>&1)" &&
+   [ "$(tar -xzOf "$BK_INC" home/.cortex/backup/include.list)" = "$(printf 'usr/local\nopt\netc/nginx/nginx.conf')" ] &&
+   grep -q "Saved: /home /root /usr/local /opt /etc/nginx/nginx.conf. Other paths are not saved; add" <<< "$BK_CREATE_OUT" &&
+   ! tar -tzf "$BK_INC" | grep -q -e "inc.tar.gz" -e other.conf; then
+    pass "cortex-backup create --include saves other paths too, each once"
+else
+    fail "cortex-backup create --include: $BK_CREATE_OUT"
+fi
+rm -rf "$BK_ROOT/usr/local" "$BK_ROOT/opt/my app" "$BK_ROOT/opt/Müzik [x]"
+echo default > "$BK_ROOT/etc/nginx/nginx.conf"
+echo changed > "$BK_ROOT/home/proj/a.txt"
+: > "$BK_SUDO_LOG"
+BK_ASK_OUT="$(echo n | backup restore "$BK_INC" --no-packages 2>&1)"
+if grep -qx '  /usr/local' <<< "$BK_ASK_OUT" && grep -qx '  /etc/nginx/nginx.conf' <<< "$BK_ASK_OUT" &&
+   [ ! -e "$BK_ROOT/usr/local" ] && [ "$(cat "$BK_ROOT/etc/nginx/nginx.conf")" = default ]; then
+    pass "restore names the --include paths before it asks, and leaves them alone after a no"
+else
+    fail "restore of a backup with --include asked: $BK_ASK_OUT"
+fi
+if BK_RESTORE_OUT="$(backup restore "$BK_INC" --yes --no-packages 2>&1)" &&
+   [ "$(cat "$BK_ROOT/usr/local/link")" = go ] && [ "$(stat -c %a "$BK_ROOT/usr/local/go/bin/go")" = 750 ] &&
+   [ "$(cat "$BK_ROOT/opt/my app/run")" = app ] && [ "$(cat "$BK_ROOT/opt/Müzik [x]/ses")" = ses ] &&
+   [ "$(cat "$BK_ROOT/etc/nginx/nginx.conf")" = mine ] && [ "$(cat "$BK_ROOT/home/proj/a.txt")" = hello ] &&
+   [ "$(cat "$BK_SUDO_LOG")" = "sudo tar" ]; then
+    pass "restore puts the --include paths back, as root"
+else
+    fail "restore of a backup with --include: $BK_RESTORE_OUT"
+fi
+BK_BAD=""
+for bk_path in / /usr /usr/bin /etc/.. /home/proj /root /proc /tmp/x /dev/shm /sdcard/Music /var/lib/dpkg /not/there "" "$BK_ROOT"; do
+    backup create -o "$BK_OUT/bad.tar.gz" --include "$bk_path" >/dev/null 2>&1 && BK_BAD="$BK_BAD $bk_path"
+    [ -e "$BK_OUT/bad.tar.gz" ] && BK_BAD="$BK_BAD ($bk_path wrote a file)"
+done
+if [ -z "$BK_BAD" ]; then
+    pass "--include refuses the system's own folders, Android's, and what is not there"
+else
+    fail "--include accepted$BK_BAD"
+fi
+# A list in the archive does not open the system's folders, nor what the list does not name
+mkdir -p "$EVIL_DIR/home/.cortex/backup" "$EVIL_DIR/usr/bin" "$EVIL_DIR/opt" "$EVIL_DIR/etc"
+echo pwn > "$EVIL_DIR/usr/bin/evil"
+echo pwn > "$EVIL_DIR/etc/evil"
+echo x > "$EVIL_DIR/opt/x"
+echo usr > "$EVIL_DIR/home/.cortex/backup/include.list"
+tar -C "$EVIL_DIR" -czf "$TEST_TMP/evil-usr.tar.gz" home usr
+echo opt > "$EVIL_DIR/home/.cortex/backup/include.list"
+tar -C "$EVIL_DIR" -czf "$TEST_TMP/evil-etc.tar.gz" home opt etc
+if ! backup restore "$TEST_TMP/evil-usr.tar.gz" --yes >/dev/null 2>&1 && ! backup restore "$TEST_TMP/evil-etc.tar.gz" --yes >/dev/null 2>&1 &&
+   [ ! -e "$BK_ROOT/usr/bin/evil" ] && [ ! -e "$BK_ROOT/etc/evil" ] && [ ! -e "$BK_ROOT/opt/x" ]; then
+    pass "restore refuses paths that --include would not take or the backup does not name"
+else
+    fail "restore took a path it must not"
+fi
+# The next backup without --include has no list
+if backup create -o "$BK_OUT/plain.tar.gz" >/dev/null 2>&1 && ! tar -tzf "$BK_OUT/plain.tar.gz" | grep -q -e include.list -e '^opt'; then
+    pass "a later backup without --include is only the home directory again"
+else
+    fail "a backup without --include kept the list"
 fi
 
 if ! CORTEX_ROOT="$BK_ROOT" bash "$BACKUP_SH" create -o "$BK_FILE" >/dev/null 2>&1; then
