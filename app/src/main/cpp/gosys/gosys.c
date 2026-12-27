@@ -12,6 +12,7 @@
 // the program the paths it expects from getcwd and /proc/self/exe, and starts Ubuntu programs
 // through the rootfs's dynamic linker and env, which then go through the hook.
 
+#include "../refused_calls.h"
 #include "gosys_abi.h"
 
 typedef int64_t i64;
@@ -911,6 +912,13 @@ static i64 handle(const struct gosys_hdr *h, u32 *held, i64 nr, i64 a0, i64 a1, 
         } else {
             return -38; // -ENOSYS
         }
+    }
+    // The older ones that no app may make. TypeScript 7's tsc asks for fanotify when it starts (#132)
+    i64 refused = android_refused_call(nr);
+    if (refused && rewriting(h) && sc(CORTEX_NR_PRCTL, CORTEX_PR_GET_SECCOMP, 0, 0, 0, 0, 0) != 0) return refused;
+    if (nr == CORTEX_NR_ACCEPT && rewriting(h)) {
+        nr = CORTEX_NR_ACCEPT4;
+        a3 = 0;
     }
     i64 a[6] = { a0, a1, a2, a3, a4, a5 };
     switch (nr) {

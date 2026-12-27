@@ -2530,6 +2530,21 @@ int main(void) {
     struct stat st;
     fstat(f, &st);
     printf("truncated %d\n", (int)st.st_size);
+    // Chromium's shared memory (#134): sealed for good and writable, a read-only descriptor of it
+    // cannot be had, and the program is told so
+    fcntl(f, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW);
+    write(f, "hello", 5);
+    int g = memfd_create("s", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    write(g, "hello", 5);
+    fcntl(g, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW);
+    snprintf(p, sizeof(p), "/proc/self/fd/%d", g); try("sealed", open(p, O_RDONLY));
+    fcntl(g, F_ADD_SEALS, F_SEAL_SEAL);
+    try("for good", open(p, O_RDONLY | O_CLOEXEC));
+    try("to write", open(p, O_RDWR));
+    g = memfd_create("w", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    write(g, "hello", 5);
+    fcntl(g, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL);
+    snprintf(p, sizeof(p), "/proc/self/fd/%d", g); try("not writable", open(p, O_RDONLY));
     return 0;
 }
 EOC
@@ -2538,7 +2553,11 @@ pid ok 5 hello cloexec=0
 dev ok 5 hello cloexec=0
 fopen hello
 closed No such file or directory -1  cloexec=-1
-truncated 0"
+truncated 0
+sealed ok 5 hello cloexec=0
+for good Permission denied -1  cloexec=-1
+to write ok 5 hello cloexec=0
+not writable ok 5 hello cloexec=0"
 memfd_out() { # the libraries to preload
   (cd "$work" && env -i CORTEX_ROOT="$work/root" timeout 60 qemu-aarch64 "$cross/ld-linux-aarch64.so.1" --preload "$1" --library-path "$cross" \
     "$work/memfd_again" 2>&1 | grep -v "cannot be preloaded")
@@ -2975,6 +2994,79 @@ done
 check "a program without a C library is told that it is root (#126)" test "$(ids_static uid)" = 0
 check "or the user it was started as" test "$(ids_static uid CORTEX_IDS=1000,1000,1000:1000,1000,1000:1000,27)" = 1000
 check "or the app's own, in a shell without the fake root" test "$(ids_static uid CORTEX_IDS=10234,10234,10234:10234,10234,10234)" = 10234
+
+# Android ends a program that makes a call its apps may not make (SIGSYS). In a dynamic program the hook
+# handles that signal; a static one never makes the call (#132). What Linux would answer is in the
+# comments: the arguments are wrong on purpose. accept() is made as accept4(), and /dev/shm, which
+# Android does not have, is the rootfs's.
+echo "== calls that Android refuses, in a static program"
+cat > "$work/refused.c" <<'EOC'
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/un.h>
+#include <unistd.h>
+static void say(const char *what, long r) { printf("%s %s\n", what, r < 0 ? strerror(errno) : "ok"); }
+int main(void) {
+    say("fanotify_init", syscall(SYS_fanotify_init, ~0u, 0)); // EINVAL (root)
+    say("swapon", syscall(SYS_swapon, "/none", ~0));          // EINVAL (root)
+    say("mq_unlink", syscall(SYS_mq_unlink, "none"));         // ENOENT
+    say("shmget", syscall(SYS_shmget, 0, 0, 0));              // EINVAL
+    say("keyctl", syscall(SYS_keyctl, ~0, 0, 0));             // EOPNOTSUPP
+    struct sockaddr_un a = {AF_UNIX, "/tmp/refused.sock"};
+    int s = socket(AF_UNIX, SOCK_STREAM, 0), c = socket(AF_UNIX, SOCK_STREAM, 0);
+    unlink(a.sun_path);
+    if (bind(s, (void *)&a, sizeof(a)) || listen(s, 1) || connect(c, (void *)&a, sizeof(a)) || write(c, "hi", 2) != 2) say("socket", -1);
+    char b[3] = "";
+    int r = syscall(SYS_accept, s, NULL, NULL);
+    say("accept", r);
+    if (r >= 0 && read(r, b, 2) == 2) puts(b);
+    struct stat st;
+    mkdir("/tmp/shm", 01777);
+    say("/dev/shm", open("/dev/shm/refused", O_CREAT | O_RDWR, 0600));
+    say("is /tmp/shm", stat("/tmp/shm/refused", &st));
+    return 0;
+}
+EOC
+aarch64-linux-gnu-gcc -O2 -w -static -o "$idroot/usr/bin/refused" "$work/refused.c" || bad "refused did not build"
+mkdir -p "$idroot/tmp" && chmod 1777 "$idroot/tmp"
+want="fanotify_init Operation not permitted
+swapon Operation not permitted
+mq_unlink Function not implemented
+shmget Function not implemented
+keyctl Function not implemented
+accept ok
+hi
+/dev/shm ok
+is /tmp/shm ok"
+out=$(ids_static refused)
+check "a static program is told that a call Android refuses is not there (#132)" test "$out" = "$want"
+[ "$out" = "$want" ] || diff <(echo "$want") <(echo "$out") | sed 's/^/        /' | head -20
+# /dev/shm is made again after "rm -rf /tmp/*", at a dynamic program's first use of it (#134)
+cat > "$work/shm_made.c" <<'EOC'
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+int main(void) {
+    struct stat st;
+    int fd = open("/dev/shm/.made", O_CREAT | O_EXCL | O_RDWR, 0600);
+    printf("%s ", fd < 0 ? strerror(errno) : "ok");
+    puts(stat("/tmp/shm/.made", &st) == 0 && stat("/dev/shm", &st) == 0 && (st.st_mode & 07777) == 01777 ? "01777" : "no");
+    return 0;
+}
+EOC
+aarch64-linux-gnu-gcc -O2 -w -o "$idroot/usr/bin/shm_made" "$work/shm_made.c" || bad "shm_made did not build"
+rm -rf "$idroot/tmp/shm"
+out=$(ids_dynamic shm_made)
+check "/dev/shm is made when it is missing (#134)" test "$out" = "ok 01777"
+[ "$out" = "ok 01777" ] || echo "        $out"
 
 echo
 echo "$passed passed, $failed failed"

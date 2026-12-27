@@ -25,4 +25,5 @@ exec-own-env=hello argc=2 argv0=/usr/bin/hello [ownenv] root=set os=PRETTY_NAME=
 exec-dir=hello argc=1 argv0=/usr/bin/hello root=set os=PRETTY_NAME="Fake Ubuntu 26.04" exit=3
 exec-sh=from-sh exit=4
 exec-missing=true
+refused-calls=1 38 38
 exec-host=""

@@ -122,7 +122,7 @@ cortex-desktop install xfce                           # optional desktop, also f
 - `apt` with Ubuntu's archive, signed packages and the fastest mirror picked once
 - `build-essential` and `-dev` packages, static linking, OpenJDK, Python, Node.js, Go, Rust
 - Starts as `cortex@localhost` with passwordless `sudo`; `tsu` accesses Android phone root separately without colliding with Ubuntu `sudo`/`su`
-- `cortex-backup` saves `~` and the list of installed packages, `restore` reinstalls them
+- `cortex-backup` saves `~` and the list of installed packages (`--include /opt` other folders too), `restore` brings them back
 
 </td>
 <td width="50%" valign="top">

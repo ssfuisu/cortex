@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 )
 
 func show(key string, v interface{}, err error) {
@@ -265,6 +266,14 @@ func main() {
 
 	_, err = exec.Command("/usr/bin/not-a-program").Output()
 	show("exec-missing", err != nil, nil)
+
+	// Calls that Android lets no app make (it ends the program: SIGSYS) are answered instead (#132).
+	// Linux would say EINVAL to the first and the last, and ENOENT to the second.
+	mq := []byte("none\x00")
+	_, _, e1 := syscall.Syscall(262, ^uintptr(0), 0, 0)                     // fanotify_init
+	_, _, e2 := syscall.Syscall(181, uintptr(unsafe.Pointer(&mq[0])), 0, 0) // mq_unlink
+	_, _, e3 := syscall.Syscall(194, 0, 0, 0)                               // shmget
+	show("refused-calls", fmt.Sprintf("%d %d %d", int(e1), int(e2), int(e3)), nil)
 
 	// A program of Android's is started as it is, without the hook in its environment
 	if host := os.Getenv("GOTEST_HOST_PROGRAM"); host != "" {

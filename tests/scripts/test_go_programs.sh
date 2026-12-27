@@ -39,6 +39,11 @@ ensure_binfmt() {
   if [ ! -e /proc/sys/fs/binfmt_misc/register ]; then
     $SUDO mount -t binfmt_misc none /proc/sys/fs/binfmt_misc 2>/dev/null || return 1
   fi
+  # The registration of Ubuntu's package keeps argv[0], which a program started by the runner needs
+  if [ -r /usr/lib/binfmt.d/qemu-aarch64.conf ]; then
+    $SUDO tee /proc/sys/fs/binfmt_misc/register < /usr/lib/binfmt.d/qemu-aarch64.conf >/dev/null 2>&1
+    [ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ] && return 0
+  fi
   local q
   q=$(command -v qemu-aarch64)
   printf ':qemu-aarch64:M::\\x7fELF\\x02\\x01\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x02\\x00\\xb7\\x00:\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\x00\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xfe\\xff\\xff\\xff:%s:\n' "$q" \
@@ -410,6 +415,24 @@ if aarch64-linux-gnu-gcc $runner_flags -w -o "$idroot/libcortex-exec.so" "$here/
 0 0
 1000 1000
 1000 1000" ] || echo "$out" | sed 's/^/        /'
+  # and one in /dev/shm, which is the rootfs's /tmp/shm
+  cat > "$work/shmexec.c" <<'EOF'
+#include <stdio.h>
+#include <unistd.h>
+int main(void) {
+    execl("/dev/shm/hello", "hello", "from-shm", (char *)0);
+    perror("execl");
+    return 1;
+}
+EOF
+  mkdir -p "$idroot/tmp/shm" && cp "$idroot/usr/bin/hello" "$idroot/tmp/shm/hello" && chmod -R a+rX "$idroot/tmp/shm" &&
+    aarch64-linux-gnu-gcc -O2 -static -o "$idroot/usr/bin/shmexec" "$work/shmexec.c" || bad "shmexec did not build"
+  raw_shmexec() {
+    (cd "$idroot/home/user" && "${as_app[@]}" env -i CORTEX_ROOT="$idroot" PATH=/usr/bin:/bin CORTEX_EXEC_BIN="$idroot/usr/bin/shmexec" timeout 120 "$idroot/libcortex-exec.so" shmexec 2>&1)
+  }
+  out=$(retrying raw_shmexec | grep -v "cannot be preloaded")
+  check "a static C program starts a program in /dev/shm" bash -c '[[ "$1" == "hello argc=2 argv0=hello [from-shm]"* ]]' sh "$out"
+  [[ "$out" == "hello argc=2 argv0=hello [from-shm]"* ]] || echo "$out" | sed 's/^/        /'
 else
   bad "the static C program or the runner did not build"
 fi

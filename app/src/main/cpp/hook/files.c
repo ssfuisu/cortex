@@ -859,7 +859,10 @@ void *dlmopen(Lmid_t lmid, const char *filename, int flags) {
 // Firefox's main process then used other shared memory than its child processes expect, and every tab
 // crashed ("Shared memory PlatformHandle is not safe to map", #128). The descriptor is duplicated
 // instead. It starts at the beginning, as a new one does, though the two share their position from
-// then on. -1 (errno EACCES) for everything else.
+// then on. -1 (errno EACCES) for everything else, and for a program that needs a descriptor that
+// cannot write: Chromium (161 and newer) makes a memfd, seals its size for good and opens it read-only,
+// for the processes that may only read. It looks at the mode of what it got, in each of them: with a
+// copy that can write it stopped at once (SIGTRAP, #134), refused it takes a file in /dev/shm.
 static int reopen_refused_memfd(const char *target, int flags) {
     int fd = -1;
     const char *num = NULL;
@@ -896,6 +899,14 @@ static int reopen_refused_memfd(const char *target, int flags) {
     if (has < 0 || ((has & O_ACCMODE) != O_RDWR && (has & O_ACCMODE) != want)) {
         errno = EACCES;
         return -1;
+    }
+    if (want == O_RDONLY && (has & O_ACCMODE) == O_RDWR) {
+        // The seals are final and leave it writable. (Firefox seals its own after it opened them again.)
+        int seals = fcntl(fd, F_GET_SEALS);
+        if (seals >= 0 && (seals & F_SEAL_SEAL) && !(seals & (F_SEAL_WRITE | 0x10 /* F_SEAL_FUTURE_WRITE */))) {
+            errno = EACCES;
+            return -1;
+        }
     }
     int copy = fcntl(fd, (flags & O_CLOEXEC) ? F_DUPFD_CLOEXEC : F_DUPFD, 0);
     if (copy < 0) return -1;
