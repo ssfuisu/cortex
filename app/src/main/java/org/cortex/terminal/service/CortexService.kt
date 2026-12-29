@@ -184,6 +184,7 @@ class CortexService : Service() {
         org.cortex.terminal.api.ApiServer.start(this)
         // Shared audio playback bridge for both CLI sessions and the X11 desktop (#79).
         CortexAudio.start(org.cortex.terminal.desktop.DesktopAddon.audioPipe(this))
+        CortexMidi.start(this, org.cortex.terminal.desktop.DesktopAddon.stateDir(this))
         // The web servers that programs in Cortex start
         localServers = LocalServers(applicationContext, org.cortex.terminal.runtime.Environment.getCortexRoot(this)).also { it.start() }
     }
@@ -410,6 +411,7 @@ class CortexService : Service() {
         localServers?.stop()
         localServers = null
         CortexAudio.stop()
+        CortexMidi.stop()
         org.cortex.terminal.api.ApiServer.stop(this)
         releaseWakeLock()
         instance = null
