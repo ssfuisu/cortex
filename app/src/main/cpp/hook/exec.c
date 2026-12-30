@@ -49,6 +49,21 @@ static char **ensure_hook_in_envp(char *const envp[], const char *real_exe) {
 // links to ld.so). `probe` describes the returned file.
 static const char *select_exec_target(const char *target, char *resolved, size_t resolved_size, struct exec_probe *probe) {
     resolve_symlinks(target, resolved, resolved_size, 0);
+    // Only cortex-desktop on a translated emulator requests this (#138).
+    // Both callers have already mapped target into the rootfs. Leave explicit
+    // dash, custom sh interpreters and argv[0] (Bash's sh mode) alone.
+    const char *guest = target + g_cortex_root_len;
+    if (!strcmp(guest, "/bin/sh") || !strcmp(guest, "/usr/bin/sh")) {
+        const char *shell = strip_cortex_root(resolved);
+        const char *flag = cortex_libc_getenv("CORTEX_DESKTOP_BASH");
+        if (flag && !strcmp(flag, "1") &&
+            (!strcmp(shell, "/bin/dash") || !strcmp(shell, "/usr/bin/dash"))) {
+            // The two names have the same length. Fall back if Bash is absent.
+            char *name = strrchr(resolved, '/') + 1;
+            memcpy(name, "bash", 4);
+            if (access(resolved, X_OK) != 0) memcpy(name, "dash", 4);
+        }
+    }
     probe_exec_file(resolved, probe);
     if (probe->is_elf && !is_ld_linux(resolved)) return resolved;
     if (strcmp(resolved, target) != 0) {
