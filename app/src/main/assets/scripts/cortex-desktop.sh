@@ -100,7 +100,7 @@ take_lock() {
 # A display number that no X server holds: :1 unless a live one has it (its lock file names its pid)
 free_display() {
     local n pid
-    for n in 1 2 3 4 5 6 7 8 9; do
+    for ((n = ${1:-1}; n <= 9; n++)); do
         pid="$(tr -dc '0-9' 2>/dev/null <"$R/tmp/.X$n-lock")"
         if pid_alive "$pid"; then continue; fi
         rm -f "$R/tmp/.X$n-lock" "$R/tmp/.X11-unix/X$n"
@@ -196,6 +196,61 @@ record_installed() {
     fi
 }
 
+# Android's ARM64 translator on x86_64 can spin when dash or Python launches
+# a subprocess (#138). Limit the workaround to this command and its children.
+translated_desktop() {
+    [[ -z "$R" && -n "${CORTEX_ROOT:-}" && -x /system/bin/getprop &&
+       $(/system/bin/getprop ro.product.cpu.abi) == x86_64 &&
+       $(/system/bin/getprop ro.kernel.qemu) == 1 &&
+       $(/system/bin/getprop ro.dalvik.vm.native.bridge) == libndk_translation.so &&
+       $(dpkg --print-architecture) == arm64 ]]
+}
+
+desktop_package_env() {
+    desktop_python_dir=$(mktemp -d "$CORTEX_ROOT/tmp/desktop-python.XXXXXXXX") || die "cannot prepare Python helpers"
+    trap 'rm -f "$desktop_python_dir/sitecustomize.py"; rmdir "$desktop_python_dir"' EXIT
+    cat >"$desktop_python_dir/sitecustomize.py" <<'PY' || die "cannot write Python helper"
+# A pre-exec callback selects fork for the package helpers run by dpkg.
+import subprocess
+_original = subprocess.Popen.__init__
+
+def _start(self, *args, **kwargs):
+    if len(args) < 7 and kwargs.get("preexec_fn") is None:
+        kwargs["preexec_fn"] = lambda: None
+    _original(self, *args, **kwargs)
+
+subprocess.Popen.__init__ = _start
+PY
+    export PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$desktop_python_dir${PYTHONPATH:+:$PYTHONPATH}"
+}
+
+# The stock glycin loader crashes in Berberis. Extract just the ARM64 library
+# with an in-process PNG decoder. Keep both the APT lists and library private.
+install_desktop_decoder() (
+    set -eu
+    local dest="$CORTEX_ROOT/usr/local/lib/cortex-xfce-compat"
+    local lib=libgdk_pixbuf-2.0.so.0
+    local work
+    work=$(mktemp -d "$CORTEX_ROOT/tmp/desktop-gtk.XXXXXXXX") || exit 1
+    trap 'rm -rf -- "$work"' EXIT
+    cd "$work" || exit 1
+    mkdir -p lists/partial unpack || exit 1
+    echo "deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://ports.ubuntu.com/ubuntu-ports noble-updates main" > ubuntu.list || exit 1
+    local opts=(
+        -o Dir::Etc::sourcelist="$work/ubuntu.list" -o Dir::Etc::sourceparts=-
+        -o Dir::State::lists="$work/lists" -o Acquire::Languages=none
+        -o Dir::Cache::pkgcache="" -o Dir::Cache::srcpkgcache=""
+    )
+    as_root apt-get "${opts[@]}" update || exit 1
+    as_root apt-get "${opts[@]}" download libgdk-pixbuf-2.0-0/noble-updates || exit 1
+    set -o pipefail
+    dpkg-deb --fsys-tarfile ./*.deb | /system/bin/toybox tar -xf - -C "$work/unpack" || exit 1
+    mkdir -p "$dest" || exit 1
+    cp -L "unpack/usr/lib/aarch64-linux-gnu/$lib" "$work/decoder" || exit 1
+    chmod 644 "$work/decoder" || exit 1
+    mv -f "$work/decoder" "$dest/$lib"
+)
+
 cmd_install() {
     local kind="xfce" firefox=1 apps=1
     for arg in "$@"; do
@@ -207,6 +262,7 @@ cmd_install() {
             *) die "unknown option: $arg" ;;
         esac
     done
+    if [[ $translated == 1 ]]; then desktop_package_env; fi
     local packages="$XFCE_PACKAGES" app_packages="" browser browser_name="Firefox" missing
     browser="$(browser_package)"
     [ "$browser" = epiphany-browser ] && browser_name="GNOME Web"
@@ -265,6 +321,9 @@ cmd_install() {
         record_installed "$browser"
     fi
     refresh_databases
+    if [[ $translated == 1 ]]; then
+        install_desktop_decoder || die "cannot install the emulator image loader; retry cortex-desktop install"
+    fi
     set_conf DESKTOP "$kind"
     echo "The desktop is installed. Open it from the app's menu (Desktop), or run: cortex-desktop start"
 }
@@ -379,6 +438,7 @@ ensure_firefox_prefs() {
 }
 
 cmd_remove() {
+    if [[ $translated == 1 ]]; then desktop_package_env; fi
     cmd_stop >/dev/null 2>&1
     # Recover cleanly if a previous removal left dbus/systemd packages half-configured (missing messagebus)
     if command -v systemd-sysusers >/dev/null 2>&1; then
@@ -409,6 +469,10 @@ cmd_remove() {
         [ -e "$R$f/defaults/pref/cortex.js" ] && [ ! -e "$R$f/application.ini" ] && as_root rm -f "$R$f/defaults/pref/cortex.js"
     done
     as_root rm -f "$R/etc/cortex/desktop.packages" "$R/etc/cortex/desktop.mozilla"
+    if [[ $translated == 1 ]]; then
+        rm -f "$CORTEX_ROOT/usr/local/lib/cortex-xfce-compat/libgdk_pixbuf-2.0.so.0"
+        rmdir "$CORTEX_ROOT/usr/local/lib/cortex-xfce-compat" 2>/dev/null || true
+    fi
     set_conf DESKTOP ""
     echo "The desktop was removed."
 }
@@ -491,6 +555,44 @@ start_audio() {
     fi
 }
 
+start_xserver() {
+    local display="$1" size="$2" pid
+    rm -f "$SOCKET"
+    : >"$LOG"
+    # -rfbport -1: no TCP port, the Unix socket only (mode 0600: this app's user alone). setsid: a
+    # session of its own, so that the end of the terminal that started it (the app runs this command
+    # on a pseudo-terminal of its own) sends it no SIGHUP, which makes an X server reset.
+    # -SendPrimary=0: only what is copied (the CLIPBOARD) goes to Android's clipboard. Text that is
+    # only selected (the PRIMARY) replaced what had been copied on the phone, at every selection.
+    setsid Xvnc ":$display" -geometry "$size" -depth 24 -rfbunixpath "$SOCKET" -rfbunixmode 0600 -rfbport -1 \
+        -SecurityTypes None -nolisten tcp -AlwaysShared -AcceptSetDesktopSize -dpi 96 -SendPrimary=0 \
+        </dev/null >>"$LOG" 2>&1 9>&- &
+    pid=$!
+    echo "$pid" >"$STATE/xvnc.pid"
+    echo "$display" >"$STATE/display"
+    local waited=0
+    while [ ! -S "$SOCKET" ] || [ ! -S "$R/tmp/.X11-unix/X$display" ]; do
+        if ! pid_alive "$pid"; then
+            rm -f "$STATE/xvnc.pid"
+            # Another app can hold the abstract X socket without sharing
+            # the lock directory. Retry only this specific failure.
+            if [[ $translated == 1 ]] && grep -q 'server already running' "$LOG"; then
+                return 1
+            fi
+            tail -n 15 "$LOG" >&2
+            die "the X server did not start (log: $LOG)"
+        fi
+        sleep 0.5
+        waited=$((waited + 1))
+        if [ "$waited" -ge 120 ]; then
+            kill "$pid" 2>/dev/null
+            rm -f "$STATE/xvnc.pid" "$SOCKET"
+            die "the X server did not start within a minute (log: $LOG)"
+        fi
+    done
+    return 0
+}
+
 cmd_start() {
     local size="" pid
     while [ $# -gt 0 ]; do
@@ -521,33 +623,8 @@ cmd_start() {
     display="$(free_display)" || die "no free X display (:1 to :9 are taken)"
     [ -n "$size" ] || size="$(conf_value SIZE)"
     [ -n "$size" ] || size="$DEFAULT_SIZE"
-    rm -f "$SOCKET"
-    : >"$LOG"
-    # -rfbport -1: no TCP port, the Unix socket only (mode 0600: this app's user alone). setsid: a
-    # session of its own, so that the end of the terminal that started it (the app runs this command
-    # on a pseudo-terminal of its own) sends it no SIGHUP, which makes an X server reset.
-    # -SendPrimary=0: only what is copied (the CLIPBOARD) goes to Android's clipboard. Text that is
-    # only selected (the PRIMARY) replaced what had been copied on the phone, at every selection.
-    setsid Xvnc ":$display" -geometry "$size" -depth 24 -rfbunixpath "$SOCKET" -rfbunixmode 0600 -rfbport -1 \
-        -SecurityTypes None -nolisten tcp -AlwaysShared -AcceptSetDesktopSize -dpi 96 -SendPrimary=0 \
-        </dev/null >>"$LOG" 2>&1 9>&- &
-    pid=$!
-    echo "$pid" >"$STATE/xvnc.pid"
-    echo "$display" >"$STATE/display"
-    local waited=0
-    while [ ! -S "$SOCKET" ] || [ ! -S "$R/tmp/.X11-unix/X$display" ]; do
-        if ! pid_alive "$pid"; then
-            rm -f "$STATE/xvnc.pid"
-            tail -n 15 "$LOG" >&2
-            die "the X server did not start (log: $LOG)"
-        fi
-        sleep 0.5
-        waited=$((waited + 1))
-        if [ "$waited" -ge 120 ]; then
-            kill "$pid" 2>/dev/null
-            rm -f "$STATE/xvnc.pid" "$SOCKET"
-            die "the X server did not start within a minute (log: $LOG)"
-        fi
+    until start_xserver "$display" "$size"; do
+        display="$(free_display "$((display + 1))")" || die "no free X display (:1 to :9 are taken)"
     done
     start_audio
     if ! start_session "$display"; then
@@ -649,6 +726,12 @@ start_session() {
         export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS="${WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS:-1}" \
             WEBKIT_DISABLE_COMPOSITING_MODE="${WEBKIT_DISABLE_COMPOSITING_MODE:-1}" GSK_RENDERER="${GSK_RENDERER:-cairo}"
         [ -n "$pulse" ] && export PULSE_SERVER="$pulse"
+        if [[ $translated == 1 ]]; then
+            local decoder="$CORTEX_ROOT/usr/local/lib/cortex-xfce-compat"
+            if [[ -r "$decoder/libgdk_pixbuf-2.0.so.0" ]]; then
+                export LD_LIBRARY_PATH="$decoder${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            fi
+        fi
         # shellcheck disable=SC2046
         exec setsid dbus-launch --exit-with-session $(session_command)
     ) </dev/null >>"$LOG" 2>&1 9>&- &
@@ -702,6 +785,12 @@ cmd_status() {
     echo "stopped ($kind)"
     return 1
 }
+
+translated=0
+if translated_desktop; then
+    translated=1
+    export CORTEX_DESKTOP_BASH=1
+fi
 
 case "${1:-start}" in
     install) shift; cmd_install "$@" ;;
