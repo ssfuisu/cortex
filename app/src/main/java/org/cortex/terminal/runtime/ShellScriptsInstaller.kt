@@ -320,6 +320,7 @@ object ShellScriptsInstaller {
         val tools = listOf(
             "cortex-api" to "cortex-api.sh",
             "cortex-audio" to "cortex-audio.sh",
+            "cortex-midi" to "cortex-midi.sh",
             "cortex-session-bus" to "cortex-session-bus.sh",
             "notify-send" to "notify-send.sh",
             "cortex-sshd" to "cortex-sshd.sh",
@@ -335,6 +336,16 @@ object ShellScriptsInstaller {
                 FileInstaller.install(File(localBin, name), script, 493) // 0755
             } catch (e: Exception) {
                 Log.e(TAG, "Skipping $name install: ${e.message}")
+            }
+        }
+        if (context != null) {
+            try {
+                val dir = File(localBin.parentFile, "share/cortex-midi")
+                dir.mkdirs()
+                val source = loadAssetScript(context, "cortex-midi.c", "")
+                FileInstaller.install(File(dir, "cortex-midi.c"), source, 420) // 0644
+            } catch (e: Exception) {
+                Log.e(TAG, "Skipping MIDI shim source install", e)
             }
         }
         // localedef that always makes a locale a directory of its own (glibc, given LOCPATH, does
