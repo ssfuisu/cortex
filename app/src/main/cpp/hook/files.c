@@ -1706,6 +1706,21 @@ static int maybe_proc_version_stat(int ret, const char *pathname, void *statbuf,
     return ret;
 }
 
+static void apply_named_stat64_emulation(struct stat64 *st, int is_home, int named) {
+    if (!st) return;
+#if defined(__LP64__)
+    apply_named_stat_emulation((struct stat *)st, is_home, named);
+#else
+    (void)named;
+    present_owner_ex(&st->st_uid, &st->st_gid, (uint64_t)st->st_dev, (uint64_t)st->st_ino,
+                     is_home ? 1000 : 0, is_home ? 1000 : 0);
+#endif
+}
+
+static void apply_stat64_emulation_for(struct stat64 *st, int is_home) {
+    apply_named_stat64_emulation(st, is_home, 0);
+}
+
 // Glibc __xstat compatibility hooks
 int __xstat(int ver, const char *pathname, struct stat *statbuf) {
     const int entry_errno = errno;
@@ -1714,6 +1729,13 @@ int __xstat(int ver, const char *pathname, struct stat *statbuf) {
     char buf[PATH_MAX];
     const char *target = rewrite_path(pathname, buf, sizeof(buf));
     int ret = orig___xstat ? orig___xstat(ver, target, statbuf) : stat(target, statbuf);
+    if (ret == 0 && statbuf) {
+        const int saved_errno = errno;
+        if (!proc_present_owner(pathname, 1, &statbuf->st_uid, &statbuf->st_gid))
+            apply_named_stat_emulation(statbuf, path_is_home_at(AT_FDCWD, target), 1);
+        errno = saved_errno;
+        return ret;
+    }
     return maybe_proc_version_stat(ret, pathname, statbuf, entry_errno);
 }
 
@@ -1724,6 +1746,13 @@ int __xstat64(int ver, const char *pathname, struct stat64 *statbuf) {
     char buf[PATH_MAX];
     const char *target = rewrite_path(pathname, buf, sizeof(buf));
     int ret = orig___xstat64 ? orig___xstat64(ver, target, statbuf) : stat(target, (struct stat *)statbuf);
+    if (ret == 0 && statbuf) {
+        const int saved_errno = errno;
+        if (!proc_present_owner(pathname, 1, &statbuf->st_uid, &statbuf->st_gid))
+            apply_named_stat64_emulation(statbuf, path_is_home_at(AT_FDCWD, target), 1);
+        errno = saved_errno;
+        return ret;
+    }
     return maybe_proc_version_stat(ret, pathname, statbuf, entry_errno);
 }
 
@@ -1734,6 +1763,13 @@ int __lxstat(int ver, const char *pathname, struct stat *statbuf) {
     char buf[PATH_MAX];
     const char *target = rewrite_path(pathname, buf, sizeof(buf));
     int ret = orig___lxstat ? orig___lxstat(ver, target, statbuf) : lstat(target, statbuf);
+    if (ret == 0 && statbuf) {
+        const int saved_errno = errno;
+        if (!proc_present_owner(pathname, 0, &statbuf->st_uid, &statbuf->st_gid))
+            apply_named_stat_emulation(statbuf, path_is_home_at(AT_FDCWD, target), 1);
+        errno = saved_errno;
+        return ret;
+    }
     return maybe_proc_version_stat(ret, pathname, statbuf, entry_errno);
 }
 
@@ -1744,7 +1780,38 @@ int __lxstat64(int ver, const char *pathname, struct stat64 *statbuf) {
     char buf[PATH_MAX];
     const char *target = rewrite_path(pathname, buf, sizeof(buf));
     int ret = orig___lxstat64 ? orig___lxstat64(ver, target, statbuf) : lstat(target, (struct stat *)statbuf);
+    if (ret == 0 && statbuf) {
+        const int saved_errno = errno;
+        if (!proc_present_owner(pathname, 0, &statbuf->st_uid, &statbuf->st_gid))
+            apply_named_stat64_emulation(statbuf, path_is_home_at(AT_FDCWD, target), 1);
+        errno = saved_errno;
+        return ret;
+    }
     return maybe_proc_version_stat(ret, pathname, statbuf, entry_errno);
+}
+
+int __fxstat(int ver, int fd, struct stat *statbuf) {
+    static int (*orig___fxstat)(int, int, struct stat *) = NULL;
+    if (!orig___fxstat) orig___fxstat = (int (*)(int, int, struct stat *))dlsym(RTLD_NEXT, "__fxstat");
+    int ret = orig___fxstat ? orig___fxstat(ver, fd, statbuf) : fstat(fd, statbuf);
+    if (ret == 0 && statbuf) {
+        const int saved_errno = errno;
+        apply_stat_emulation_for(statbuf, home_fd_is(fd));
+        errno = saved_errno;
+    }
+    return ret;
+}
+
+int __fxstat64(int ver, int fd, struct stat64 *statbuf) {
+    static int (*orig___fxstat64)(int, int, struct stat64 *) = NULL;
+    if (!orig___fxstat64) orig___fxstat64 = (int (*)(int, int, struct stat64 *))dlsym(RTLD_NEXT, "__fxstat64");
+    int ret = orig___fxstat64 ? orig___fxstat64(ver, fd, statbuf) : fstat(fd, (struct stat *)statbuf);
+    if (ret == 0 && statbuf) {
+        const int saved_errno = errno;
+        apply_stat64_emulation_for(statbuf, home_fd_is(fd));
+        errno = saved_errno;
+    }
+    return ret;
 }
 
 int __fxstatat(int ver, int dirfd, const char *pathname, struct stat *statbuf, int flags) {
@@ -1754,6 +1821,22 @@ int __fxstatat(int ver, int dirfd, const char *pathname, struct stat *statbuf, i
     char buf[PATH_MAX];
     const char *target = rewrite_path_at(dirfd, pathname, buf, sizeof(buf));
     int ret = orig___fxstatat ? orig___fxstatat(ver, dirfd, target, statbuf, flags) : fstatat(dirfd, target, statbuf, flags);
+    if (ret == 0 && statbuf) {
+        const int saved_errno = errno;
+        ids_load_app();
+        int handled = 0;
+        if (statbuf->st_uid == __atomic_load_n(&g_app_uid, __ATOMIC_RELAXED)) {
+            char pbuf[PATH_MAX];
+            const char *pp = proc_name_worth_resolving(pathname)
+                                 ? proc_at_path(dirfd, pathname, pbuf, sizeof(pbuf)) : NULL;
+            if (pp && proc_present_owner(pp, !(flags & AT_SYMLINK_NOFOLLOW), &statbuf->st_uid, &statbuf->st_gid))
+                handled = 1;
+        }
+        if (!handled)
+            apply_named_stat_emulation(statbuf, path_is_home_at(dirfd, target), target && target[0] != '\0');
+        errno = saved_errno;
+        return ret;
+    }
     return maybe_proc_version_stat(ret, pathname, statbuf, entry_errno);
 }
 
@@ -1764,6 +1847,22 @@ int __fxstatat64(int ver, int dirfd, const char *pathname, struct stat64 *statbu
     char buf[PATH_MAX];
     const char *target = rewrite_path_at(dirfd, pathname, buf, sizeof(buf));
     int ret = orig___fxstatat64 ? orig___fxstatat64(ver, dirfd, target, statbuf, flags) : fstatat(dirfd, target, (struct stat *)statbuf, flags);
+    if (ret == 0 && statbuf) {
+        const int saved_errno = errno;
+        ids_load_app();
+        int handled = 0;
+        if (statbuf->st_uid == __atomic_load_n(&g_app_uid, __ATOMIC_RELAXED)) {
+            char pbuf[PATH_MAX];
+            const char *pp = proc_name_worth_resolving(pathname)
+                                 ? proc_at_path(dirfd, pathname, pbuf, sizeof(pbuf)) : NULL;
+            if (pp && proc_present_owner(pp, !(flags & AT_SYMLINK_NOFOLLOW), &statbuf->st_uid, &statbuf->st_gid))
+                handled = 1;
+        }
+        if (!handled)
+            apply_named_stat64_emulation(statbuf, path_is_home_at(dirfd, target), target && target[0] != '\0');
+        errno = saved_errno;
+        return ret;
+    }
     return maybe_proc_version_stat(ret, pathname, statbuf, entry_errno);
 }
 

@@ -1228,6 +1228,7 @@ __asm__(
     ".globl freopen64\n"   ".set freopen64, freopen\n"
     ".globl stat64\n"      ".set stat64, stat\n"
     ".globl lstat64\n"     ".set lstat64, lstat\n"
+    ".globl fstat64\n"     ".set fstat64, fstat\n"
     ".globl fstatat64\n"   ".set fstatat64, fstatat\n"
     ".globl truncate64\n"  ".set truncate64, truncate\n"
     ".globl statfs64\n"    ".set statfs64, statfs\n"
