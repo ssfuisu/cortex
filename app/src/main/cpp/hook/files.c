@@ -548,30 +548,40 @@ static int is_proc_status_path(const char *pathname) {
 #define F_SEAL_WRITE 0x0008
 #endif
 
-// A descriptor to read a copy in memory of these bytes from, for an open with these flags; -1 without one
+// A sealed writable memfd still reports O_RDWR to F_GETFL. Chromium checks
+// the actual access mode before passing a proc descriptor to another process.
+static int readonly_snapshot(int fd, const void *data, size_t len, int flags) {
+    if (fd < 0) return -1;
+    int ro = -1;
+    if (pwrite(fd, data, len, 0) == (ssize_t)len) {
+        char self[64];
+        snprintf(self, sizeof(self), "/proc/self/fd/%d", fd);
+        ro = (int)syscall(SYS_openat, AT_FDCWD, self, O_RDONLY | (flags & O_CLOEXEC), 0);
+    }
+    syscall(SYS_close, fd);
+    return ro;
+}
+
 static int memory_file(const char *name, const void *data, size_t len, int flags) {
 #ifdef __NR_memfd_create
     int mfd = (int)syscall(__NR_memfd_create, name, MFD_CLOEXEC | MFD_ALLOW_SEALING);
-    if (mfd < 0) return -1;
-    if (pwrite(mfd, data, len, 0) != (ssize_t)len) {
-        syscall(SYS_close, mfd);
-        return -1;
-    }
-    // a read-only descriptor of it, as the open asked for; where Android refuses to open a memfd again
-    // (API 35), the memfd itself, sealed against writes
-    char self[64];
-    snprintf(self, sizeof(self), "/proc/self/fd/%d", mfd);
-    int ro = (int)syscall(SYS_openat, AT_FDCWD, self, O_RDONLY | ((flags & O_CLOEXEC) ? O_CLOEXEC : 0), 0);
-    if (ro >= 0) {
-        syscall(SYS_close, mfd);
-        return ro;
-    }
-    syscall(SYS_fcntl, mfd, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL);
-    if ((flags & O_CLOEXEC) == 0) syscall(SYS_fcntl, mfd, F_SETFD, 0);
-    return mfd;
-#else
-    return -1;
+    int ro = readonly_snapshot(mfd, data, len, flags);
+    if (ro >= 0) return ro;
 #endif
+#ifdef O_TMPFILE
+    // Some Android builds deny reopening a memfd but allow it for an
+    // unnamed file in our private tmp directory. Never publish a pathname.
+    if (g_cortex_root[0]) {
+        char tmp[PATH_MAX];
+        int n = snprintf(tmp, sizeof(tmp), "%s/tmp", g_cortex_root);
+        if (n > 0 && (size_t)n < sizeof(tmp)) {
+            int fd = (int)syscall(SYS_openat, AT_FDCWD, tmp, O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
+            return readonly_snapshot(fd, data, len, flags);
+        }
+    }
+#endif
+    // Callers keep their original read-only descriptor on failure.
+    return -1;
 }
 
 // An opened /proc/PID/status, with the ids the process presents on its Uid:, Gid: and Groups: lines
